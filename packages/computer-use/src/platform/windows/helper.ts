@@ -13,6 +13,7 @@ import {
 	WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
 } from "../helper-contract.mjs";
 import { replyLost } from "../reply-lost.ts";
+import { watchUncertainExit } from "./exit-report.ts";
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const SETUP_HELPER_SCRIPT = path.join(PACKAGE_ROOT, "scripts", "setup-helper.mjs");
@@ -174,6 +175,7 @@ export class WindowsHelperClient {
 		child.stdout.on("data", (chunk: string) => {
 			buffer = this.onStdout(buffer, chunk);
 		});
+		const uncertainExit = watchUncertainExit(child.stderr);
 		child.on("exit", () => {
 			if (this.child === child) this.child = undefined;
 		});
@@ -181,19 +183,19 @@ export class WindowsHelperClient {
 			if (this.child === child) this.child = undefined;
 		});
 		// `close` fires after stdout drained, so replies already written are delivered first.
-		child.on("close", () => this.rejectPending(child));
+		child.on("close", () => this.rejectPending(child, uncertainExit()));
 		this.child = child;
 		return child;
 	}
 
 	/** Fail every request still waiting on `child` now, instead of at its command timeout. */
-	private rejectPending(child: ChildProcessWithoutNullStreams): void {
+	private rejectPending(child: ChildProcessWithoutNullStreams, detail: string): void {
 		for (const [id, pending] of this.pending) {
 			if (pending.child !== child) continue;
 			this.pending.delete(id);
 			clearTimeout(pending.timer);
 			// Every pending request was written: `command` registers it, then writes in the same tick.
-			const error = new Error("Windows helper exited before replying.") as Error & { code?: string };
+			const error = new Error(`Windows helper exited before replying.${detail}`) as Error & { code?: string };
 			error.code = "helper_disconnected";
 			pending.reject(replyLost(error));
 		}

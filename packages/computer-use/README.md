@@ -127,7 +127,10 @@ and does not protect against same-user replacement between verification and exec
 A refused host command surfaces as `WSL host helper command failed (<code>).`. The code is shown
 only when it is a plain identifier (lowercase letters, digits and `_`, at most 64 characters),
 otherwise as `unknown`; `app_blocked`, `foreground_required`, `root_stale`, `focus_not_acquired` and `target_not_editable` add fixed guidance.
-Neither the refusal's message nor the helper's stderr is surfaced. With `headless` off, a refusal
+Neither the refusal's message nor the helper's stderr is surfaced, with one exception: when the helper exits because an
+input outcome is uncertain, the lost-reply error names the command, the error code, the helper source position
+where the error was raised and the step that made the outcome uncertain (e.g. where input was posted), from a
+fixed-format stderr line that carries no message, title or text. With `headless` off, a refusal
 after an earlier `act_ui` action ran stops the transaction instead of failing the call, reported
 like any other [stopped transaction](#post-action-outcomes) and with the same guidance.
 
@@ -140,10 +143,11 @@ are required. A timeout, disconnect, malformed frame or cancellation after send 
 reports `reply_lost` and closes the transport; no uncertain action is replayed. Even a clean exit
 closes it, so a new helper cannot silently reuse old observations. Focus transfer checks the target
 against `blockedApps` before restoring or raising it and tries a zero-input `AttachThreadInput`
-handoff before falling back to the guarded `VK_MENU` hint (which still refuses posting `Alt`
-while a blocked app holds foreground; because it runs after an attempted `set_foreground` raise,
-any refusal fails closed as uncertain and terminates the helper without acknowledging the request,
-keeping the WSL lease fenced).
+handoff before falling back to the guarded `VK_MENU` hint, which refuses to post `Alt`
+while a blocked app holds foreground. Restoring and raising post no input, so a focus or capture
+failure before the hint is a normal refusal that keeps the helper and releases the lease, although
+the window may already have been restored or reordered. Once the hint was posted, any later refusal
+of that request is uncertain: the helper exits without acknowledging it, keeping the WSL lease fenced.
 
 Never steal or age out a lease. Killing the WSL interop proxy does not prove the Windows helper
 stopped. Before manually removing a retained lease, stop all relevant host helpers and verify they
@@ -186,7 +190,7 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   desktop or session is changed. Non-Windows test builds do not advertise this capability.
   The literal is a STATIC claim in `diagnostics()`, not derived at runtime from the routes. It is guarded
   by the headless guard tests in `tests/guard_tests.rs` (live identity, every vertex, hit ancestry,
-  focus-call refusals, focused-receiver admission, capture transition; the live-target cases call `validate_live_target` and `deliver_path`, two of the guard functions
+  focus-call refusals, focused-receiver admission; the live-target cases call `validate_live_target` and `deliver_path`, two of the guard functions
   `coordinate_fallback` calls, not `coordinate_fallback` itself) and `src/main.rs` unit tests (reserved-field stripping,
   keyboard-at-point refusal, strict RuntimeIds), plus the actual-helper fixture. Removing a guard
   without removing the literal is a review error, not something the helper detects.
@@ -272,8 +276,9 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   `didnt` and the observed `evidence.value`, including provider normalization or truncation; it is not
   terminal uncertainty. Password targets are identified before writing and never read back: their
   successful writes return `unknown` without value evidence. A failed write/read-back API remains uncertain.
-  A capture failure is uncertain (terminal, no ack) only after a real restore/focus
-  transition; a failed read-only render of an already-front window is a plain `capture_failed`. Only a
+  A capture failure after a restore or raise that posted no input (a render, a freshness check or a UIA
+  read that timed out) is a plain refusal (`capture_failed`, `internal_error`) and the helper stays up; observe
+  again. It is uncertain (terminal, no ack) only when the Alt hint was posted. Only a
   (near-)black render is treated as a failed compositor copy: a uniform light window is valid. A window that
   looks identical active and inactive is accepted after two matching renders at the 1.5 s deadline with a
   `capture_unchanged_after_transition` warning. Malformed or empty UIA RuntimeIds stop the look.
@@ -845,16 +850,15 @@ detects drift. These are samples, not continuous monitoring. Whenever a live cal
 check, capture, UIA resolution) fails, the helper samples the instance again before returning, so a
 closed or replaced window reports `root_stale`; `coordinate_blocked` means the instance still matched.
 Looks check the instance before capture, again after waiting for the input lease, before and after
-baseline capture, before and after every raise and retry in foreground activation (preserving
-post-focus uncertainty instead of collapsing into plain `root_stale` when replacement follows a
-state-changing raise), around each render and UIA extraction, and after capture, discarding
+baseline capture, before and after every raise and retry in foreground activation (a replacement after
+a raise is `root_stale`, uncertain only once the Alt hint was posted), around each render and UIA extraction, and after capture, discarding
 elements captured across a replacement. Focusing a saved root and opening a browser location
 recheck after the lease wait and across every raise and retry. Point and ref raw-input paths
 (ref click, press, wheel and drag, type, keypress and raw set text, and point click, scroll and
 drag) resample the admitted instance after the final `ElementFromPoint` / `RuntimeId` occlusion hit
 test or point ownership check and directly before every `SendInput` post,
 refusing replacement while running button and modifier cleanup and preserving uncertainty when
-input or focus has already been posted. Every ref action (semantic pattern, focus for typing,
+input has already been posted. Every ref action (semantic pattern, focus for typing,
 occlusion hit test and coordinate fallback) resolves its UIA element through that check: the
 instance is sampled before acquiring the root, after it, after the RuntimeId search, and before
 mutating patterns or `SetFocus`, so the element a mutation uses is the one validated.
@@ -3691,7 +3695,7 @@ Observed `@e` refs store UIA RuntimeId and AutomationId metadata. RuntimeId is a
 
 `readText` resolves the live element and reads TextPattern → ValuePattern → CurrentName. `waitFor` polls the live UIA subtree at about 150ms intervals and reports `complete: true` only when a `gone` walk finished without truncation or unread nodes (or `complete: false, incomplete: true` on an undecided timeout). Both require the admitted `pid` and `windowId`, and `waitFor` without `lookId` also requires the exact `rootRef`; each read and poll checks that the HWND is still the window instance that ref or the owning look was issued for (PID, process creation time and instance tag) before acquiring the UIA root, after acquiring it and after the walk, and returns `root_stale` otherwise.
 
-Discovery uses a selected-subtree UIA event registration and a bounded raw-view walk (at most 200 nodes and 64 levels within a 1.5-second traversal budget), never provider-side `FindAll(Subtree)` or a global screen-reader setting change. UIA connections/transactions have 500-ms limits. Foreground `look` passes the admitted `WindowInstance` into `capture::screenshot` and `window::request_foreground` (`foreground_transition`), rechecking the instance before and after every restore/raise, transfer, hint, retry, and UIA read while preserving `outcome_uncertain` (`reply_lost` in TypeScript) when state may have changed. Coordinate fallback (`main.rs` `coordinate_fallback`) derives its points from a live UIA snapshot of the target, checks `ensure_point_owned` and `uia::occlusion_ok` (resampling `WindowInstance` after `ElementFromPoint` and `RuntimeId` hit-testing), revalidates before input, clears `resolvedPoint` after `focus_for_input` on keyboard/text actions, and binds `input::with_target` (`InputPolicy`) to `(HWND, WindowInstance)` so `input::post_input_on_sink` resamples `WindowInstance` directly before every `SetCursorPos`/`SendInput` post while unblocked cleanup releases (`MouseUp`, reverse `KeyUp`, `UnicodeUp`) remain guaranteed. Unit tests in `window::unit_tests`, `capture::unit_tests`, `input::tests`, `main::tests`, and `tests/guard_tests.rs` cover these transition, resampling, cleanup, and fallback paths headlessly; Win32 handle/UIA/GDI/SendInput APIs themselves remain compile-checked off Windows and covered on Windows runners. A readable fixture label does not establish screen-reader-dependent discovery: the scoped event registration and bounded walk exist in source, but no rich-app run shows they surface labels that need a screen reader.
+Discovery uses a selected-subtree UIA event registration and a bounded raw-view walk (at most 200 nodes and 64 levels within a 1.5-second traversal budget), never provider-side `FindAll(Subtree)` or a global screen-reader setting change. UIA connections/transactions have 500-ms limits. Foreground `look` passes the admitted `WindowInstance` into `capture::screenshot` and `window::request_foreground` (`foreground_transition`), rechecking the instance before and after every restore/raise, transfer, hint, retry, and UIA read. A restore or raise posts no input, so failures after it are plain refusals unless the Alt hint was posted (`outcome_uncertain`, `reply_lost` in TypeScript). Coordinate fallback (`main.rs` `coordinate_fallback`) derives its points from a live UIA snapshot of the target, checks `ensure_point_owned` and `uia::occlusion_ok` (resampling `WindowInstance` after `ElementFromPoint` and `RuntimeId` hit-testing), revalidates before input, clears `resolvedPoint` after `focus_for_input` on keyboard/text actions, and binds `input::with_target` (`InputPolicy`) to `(HWND, WindowInstance)` so `input::post_input_on_sink` resamples `WindowInstance` directly before every `SetCursorPos`/`SendInput` post while unblocked cleanup releases (`MouseUp`, reverse `KeyUp`, `UnicodeUp`) remain guaranteed. Unit tests in `window::unit_tests`, `input::tests`, `main::tests`, and `tests/guard_tests.rs` cover these transition, resampling, cleanup, and fallback paths headlessly; Win32 handle/UIA/GDI/SendInput APIs themselves remain compile-checked off Windows and covered on Windows runners. A readable fixture label does not establish screen-reader-dependent discovery: the scoped event registration and bounded walk exist in source, but no rich-app run shows they surface labels that need a screen reader.
 
 Open evidence (#983): no native wrong-desktop, wrong-session or integrity refusal evidence; no production post-activation freshness, stale-frame, DPI-scaled or negative-origin acceptance; no two-session input queueing evidence; no Windows run at this source or Windows ARM64/WSL2 desktop acceptance.
 

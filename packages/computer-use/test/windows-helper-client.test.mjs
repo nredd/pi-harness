@@ -282,6 +282,21 @@ describe("Windows helper client disconnects (#725)", () => {
 		assert.equal(client.pending.size, 0);
 	});
 
+	test("an uncertain exit names the command and step the helper reported", async () => {
+		const { client, children, engine } = await clientFor({ crash: silent() });
+		const pending = client.command("crash", {}, { timeoutMs: 30_000 });
+		await vi.waitFor(() => assert.equal(engine.requests.length, 1));
+		children[0].stderr.write(
+			"Mutating input outcome uncertain; terminating without acknowledgement or replay: command=look code=capture_failed raised=capture.rs:1 marked=input.rs:2\n",
+		);
+		children[0].exit(3);
+		await assert.rejects(pending, {
+			code: "reply_lost",
+			message:
+				"Windows helper exited before replying. The helper reported an uncertain input outcome: command 'look', code capture_failed, raised at capture.rs:1, marked at input.rs:2.",
+		});
+	});
+
 	test("replies still resolve, and a later exit leaves nothing pending", async () => {
 		const { client, spawn } = await clientFor({ look: ok({ roots: [] }), hang: silent() });
 		assert.deepEqual(await client.command("look"), { roots: [] });

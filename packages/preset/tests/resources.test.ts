@@ -302,7 +302,7 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 			"Always run the Spec review.",
 			"Never accept a self-reported review",
 			"in the background if their completion wakes you, also in a delegated session",
-			"Otherwise, and in Plan mode, use blocking calls.",
+			"Otherwise use blocking calls.",
 			"record axis, mode, original base, review base, HEAD, identity and model.",
 			"never abbreviated",
 			"Do not abort or guess on a gap",
@@ -1034,15 +1034,16 @@ test("the original-base rule is pinned across code-review, get-it-merged and shi
 	}
 });
 
-/** The `Wait owner` rule of the shipping contract, the only home of the CI wait. */
-const waitRule = (contract: string): string => {
-	const start = contract.indexOf("- **Wait owner**");
-	return start < 0 ? "" : contract.slice(start, contract.indexOf("\n- **", start + 3));
+/** One top-level rule of the shipping contract, with its sub-bullets. */
+const contractRule = (contract: string, label: string): string => {
+	const start = contract.indexOf(`\n- **${label}`) + 1;
+	const next = contract.indexOf("\n- **", start);
+	return start === 0 ? "" : contract.slice(start, next < 0 ? undefined : next);
 };
 
 /** Names of the CI-wait protections a contract text no longer carries. */
 const missingWaitClauses = (contract: string): string[] => {
-	const rule = waitRule(contract);
+	const rule = contractRule(contract, "Wait owner");
 	const never = rule.split("\n").find((line) => line.trimStart().startsWith("Every option: never")) ?? "";
 	const order = ["1. A background command that wakes you", "2. No wake:", "3. Neither:"].map((s) => rule.indexOf(s));
 	return missing({
@@ -1137,6 +1138,139 @@ test("the shipping contract holds the CI wait once, with every protection; negat
 	}
 });
 
+/** What the batch rules protect: the contract rule and the clause that decides it (#2075). */
+const BATCH_PROTECTIONS: [name: string, rule: string, clause: string][] = [
+	["default", "Integration batch", "The default for two or more issues in one repo, with or without an orchestrator"],
+	["own PR is the exception", "Integration batch", "An issue gets its own PR only when the owner asks for it"],
+	["own PR leaves the batch", "Integration batch", "from the target branch and outside the batch"],
+	["joining ends", "Integration batch", "Issues can join until the PR's admission review starts"],
+	[
+		"shared files share a lane",
+		"Integration batch",
+		"Put issues that touch the same files or interface into one lane.",
+	],
+	["one writer", "Integration batch", "One writer per lane."],
+	["dependents of a held lane", "Integration batch", "if the dependency is held, so is the dependent lane."],
+	["one branch per lane", "Integration batch", "Every lane has its own branch off the integration `HEAD`."],
+	["writers are isolated", "Integration batch", "Simultaneous writers never share a worktree"],
+	[
+		"a lone lane locks the worktree",
+		"Integration batch",
+		"nothing else is written or merged there until that lane is accepted or held.",
+	],
+	["switch back", "Integration batch", "The parent then switches it back to the integration branch."],
+	["no start directory", "Integration batch", "or gives it the absolute path if the harness can't"],
+	["no sub-agents", "Integration batch", "Without sub-agents, work the lanes one after another"],
+	["lane gate", "Integration batch", "Run the repo's own check for every package the lane changed, or the full gate"],
+	["no lane PR", "Integration batch", "Push the lane branch as backup, without a PR."],
+	["lane slots", "Integration batch", "runs every slot that the table in `code-review` step 4 requires for a lane"],
+	[
+		"round cap",
+		"Integration batch",
+		"Two rounds, or three when the lane touches security, concurrency, persistence or a public interface.",
+	],
+	[
+		"worker stops",
+		"Integration batch",
+		"At the cap the worker stops patching and hands its open findings to the parent.",
+	],
+	[
+		"one directed fix, reviewed",
+		"Integration batch",
+		"at most one more in-scope fix for the blocking ones, checked by one last round in the mode the `Parent` rule picks.",
+	],
+	[
+		"a blocked lane stays out",
+		"Integration batch",
+		"A lane that still blocks is held: it stays out of the integration branch",
+	],
+	[
+		"held edits are saved",
+		"Integration batch",
+		"Its worker first commits unfinished edits to the lane branch, or saves them as a patch in its scratch if a hook refuses, and leaves the worktree clean.",
+	],
+	["no blocker through", "Integration batch", "The cap never lets a blocker through."],
+	["reviewed before merged", "Integration batch", "As soon as a lane's review is accepted, check"],
+	["merge on the right branch", "Integration batch", "the integration worktree is clean and on the integration branch"],
+	["merge keeps the lane's commits", "Integration batch", "merge the lane with `git merge --no-ff`"],
+	[
+		"push only when green",
+		"Integration batch",
+		"Push the integration branch once they are green; until then, or until the merge is undone, merge no other lane and branch none off it.",
+	],
+	["checks on the merged result", "Integration batch", "rerun the affected checks on the merged result"],
+	[
+		"a red merge is undone",
+		"Integration batch",
+		"If a red result can't be fixed in scope, undo that unpushed merge and hold the lane.",
+	],
+	["full gate", "Integration batch", "Once every lane is merged or held, run the full gate on the integration branch"],
+	[
+		"whole admission review",
+		"Integration batch",
+		"and run the `PARENT-ADMISSION` round over the whole diff; the lane review cap does not apply",
+	],
+	["no empty PR", "Integration batch", "If no lane merged, open no PR"],
+	["lane cleanup", "Worktree cleanup", "once the pushed integration branch contains the lane's `HEAD`"],
+	[
+		"lane branch is deleted where it is merged",
+		"Worktree cleanup",
+		"delete the local one from the integration worktree",
+	],
+	["a moved remote lane is kept", "Worktree cleanup", "Delete the remote one only while its tip is still that `HEAD`"],
+	["integration worktree stays", "Worktree cleanup", "The integration worktree is the PR's worktree."],
+	["escalation count", "Safety escalation", "(in a batch lane the `Lane review cap` counts instead)"],
+];
+
+/** Names of the batch protections a contract text no longer carries. */
+const missingBatchProtections = (contract: string): string[] =>
+	missing(
+		Object.fromEntries(
+			BATCH_PROTECTIONS.map(([name, rule, clause]) => [name, contractRule(contract, rule).includes(clause)]),
+		),
+	);
+
+test("the shipping contract holds the integration batch rule, with every protection; negative controls", () => {
+	const contract = readText("skills/shipping-contract/SKILL.md");
+	assert.deepEqual(missingBatchProtections(contract), []);
+	assert.ok(!/\b(?:Pi|unless)\b/.test(contractRule(contract, "Integration batch")), "no Pi hint, no exception");
+	for (const [name, , clause] of BATCH_PROTECTIONS)
+		assert.deepEqual(missingBatchProtections(mutate(contract, clause, "")), [name], clause);
+});
+
+test("batch callers point to the integration batch rule and restate none of it", () => {
+	const contract = readText("skills/shipping-contract/SKILL.md");
+	assert.ok(contractRule(contract, "Implementer").includes("or one lane of an `Integration batch`"));
+	for (const rel of [
+		"skills/ship-issue/SKILL.md",
+		"skills/code-review/SKILL.md",
+		"skills/orchestrator/SKILL.md",
+		"agents/orchestrator.md",
+	]) {
+		const text = readText(rel);
+		assert.ok(text.includes("`Integration batch`"), `${rel}: no pointer`);
+		assert.ok(!/\b(?:two|three|2|3) (?:review )?rounds\b|\bLanding\b/i.test(text), `${rel}: second copy`);
+		assert.ok(!/one issue, one worktree|in dedicated worktrees|dedicated git worktree/i.test(text), `${rel}: old rule`);
+	}
+	assert.match(
+		String(frontmatterOf("skills/ship-issue/SKILL.md").frontmatter.description),
+		/two or more issues in one repo/,
+	);
+	const ship = readText("skills/ship-issue/SKILL.md");
+	assert.ok(section(ship, "2. Worktree").includes("A single issue gets its own worktree"));
+	assert.ok(section(ship, "5. Gate -- before review, not after").includes("`Lane gate`"));
+	const round = section(ship, "7. Review round -- exact final HEAD");
+	assert.ok(round.includes("`Lane review cap`"));
+	assert.ok(round.includes("opens the PR, unless it works a lane,"));
+	assert.ok(!/\b(?:all three|both) reports\b/.test(round), "the slot table is the only reviewer list");
+	assert.ok(section(ship, "8. Open the PR").includes("`--head <integration-branch> --base <target-branch>`"));
+	assert.ok(section(ship, "8. Open the PR").includes("A lane worker opens no PR"));
+	assert.ok(section(ship, "8. Open the PR").includes("none for a held lane's issues"), "a merge must not close them");
+	assert.ok(ship.includes("Each lane worker runs steps 1 to 7 and its handoff in step 9"));
+	const review = readText("skills/code-review/SKILL.md");
+	assert.ok(review.includes("For a lane of an `Integration batch` the target is the integration branch"));
+});
+
 /** Names of the reviewer protections `code-review` step 4 no longer carries. */
 const missingReviewerClauses = (review: string): string[] => {
 	const step4 = subsection(review, REVIEW_STEP);
@@ -1158,6 +1292,12 @@ const missingReviewerClauses = (review: string): string[] => {
 		),
 		"a forbidden agent goes to the parent": step4.includes(
 			"An agent that your allowed-subagent list leaves out is the parent's to dispatch",
+		),
+		"a slot no worker option fits goes to the parent": step4.includes(
+			"A delegated worker hands such a slot to its parent, which dispatches it on the worker's `HEAD`",
+		),
+		"design critic model without a tier name": step4.includes(
+			"The `Parent design critic` gets the strongest model your harness lets you choose, else its default",
 		),
 		"model recorded": step4.includes("Record the model your harness reports, else `not reported`"),
 		"Pi keeps its named agents and routes": pi.some(
@@ -1191,6 +1331,12 @@ test("code-review says once who may review, with every protection; negative cont
 		["None of them: the slot stays `PENDING`.", "", ["named, general, headless, pending"]],
 		["never move down the list, ", "", ["a parked or failed reviewer is not replaced"]],
 		["is the parent's to dispatch", "needs a substitute", ["a forbidden agent goes to the parent"]],
+		[
+			"hands such a slot to its parent, which",
+			"skips such a slot unless it",
+			["a slot no worker option fits goes to the parent"],
+		],
+		["the strongest model your harness lets you choose", "`@frontier`", ["design critic model without a tier name"]],
 		[", else `not reported`", "", ["model recorded"]],
 		["and no `model` override", "", ["Pi keeps its named agents and routes"]],
 		["cd -P ", "cd ", ["role texts are found through a link"]],
@@ -1223,7 +1369,8 @@ const REVIEW_SLOTS = [
 	["Spec", "axis", "always", "always"],
 	["Parent critic", "critic", "never", "always"],
 	["Parent design critic", "critic", "never", "design-level work"],
-	["Worker critic", "critic", "worker can spawn critic", "never"],
+	["Worker critic", "critic", "always", "never"],
+	["Lane design critic", "critic", "every lane of an `Integration batch`", "never"],
 ];
 const STATUS_LITERALS = ["`NOT REQUIRED`", "`PENDING`", "`ACCEPTED (replacement)`", "`ACCEPTED`"];
 const ANY_STATUS = /`(?:NOT REQUIRED|PENDING|ACCEPTED)\b[^`]*`/g;
@@ -1243,8 +1390,21 @@ const tableBody = (lines: string[], header: string): string[][] => {
 	return body;
 };
 
-const slotRequired = (rule: string, design: boolean, canSpawn: boolean): boolean =>
-	rule === "always" || (rule === "design-level work" && design) || (rule === "worker can spawn critic" && canSpawn);
+/** Whether a table cell requires its slot. A cell this doesn't know throws, so a new rule can't go untested. */
+const slotRequired = (rule: string, design: boolean, lane: boolean): boolean => {
+	switch (rule) {
+		case "always":
+			return true;
+		case "never":
+			return false;
+		case "design-level work":
+			return design;
+		case "every lane of an `Integration batch`":
+			return lane;
+		default:
+			throw new Error(`unknown slot rule: ${rule}`);
+	}
+};
 
 /** Sentences of a markdown passage, with bullets and line wraps folded in. */
 const sentences = (text: string): string[] =>
@@ -1381,25 +1541,29 @@ test("worker patch and parent admission require different complete slot sets", (
 		),
 	);
 	assert.ok(step4.includes("In `WORKER-CORRECTION`, all required slots must be accepted before authorizing fixes."));
-	const passes = (column: number, ready: string[], design = false, canSpawn = true) =>
-		slots.every((slot) => !slotRequired(slot[column] ?? "", design, canSpawn) || ready.includes(slot[0] ?? ""));
+	const passes = (column: number, ready: string[], { design = false, lane = false } = {}) =>
+		slots.every((slot) => !slotRequired(slot[column] ?? "", design, lane) || ready.includes(slot[0] ?? ""));
 	const axes = ["Standards", "Spec"];
 	const trio = [...axes, "Worker critic"];
+	const laneSlots = [...trio, "Lane design critic"];
 	const parent = [...axes, "Parent critic"];
 	assert.ok(passes(2, trio));
 	assert.ok(!passes(2, parent));
+	assert.ok(!passes(2, axes), "the parent runs the critic a worker can't start");
 	assert.ok(!passes(2, ["Standards", "Worker critic"]));
-	assert.ok(passes(2, axes, true, false));
+	assert.ok(!passes(2, trio, { lane: true }), "a lane needs its design review");
+	assert.ok(passes(2, laneSlots, { lane: true }));
 	assert.ok(!passes(3, trio));
 	assert.ok(passes(3, parent));
-	assert.ok(!passes(3, parent, true));
-	assert.ok(passes(3, [...parent, "Parent design critic"], true));
-	const requiredFor = (column: number, design: boolean, canSpawn: boolean) =>
-		slots.filter((slot) => slotRequired(slot[column] ?? "", design, canSpawn)).map((slot) => slot[0]);
+	assert.ok(!passes(3, parent, { design: true }));
+	assert.ok(passes(3, [...parent, "Parent design critic"], { design: true }));
+	assert.throws(() => slotRequired("sometimes", false, false), /unknown slot rule: sometimes/);
+	const requiredFor = (column: number, design: boolean, lane: boolean) =>
+		slots.filter((slot) => slotRequired(slot[column] ?? "", design, lane)).map((slot) => slot[0]);
 	for (const design of BOOLS) {
-		for (const canSpawn of BOOLS) {
-			assert.deepEqual(requiredFor(2, design, canSpawn), canSpawn ? trio : axes);
-			assert.deepEqual(requiredFor(3, design, canSpawn), design ? [...parent, "Parent design critic"] : parent);
+		for (const lane of BOOLS) {
+			assert.deepEqual(requiredFor(2, design, lane), lane ? laneSlots : trio);
+			assert.deepEqual(requiredFor(3, design, lane), design ? [...parent, "Parent design critic"] : parent);
 		}
 	}
 });
@@ -2070,7 +2234,7 @@ test("shipping policies pin autonomous fixes and final-only handback", () => {
 		assert.match(policy, /Safety escalation/);
 	}
 	for (const policy of policies.slice(0, 2)) {
-		assert.match(policy, /rerun Standards, Spec and critic in a (?:fresh )?`whole` round on the new exact HEAD/);
+		assert.match(policy, /rerun every required slot in a (?:fresh )?`whole` round on the new exact HEAD/);
 		assert.match(policy, /immutable original base/);
 		assert.match(policy, /exclude superseded receipts/);
 	}
@@ -2194,6 +2358,7 @@ const PI_ONLY = new RegExp(
 		String.raw`\/skill:`,
 		String.raw`\b(?:subagent_type|run_in_background|agentModels|${PI_TOOLS.join("|")})\b`,
 		String.raw`\bAgent(?:\(|\x60)`,
+		String.raw`(?<![\w/.])/orchestrator\b|@orchestrator\b|\bgeneral-purpose\b`,
 		String.raw`(?:${PI_TIERS.join("|")})(?![\w-])`,
 	].join("|"),
 );
@@ -2221,11 +2386,20 @@ test("shared skills mark everything only Pi has with `Pi:` (#2038)", () => {
 		"`agentModels` picks the model.",
 		"Pass `@frontier`.",
 		"Routes through `@review-spec`.",
+		"Ask `@orchestrator`.",
+		"Re-run /orchestrator for #42.",
+		"Start a `general-purpose` agent.",
+		"Start a general-purpose agent.",
 	]) {
 		assert.deepEqual(unmarkedPiLines(bad), [bad]);
 		assert.deepEqual(unmarkedPiLines(`Pi: ${bad}`), []);
 	}
-	for (const fine of ["Run it in `bash`.", "Schedule a retry.", "Ask `@orchestrator`.", "The `critic` agent."])
+	for (const fine of [
+		"Run it in `bash`.",
+		"Schedule a retry.",
+		"Load the `orchestrator` skill.",
+		"The `critic` agent.",
+	])
 		assert.deepEqual(unmarkedPiLines(fine), [], fine);
 });
 
