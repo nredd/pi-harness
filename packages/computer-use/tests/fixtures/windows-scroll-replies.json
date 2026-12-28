@@ -52,6 +52,18 @@
 			"evidence": { "postedScrollSteps": { "x": 0, "y": 3 }, "unmovedScrollX": 500 }
 		}
 	},
+	"unscrollableAxisAtEnd": {
+		"request": { "scrollX": 500, "scrollY": 10000 },
+		"line": "vertical position 100% to 100%. 500 px right not scrolled.",
+		"reply": {
+			"outcome": "unknown",
+			"performed": { "grounding": "description", "delivery": "ax" },
+			"evidence": {
+				"scrollPercent": { "y": { "before": 100.0, "written": 100.0, "after": 100.0 } },
+				"unmovedScrollX": 500
+			}
+		}
+	},
 	"pointerShortStop": {
 		"request": { "scrollX": -200, "scrollY": 450 },
 		"line": "posted 2 wheel notches down (about 200 px; the app decides the distance). 250 px down and 200 px left not scrolled.",

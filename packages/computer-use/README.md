@@ -170,7 +170,8 @@ drop-down with `Alt+F`, shows from the fixture's own state that `Down` and `Esca
 running a command, and that `typeText` is refused with nothing typed. A context-menu case (`#2081`) opens a
 `TrackPopupMenu` menu by right click, reads its items on the `menu` root, chooses one with `Down` and `Enter` and one
 by ref, dismisses it with `Escape`, and refuses `typeText`. An owned-popup case clicks a popup of the fixture and is
-refused (`occluded_target`) on a second process's popup naming the fixture as owner. A XAML flyout is not built into the
+refused (`occluded_target`) on a second process's popup naming the fixture as owner. A click-through case shows that
+the window takes a click under a layered, transparent popup, its own or that second process's. A XAML flyout is not built into the
 fixture. Mixed-DPI negative-origin multi-monitor desktop
 verification remains **NOT RUN**.
 
@@ -244,7 +245,9 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   belong to the window's process or to the process of the window holding keyboard focus inside it (a frame-hosted
   app's content). All of that is read again at each check. Any process can name another's window as owner, so a
   popup of another process over the window is still `occluded_target`, and `blockedApps` applies to a popup's
-  executable as to any other. A dialog (`#32770` or `WS_EX_DLGMODALFRAME`) is not a popup, captioned or not. The
+  executable as to any other. A dialog (`#32770` or `WS_EX_DLGMODALFRAME`) is not a popup, captioned or not. Nor is
+  a popup that clicks pass through (`WS_EX_LAYERED` with `WS_EX_TRANSPARENT`, such as a tooltip): the window image
+  leaves it out, and pointer input there goes by what lies beneath it. The
   window image draws each popup, clipped to the window's frame and without its black margin. Pointer input, and
   `keypress` by ref, follow what the image of the act's look showed at the point. Where it painted a popup, the topmost
   one there must still be at the point, as the same window at the same place and size: if it closed, moved or was
@@ -390,10 +393,11 @@ over 1 or a right or middle `button`):
     position, and one delta is at least the element's width or height on that axis. It covers all of those axes and
     reads each back once; an unreadable one has no `after`. The outcome is `worked` only when every requested axis
     moved toward its request, or was at that end and still is; otherwise `unknown`.
-  - The line steps of one request's ref scrolls run for 5 s in all, counting the element lookup but not the
-    live-target check before it: a scroll cut short adds `evidence.deliveredUnits` and the error
+  - The line steps of one request's ref scrolls run for 5 s in all, counting each action's element lookups from the
+    first one, its live-target check: a scroll cut short adds `evidence.deliveredUnits` and the error
     `input_deadline_expired`, which stops the transaction. A position write due after that time is not made and stops
-    it the same way, with `deliveredUnits: 0` and the whole request left.
+    it the same way, with `deliveredUnits: 0` and the whole request left. Each action still posts its
+    first line step, so a scroll of one step is never stopped by this limit.
   - A requested axis the element cannot scroll is reported as not scrolled. When it can scroll none of them, the act
     is refused with `invalid_request` and nothing changes: target the scrolling container.
   - The element is looked up once. Its identity, enabled and offscreen state, the window and shutdown are checked
@@ -518,8 +522,10 @@ Each is built from fixed wording and these `evidence` fields; a value of another
 | `400 px down not scrolled.` | `unmovedScrollX`, `unmovedScrollY`: whole pixels, positive right and down, up to 10000 either way |
 | `scroll sent; movement not confirmed.` | `outcome` `unknown` and none of the above |
 
-Sentences that apply to one action share its line. When the outcome is `unknown`, an axis whose `before` and `after`
-read the same shows as `vertical position 0%; movement not confirmed.`, because a queued write can read back stale.
+Sentences that apply to one action share its line. When the outcome is `unknown`, an axis asked to move (`written`
+differs from `before`) whose `after` still equals `before`, on the raw values, shows as
+`vertical position 0%; movement not confirmed.`, because a queued write can read back stale. Any other read-back shows
+as `12% to 57%`, also for an axis already at its end.
 
 The last line also needs a step that did not stop, reported no error and no uncertain delivery (no `evidence.error`
 either) and whose `deliveredUnits` is not 0. Any other step needs a `deliveredUnits` count of at least 2, since 1 is

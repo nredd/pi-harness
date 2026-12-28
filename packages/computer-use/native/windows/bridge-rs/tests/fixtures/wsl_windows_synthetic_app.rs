@@ -2,7 +2,8 @@
 //! Refuses launch unless `PI_CU_WSL_WINDOWS_LIVE=1` is set. A `state` line on stdin prints what the
 //! menus and the owned popup saw and what the entry field holds. A right click opens a context
 //! menu. `popup` shows an owned popup over this window, `popup <hwnd>` over another process's
-//! window, and `popup-close` destroys it.
+//! window, and `popup-close` destroys it. `popup-through` shows one that clicks pass
+//! through, as through a tooltip.
 #[cfg(windows)]
 mod native {
     use serde_json::json;
@@ -27,14 +28,15 @@ mod native {
         AppendMenuW, CreateMenu, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
         DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect, GetWindowTextLengthW,
         GetWindowTextW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
-        SetWindowTextW, ShowWindow, TrackPopupMenu, TranslateMessage, BM_SETSTYLE,
-        BS_DEFPUSHBUTTON, ES_AUTOHSCROLL, HMENU, MA_NOACTIVATE, MF_POPUP, MF_STRING, MSG,
-        SC_MINIMIZE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WINDOW_EX_STYLE,
-        WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_ENTERMENULOOP,
-        WM_EXITMENULOOP, WM_GETOBJECT, WM_INITMENUPOPUP, WM_LBUTTONUP, WM_MENUCHAR, WM_MENUSELECT,
-        WM_MOUSEACTIVATE, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SYSCOMMAND, WM_UNINITMENUPOPUP,
-        WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
-        WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+        SetLayeredWindowAttributes, SetWindowTextW, ShowWindow, TrackPopupMenu, TranslateMessage,
+        BM_SETSTYLE, BS_DEFPUSHBUTTON, ES_AUTOHSCROLL, HMENU, LWA_ALPHA, MA_NOACTIVATE, MF_POPUP,
+        MF_STRING, MSG, SC_MINIMIZE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
+        WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
+        WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_GETOBJECT, WM_INITMENUPOPUP, WM_LBUTTONUP,
+        WM_MENUCHAR, WM_MENUSELECT, WM_MOUSEACTIVATE, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS,
+        WM_SYSCOMMAND, WM_UNINITMENUPOPUP, WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPEDWINDOW, WS_POPUP,
+        WS_TABSTOP, WS_VISIBLE,
     };
 
     const ID_APPLY_BUTTON: usize = 102;
@@ -44,7 +46,8 @@ mod native {
     const ID_CONTEXT_BETA: usize = 302;
     /// What the menus saw, in order.
     static MENU_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    /// Show the owned popup over the window whose handle is in `lParam` (0: this one).
+    /// Show the owned popup over the window whose handle is in `lParam` (0: this one),
+    /// click-through when `wParam` is 1.
     const WM_SHOW_POPUP: u32 = WM_APP + 1;
     /// Destroy the owned popup.
     const WM_CLOSE_POPUP: u32 = WM_APP + 2;
@@ -207,7 +210,12 @@ mod native {
                 } else {
                     HWND(lparam.0 as *mut _)
                 };
-                show_popup(owner);
+                show_popup(owner, wparam.0 == 1);
+                LRESULT(0)
+            }
+            // A click on the window itself, such as one passed through a popup.
+            WM_LBUTTONUP => {
+                menu_event("window-click".to_owned());
                 LRESULT(0)
             }
             WM_CLOSE_POPUP => {
@@ -283,14 +291,21 @@ mod native {
         }
     }
 
-    /// Show the popup at a fixed offset inside `owner`, replacing an earlier one.
-    unsafe fn show_popup(owner: HWND) {
+    /// Show the popup at a fixed offset inside `owner`, replacing an earlier one. A
+    /// `through` popup is layered and transparent, so clicks pass to what lies beneath.
+    unsafe fn show_popup(owner: HWND, through: bool) {
         close_popup();
         let mut rect = RECT::default();
         GetWindowRect(owner, &mut rect).expect("owner bounds");
         let instance = HINSTANCE(GetModuleHandleW(None).expect("module handle").0);
         let popup = CreateWindowExW(
-            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            WS_EX_NOACTIVATE
+                | WS_EX_TOOLWINDOW
+                | if through {
+                    WS_EX_LAYERED | WS_EX_TRANSPARENT
+                } else {
+                    WINDOW_EX_STYLE(0)
+                },
             w!("PiWslOwnedPopup"),
             w!("Synthetic popup"),
             WS_POPUP,
@@ -304,6 +319,10 @@ mod native {
             None,
         )
         .expect("create owned popup");
+        if through {
+            // A layered window is not shown before its attributes are set.
+            SetLayeredWindowAttributes(popup, COLORREF(0), 255, LWA_ALPHA).expect("opaque popup");
+        }
         let _ = ShowWindow(popup, SW_SHOWNOACTIVATE);
         POPUP_HWND.store(popup.0 as isize, Ordering::SeqCst);
     }
@@ -520,15 +539,22 @@ mod native {
                 }
                 Ok("close") => break,
                 Ok(command) if command.starts_with("popup") => {
-                    let (message, owner) = match command.strip_prefix("popup ") {
-                        Some(owner) => (WM_SHOW_POPUP, owner.parse().unwrap_or(0)),
-                        None if command == "popup-close" => (WM_CLOSE_POPUP, 0),
-                        None => (WM_SHOW_POPUP, 0),
+                    let (name, owner) = command.split_once(' ').unwrap_or((command, ""));
+                    let message = if name == "popup-close" {
+                        WM_CLOSE_POPUP
+                    } else {
+                        WM_SHOW_POPUP
                     };
+                    let through = usize::from(name == "popup-through");
+                    let owner: isize = owner.parse().unwrap_or(0);
                     // SAFETY: posts to this process's own window.
                     unsafe {
-                        let _ =
-                            PostMessageW(HWND(hwnd as *mut _), message, WPARAM(0), LPARAM(owner));
+                        let _ = PostMessageW(
+                            HWND(hwnd as *mut _),
+                            message,
+                            WPARAM(through),
+                            LPARAM(owner),
+                        );
                     }
                 }
                 Ok(_) => {}

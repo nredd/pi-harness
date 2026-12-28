@@ -424,6 +424,21 @@ try {
 		assert.match(foreign.act.text, /occluded_target/);
 		assert.deepEqual([foreign.clicks, foreign.foreignClicks], [1, 0], foreign.act.text);
 		pass("owned popup", "own popup clicked, another process's popup over the window refused");
+		// Clicks pass through a click-through popup, as through a tooltip: the window beneath takes them.
+		const windowClicks = async () => (await app.state()).menu.filter((event) => event === "window-click").length;
+		for (const [owner, command, expected] of /** @type {const} */ ([
+			[app, "popup-through", 1],
+			[other, `popup-through ${app.hwnd}`, 2],
+		])) {
+			const through = await popupClicks(owner, command);
+			assert.equal(through.act.isError, false, through.act.text);
+			assert.deepEqual(
+				[await windowClicks(), through.clicks, through.foreignClicks],
+				[expected, 1, 0],
+				through.act.text,
+			);
+		}
+		pass("click-through popup", "the window beneath took the click, under its own and another process's popup");
 		other.child.stdin.end("close\n");
 		pass(
 			"keyboard outside the observed window",
