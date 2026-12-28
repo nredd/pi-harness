@@ -484,10 +484,10 @@ export async function startFakeHelper({ socketPath, ...engineOptions }) {
 		// otherwise listen in a directory the test has already removed.
 		if (!server) return;
 		const closed = fake.stop();
-		const exit = stops;
+		const stopsAtExit = stops;
 		void closed.then(() => {
 			const relaunch = fake.relaunch;
-			if (relaunch && stops === exit)
+			if (relaunch && stops === stopsAtExit)
 				relaunchTimer = setTimeout(() => {
 					Object.assign(engine.diagnostics, relaunch.diagnostics);
 					void fake.start();

@@ -1,26 +1,21 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test, vi } from "vitest";
 
 const FAKE_BROWSER = fileURLToPath(new URL("fixtures/fake-browser.mjs", import.meta.url));
 
-/** Start the fake browser, print its pid once it has started, and exit without stopping it. */
+/** Start the fake browser, print its pid and exit at once, before the browser has finished starting. */
 const PARENT = `
 const { spawn } = require("node:child_process");
-const fs = require("node:fs");
-const [fake, profile, log] = process.argv.slice(1);
+const [fake, profile] = process.argv.slice(1);
 const browser = spawn(process.execPath, [fake, "--remote-debugging-port=0", "--user-data-dir=" + profile], {
 	stdio: "ignore",
-	env: { ...process.env, FAKE_BROWSER_LOG: log, FAKE_BROWSER_ORPHAN_MS: "100" },
+	env: { ...process.env, FAKE_BROWSER_OWNER_PID: String(process.pid), FAKE_BROWSER_ORPHAN_MS: "100" },
 });
-setInterval(() => {
-	if (!fs.existsSync(log)) return;
-	process.stdout.write(String(browser.pid));
-	process.exit(0);
-}, 10);
+process.stdout.write(String(browser.pid));
+process.exit(0);
 `;
 
 function running(pid: number): boolean {
@@ -34,7 +29,7 @@ function running(pid: number): boolean {
 
 test.skipIf(process.platform === "win32")("the fake browser does not outlive the process that started it", async () => {
 	const scratch = makeTestTempDir("pi-cu-orphan-", onTestFinished);
-	const args = ["-e", PARENT, FAKE_BROWSER, scratch, path.join(scratch, "launch.json")];
+	const args = ["-e", PARENT, FAKE_BROWSER, scratch];
 	const pid = Number(execFileSync(process.execPath, args, { encoding: "utf8", timeout: 15_000 }));
 	onTestFinished(() => {
 		if (running(pid)) process.kill(pid, "SIGKILL");

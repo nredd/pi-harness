@@ -45,7 +45,6 @@ describe.skipIf(process.platform === "win32")("managed browser that outlives SIG
 		await testing.performLaunchBrowser({});
 		const child = spawned.children.at(-1);
 		assert.ok(child, "the launch spawned a browser");
-		const realKill = child.kill.bind(child);
 		const signals: (NodeJS.Signals | number | undefined)[] = [];
 		child.kill = (signal) => {
 			signals.push(signal);
@@ -62,13 +61,9 @@ describe.skipIf(process.platform === "win32")("managed browser that outlives SIG
 			await new Promise((resolve) => setImmediate(resolve));
 		}
 		vi.useRealTimers();
-		try {
-			await shutdown;
-			assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
-			assert.equal(fs.existsSync(profile), false, "the profile is removed even though the browser never exited");
-		} finally {
-			realKill("SIGKILL");
-		}
+		await shutdown;
+		assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
+		assert.equal(fs.existsSync(profile), false, "the profile is removed even though the browser never exited");
 	});
 
 	test("a browser that already exited is not signalled again at shutdown", async () => {
