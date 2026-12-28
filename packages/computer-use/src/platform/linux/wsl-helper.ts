@@ -25,9 +25,9 @@ const MAX_PENDING = 32;
 const MAX_TIMEOUT_MS = 120_000;
 const READ_ONLY_COMMANDS = new Set(["diagnostics", "listRoots", "uiaReadText", "uiaWaitFor"]);
 /** The error for an acknowledged host refusal; `helperRefused` lets `act_ui` keep the steps that already ran. */
-function helperRefusal(hostCode: string): Error & { code: string; helperRefused: true } {
+function helperRefusal(hostCode: string, command: string): Error & { code: string; helperRefused: true } {
 	const code = renderedErrorCode(hostCode);
-	const guidance = refusalGuidance(code);
+	const guidance = refusalGuidance(code, command);
 	const message = `WSL host helper command failed (${code}).${guidance ? ` ${guidance}` : ""}`;
 	return Object.assign(new Error(message), { code, helperRefused: true as const });
 }
@@ -97,6 +97,7 @@ export async function bounded<T>(work: Promise<T>, signal: AbortSignal): Promise
 
 interface Reply {
 	id: string;
+	command: string;
 	resolve(value: unknown): void;
 	reject(error: Error, acknowledged?: boolean): void;
 }
@@ -215,7 +216,7 @@ export class WslHelperClient implements WindowsHelperTransport {
 				const pending = this.reply;
 				this.reply = undefined;
 				if (response.ok) pending.resolve(response.result);
-				else pending.reject(helperRefusal(response.error.code), true);
+				else pending.reject(helperRefusal(response.error.code, pending.command), true);
 			} catch {
 				fail(new Error("WSL host helper returned an invalid protocol frame."));
 			}
@@ -278,7 +279,7 @@ export class WslHelperClient implements WindowsHelperTransport {
 			}
 			this.check(signal);
 			const child = this.process();
-			const send = (requestId: string, requestFrame: string) =>
+			const send = (requestId: string, command: string, requestFrame: string) =>
 				new Promise<unknown>((resolve, reject) => {
 					answered = false;
 					const cleanup = () => signal.removeEventListener("abort", abort);
@@ -295,6 +296,7 @@ export class WslHelperClient implements WindowsHelperTransport {
 					};
 					this.reply = {
 						id: requestId,
+						command,
 						resolve: (value) => {
 							answered = true;
 							cleanup();
@@ -321,6 +323,7 @@ export class WslHelperClient implements WindowsHelperTransport {
 				const diagnosticsId = randomUUID();
 				const diagnostics = await send(
 					diagnosticsId,
+					"diagnostics",
 					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id: diagnosticsId, cmd: "diagnostics", args: {} })}\n`,
 				);
 				const { hasEffectTimeBlocklist } = assertWslHostDiagnostics(diagnostics);
@@ -330,7 +333,7 @@ export class WslHelperClient implements WindowsHelperTransport {
 			}
 			if (!readOnly && !this.hasEffectTimeBlocklist) throw new WslMutationUnavailableError();
 			this.check(signal);
-			return (await send(id, frame)) as T;
+			return (await send(id, cmd, frame)) as T;
 		} catch (error) {
 			if (checkingCompatibility) this.compatibilityRefused = true;
 			if (sent && !answered) {

@@ -1256,8 +1256,27 @@ fn handle_act_batch(args: &Value) -> Result<Value, ProtocolError> {
             ErrorCode::StaleLook,
         ));
     }
+    let (response, (after, source, events)) = run_batch(actions, handle_act, || {
+        await_delta_snapshot(target_pid, &before, event_cursor)
+    })?;
+    Ok(input::response_with_delta(
+        response,
+        source,
+        combined_root_delta(&before, &after, target_pid, events),
+    ))
+}
+
+/// Run the batch's actions through `act` until one stops it, then `observe` the
+/// closing state once.
+fn run_batch<T>(
+    actions: &[Value],
+    mut act: impl FnMut(&Value) -> Result<Value, ProtocolError>,
+    observe: impl FnOnce() -> Result<T, ProtocolError>,
+) -> Result<(Value, T), ProtocolError> {
     let requires_physical = actions.iter().any(action_may_use_physical_input);
-    let execute = || -> Result<(Vec<Value>, Option<usize>), ProtocolError> {
+    // Refused with no earlier step run: nothing was posted or mutated.
+    let mut refused_first = false;
+    let mut execute = || -> Result<(Vec<Value>, Option<usize>), ProtocolError> {
         let mut steps = Vec::new();
         let mut stopped_at = None;
         for (index, action) in actions.iter().enumerate() {
@@ -1266,7 +1285,7 @@ fn handle_act_batch(args: &Value) -> Result<Value, ProtocolError> {
             }
             let mut deferred = action.clone();
             deferred["deferRootDelta"] = json!(true);
-            let step = match handle_act(&deferred) {
+            let step = match act(&deferred) {
                 Ok(step) => step,
                 Err(error) => {
                     let error = input::uncertain_if_posted(error);
@@ -1275,6 +1294,7 @@ fn handle_act_batch(args: &Value) -> Result<Value, ProtocolError> {
                     }
                     steps.push(json!({ "outcome": "didnt", "error": { "code": error.code.to_string(), "message": error.message } }));
                     stopped_at = Some(index);
+                    refused_first = index == 0;
                     break;
                 }
             };
@@ -1298,15 +1318,14 @@ fn handle_act_batch(args: &Value) -> Result<Value, ProtocolError> {
     if let Some(index) = stopped_at {
         response["stoppedAt"] = json!(index);
     }
-    let (after, source, events) = windows_bridge::guard::observe_after_delivery(|| {
-        await_delta_snapshot(target_pid, &before, event_cursor)
-    })?;
-    response = input::response_with_delta(
-        response,
-        source,
-        combined_root_delta(&before, &after, target_pid, events),
-    );
-    Ok(response)
+    // An earlier step may have acted without posting input (UIA), so only a
+    // refused first step makes a failed read a plain failure.
+    let observed = if refused_first {
+        observe()?
+    } else {
+        windows_bridge::guard::observe_after_delivery(observe)?
+    };
+    Ok((response, observed))
 }
 
 /// A stopped batch is `didnt` only when its first step stopped cleanly (`stoppedAt == 0`).
@@ -4482,6 +4501,55 @@ mod tests {
             assert!(!err.outcome_uncertain());
             assert!(!mutated.get());
         }
+    }
+
+    #[test]
+    fn a_failed_closing_read_is_plain_only_when_no_step_ran() {
+        let actions = [json!({}), json!({})];
+        let failed = || {
+            Err::<(), _>(ProtocolError::new(
+                "EnumWindows failed",
+                ErrorCode::InternalError,
+            ))
+        };
+        let refusal = || ProtocolError::new("covered", ErrorCode::OccludedTarget);
+        let worked = || Ok(json!({ "outcome": "worked" }));
+        let run = |replies: Vec<Result<Value, ProtocolError>>| {
+            let mut replies = replies.into_iter();
+            let error = run_batch(&actions, |_| replies.next().unwrap(), failed).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InternalError);
+            error
+        };
+
+        let plain = run(vec![Err(refusal())]);
+        assert!(!plain.outcome_uncertain());
+        assert_eq!(plain.message, "EnumWindows failed");
+        // Refused after a step ran, stopped by a step's own reply, or finished.
+        for replies in [
+            vec![worked(), Err(refusal())],
+            vec![Ok(json!({ "outcome": "didnt" }))],
+            vec![worked(), worked()],
+        ] {
+            assert!(run(replies).outcome_uncertain());
+        }
+    }
+
+    #[test]
+    fn a_refused_first_step_replies_with_the_observed_state() {
+        let actions = [json!({}), json!({})];
+        let (response, observed) = run_batch(
+            &actions,
+            |action| {
+                assert_eq!(action["deferRootDelta"], true);
+                Err(ProtocolError::new("covered", ErrorCode::OccludedTarget))
+            },
+            || Ok(7),
+        )
+        .unwrap();
+        assert_eq!(observed, 7);
+        assert_eq!(response["outcome"], "didnt");
+        assert_eq!(response["stoppedAt"], 0);
+        assert_eq!(response["performed"]["actionCount"], 1);
     }
 
     #[test]
