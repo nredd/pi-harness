@@ -126,7 +126,8 @@ and does not protect against same-user replacement between verification and exec
 
 A refused host command surfaces as `WSL host helper command failed (<code>).`. The code is shown
 only when it is a plain identifier (lowercase letters, digits and `_`, at most 64 characters),
-otherwise as `unknown`; `app_blocked`, `foreground_required`, `root_stale`, `focus_not_acquired` and `target_not_editable` add fixed guidance.
+otherwise as `unknown`; `app_blocked`, `foreground_required`, `root_stale`, `focus_not_acquired` and `target_not_editable` add fixed guidance,
+as does a `look` for an image that fails with `capture_failed`, `internal_error` or `target_not_found` (its window may have been restored or raised; a menu never is, but gets the same text).
 Neither the refusal's message nor the helper's stderr is surfaced, with one exception: when the helper exits because an
 input outcome is uncertain, the lost-reply error names the command, the error code, the helper source position
 where the error was raised and the step that made the outcome uncertain (e.g. where input was posted), from a
@@ -148,6 +149,8 @@ while a blocked app holds foreground. Restoring and raising post no input, so a 
 failure before the hint is a normal refusal that keeps the helper and releases the lease, although
 the window may already have been restored or reordered. Once the hint was posted, any later refusal
 of that request is uncertain: the helper exits without acknowledging it, keeping the WSL lease fenced.
+A batch refused at its first step with nothing posted keeps the helper even when its closing window
+listing then fails: it replies with that refusal.
 
 Never steal or age out a lease. Killing the WSL interop proxy does not prove the Windows helper
 stopped. Before manually removing a retained lease, stop all relevant host helpers and verify they
