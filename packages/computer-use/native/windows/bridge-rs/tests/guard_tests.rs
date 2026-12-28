@@ -840,9 +840,10 @@ fn only_a_read_only_value_refuses_a_value_write() {
 }
 
 use windows_bridge::guard::{
-    focus_ancestry, owned_popup, pointer_lands_on_window, Keyboard, TopLevel, WS_CAPTION_STYLE,
-    WS_POPUP_STYLE,
+    focus_ancestry, owned_popup, pointer_lands_on_window, popups_admitted, DrawnPopup, Keyboard,
+    PopupPlace, TopLevel, WS_CAPTION_STYLE, WS_POPUP_STYLE,
 };
+use windows_bridge::window::WindowInstance;
 
 /// The admitted frame window of a hosted app, as `ApplicationFrameHost` owns one.
 const FRAME: isize = 10;
@@ -970,15 +971,63 @@ fn a_dialog_or_a_child_window_is_not_a_popup() {
     ));
 }
 
+/// Popup 20 as drawn: 4x1 pixels at (100, 50), of which the middle two are painted.
+fn drawn_popup() -> DrawnPopup {
+    DrawnPopup {
+        place: PopupPlace {
+            hwnd: 20,
+            instance: WindowInstance {
+                pid: 2,
+                process_started: 3,
+                token: 4,
+            },
+            rect: (100, 50, 4, 1),
+        },
+        painted: vec![0b0110],
+    }
+}
+
 #[test]
-fn pointer_input_lands_only_on_a_popup_the_look_drew_and_still_owns() {
-    assert!(pointer_lands_on_window(FRAME, FRAME, &[], |_| false));
-    assert!(pointer_lands_on_window(FRAME, 20, &[20], |_| true));
+fn pointer_input_lands_on_a_popup_only_where_the_look_drew_it() {
+    let drawn = [drawn_popup()];
+    let place = drawn[0].place;
+    let lands = |at_point, point, live: Option<PopupPlace>| {
+        pointer_lands_on_window(FRAME, at_point, point, &drawn, |_| live)
+    };
+    assert!(lands(FRAME, (0, 0), None));
+    assert!(lands(20, (101, 50), Some(place)));
     // Opened after the image, or left out of it.
-    assert!(!pointer_lands_on_window(FRAME, 20, &[], |_| true));
-    assert!(!pointer_lands_on_window(FRAME, 21, &[20], |_| true));
-    // Drawn, but the handle no longer names a popup of the window.
-    assert!(!pointer_lands_on_window(FRAME, 20, &[20], |_| false));
+    assert!(!lands(21, (101, 50), Some(place)));
+    // The margin the image left out, and points beside the popup.
+    for point in [
+        (100, 50),
+        (103, 50),
+        (99, 50),
+        (104, 50),
+        (101, 49),
+        (101, 51),
+    ] {
+        assert!(!lands(20, point, Some(place)), "{point:?}");
+    }
+    // Closed, moved, resized, or the handle reused for another window.
+    let mut moved = place;
+    moved.rect.0 += 1;
+    let mut replaced = place;
+    replaced.instance.token += 1;
+    for live in [None, Some(moved), Some(replaced)] {
+        assert!(!lands(20, (101, 50), live), "{live:?}");
+    }
+}
+
+#[test]
+fn typed_text_reaches_no_popup_by_point() {
+    let drawn = [drawn_popup()];
+    for action in ["click", "scroll", "drag", "keypress"] {
+        assert_eq!(popups_admitted(action, &drawn), drawn, "{action}");
+    }
+    for action in ["typeText", "setText"] {
+        assert!(popups_admitted(action, &drawn).is_empty(), "{action}");
+    }
 }
 
 #[test]

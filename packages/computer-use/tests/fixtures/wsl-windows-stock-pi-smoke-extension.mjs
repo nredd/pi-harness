@@ -26,9 +26,9 @@ const call = (/** @type {string} */ name, /** @type {Record<string, unknown>} */
 });
 const detailsOf = (/** @type {ScriptMessage | undefined} */ result) =>
 	result?.details && typeof result.details === "object" ? /** @type {SmokeDetails} */ (result.details) : undefined;
-const rootOf = (/** @type {ScriptMessage[]} */ results) => /@r\d+/.exec(textOf(results[0]))?.[0];
 const rootAt = (/** @type {ScriptMessage[]} */ results, /** @type {number} */ index) =>
 	/@r\d+/.exec(textOf(results[index]))?.[0];
+const rootOf = (/** @type {ScriptMessage[]} */ results) => rootAt(results, 0);
 const stateOf = (/** @type {ScriptMessage | undefined} */ result) => detailsOf(result)?.capture?.stateId;
 
 /**

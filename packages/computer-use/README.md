@@ -243,9 +243,11 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   app's content). All of that is read again at each check. Any process can name another's window as owner, so a
   popup of another process over the window is still `occluded_target`, and `blockedApps` applies to a popup's
   executable as to any other. A dialog (`#32770` or `WS_EX_DLGMODALFRAME`) is not a popup, captioned or not. The
-  window image draws each popup, clipped to the window's frame; pointer input may land only on a popup the image of
-  the act's look drew, so one that opened later, failed to render or had no image (a semantic look) is
-  `occluded_target`. Observe it again. `keypress` accepts UIA focus inside such a popup while Win32 foreground and
+  window image draws each popup, clipped to the window's frame and without its black margin. Pointer input, and
+  `keypress` by ref, may land on a popup only where the image of the act's look drew it, and only while it is the same
+  window at the same place and size: one that opened, moved or was replaced since, failed to render, is outside the
+  margin or had no image (a semantic look) is `occluded_target`. Observe it again. `typeText` and `setText` never
+  reach a popup by point. `keypress` accepts UIA focus inside such a popup while Win32 foreground and
   keyboard focus stay in the window; a popup that takes them is refused. `typeText` and `setText` refuse focus whose
   UIA ancestry passes through the popup (a XAML flyout holding a text box was not exercised). A popup root owned by a UWP app cannot be observed or acted on by
   itself (`coordinate_blocked`: its thread's desktop cannot be read); use the owner window's observation. Drive an open

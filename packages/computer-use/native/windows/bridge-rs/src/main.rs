@@ -43,7 +43,7 @@ struct LookRecord {
     image_h: f64,
     has_image: bool,
     /// The popups drawn over the image; pointer input may land on these.
-    popups: Vec<isize>,
+    popups: Vec<windows_bridge::guard::DrawnPopup>,
     elements: HashMap<String, ElementRecord>,
 }
 
@@ -642,7 +642,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     let mut elements_complete = cfg!(not(windows));
     let mut image_w = fw;
     let mut image_h = fh;
-    let mut popups: Vec<isize> = Vec::new();
+    let mut popups: Vec<windows_bridge::guard::DrawnPopup> = Vec::new();
 
     let capture_started = Instant::now();
     if !is_outline_only {
@@ -659,13 +659,11 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
                 instance,
             )
         })?;
+        // Anything unreadable admits no popup.
         popups = shot
             .get("popups")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|popup| popup.as_i64().and_then(|popup| isize::try_from(popup).ok()))
-            .collect();
+            .and_then(|popups| serde::Deserialize::deserialize(popups).ok())
+            .unwrap_or_default();
         if let Some(capture) = shot.get("capture") {
             fx = number_at(capture, "x", fx);
             fy = number_at(capture, "y", fy);
@@ -1159,7 +1157,10 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
         Some(snapshot_roots(target_pid)?)
     };
 
-    let _popups = window::DrawnPopups::admit(&record.popups);
+    let _popups = window::DrawnPopups::admit(windows_bridge::guard::popups_admitted(
+        &parsed.action,
+        &record.popups,
+    ));
     let mut response = deliver_act(|| {
         Ok(match &parsed.target {
             input::ActTarget::Ref(reference) => act_on_ref(args, &parsed, &record, reference)?,

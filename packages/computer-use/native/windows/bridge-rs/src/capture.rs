@@ -224,7 +224,7 @@ fn screenshot_impl(
         ));
     }
 
-    // 4. Revalidate around each render; gdi_capture_to_base64 owns GDI cleanup.
+    // 4. Revalidate around each render; gdi_render owns GDI cleanup.
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
     let mut bits = loop {
         check_instance()?;
@@ -373,37 +373,47 @@ fn fingerprint(bits: &[u8]) -> u64 {
 
 /// Draw the window's visible popups over its rendered `frame` at screen `rect`, clipped
 /// to it. `PrintWindow` renders one window, while the UIA outline lists the popups too.
-/// Returns the popups drawn, the only ones a later pointer act may land on: one that
-/// cannot be rendered, lies outside the frame or has a blocked executable is left out.
+/// Returns what was drawn, the only popup pixels a later pointer act may land on: a popup
+/// that cannot be rendered, lies outside the frame, has a blocked executable, changes while
+/// rendering or has no verifiable instance is left out.
 #[cfg(windows)]
-fn composite_popups(hwnd: isize, frame: &mut [u8], rect: (i32, i32, i32, i32)) -> Vec<isize> {
+fn composite_popups(
+    hwnd: isize,
+    frame: &mut [u8],
+    rect: (i32, i32, i32, i32),
+) -> Vec<crate::guard::DrawnPopup> {
     let (x, y, width, height) = rect;
     let mut drawn = Vec::new();
     for popup in crate::window::owned_popups(hwnd) {
         let executable = crate::window::owner_executable(popup);
-        let mut bounds = RECT::default();
-        let window = HWND(popup as *mut _);
-        // SAFETY: borrowed HWND and a writable local RECT.
-        let admitted = crate::input::admit_focused(&[executable]).is_ok()
-            && unsafe { GetWindowRect(window, &mut bounds) }.is_ok();
-        let size = (bounds.right - bounds.left, bounds.bottom - bounds.top);
+        if crate::input::admit_focused(&[executable]).is_err()
+            || crate::window::admit_window_instance(popup).is_none()
+        {
+            continue;
+        }
+        let Some(place) = crate::window::popup_place(hwnd, popup) else {
+            continue;
+        };
+        let (left, top, popup_width, popup_height) = place.rect;
         // SAFETY: borrowed HWND; the callee bounds the extent and owns its GDI resources.
-        let bits = admitted
-            .then(|| unsafe { gdi_render(window, size.0, size.1) }.ok())
-            .flatten();
+        let bits = unsafe { gdi_render(HWND(popup as *mut _), popup_width, popup_height) };
         // Rechecked after rendering: the handle may name another window by now.
-        if let Some(bits) = bits.filter(|_| crate::window::owned_popup(hwnd, popup)) {
-            let shown = overlay_popup(
-                frame,
-                (width as usize, height as usize),
-                &bits,
-                (size.0 as usize, size.1 as usize),
-                (
-                    i64::from(bounds.left) - i64::from(x),
-                    i64::from(bounds.top) - i64::from(y),
-                ),
-            );
-            drawn.extend(shown.then_some(popup));
+        let unchanged = || crate::window::popup_place(hwnd, popup) == Some(place);
+        let Some(bits) = bits.ok().filter(|_| unchanged()) else {
+            continue;
+        };
+        let painted = overlay_popup(
+            frame,
+            (width as usize, height as usize),
+            &bits,
+            (popup_width as usize, popup_height as usize),
+            (
+                i64::from(left) - i64::from(x),
+                i64::from(top) - i64::from(y),
+            ),
+        );
+        if painted.iter().any(|&byte| byte != 0) {
+            drawn.push(crate::guard::DrawnPopup { place, painted });
         }
     }
     drawn
@@ -412,7 +422,7 @@ fn composite_popups(hwnd: isize, frame: &mut [u8], rect: (i32, i32, i32, i32)) -
 /// Copy an RGBA `popup` render onto `frame` at `offset`, clipped to the frame. A popup
 /// renders the transparent margin around itself (its shadow) as black, so black pixels
 /// connected to the popup's edge are left out; black inside it, such as text, is kept.
-/// Returns whether any of the popup landed on the frame.
+/// Returns one bit per popup pixel, set where it was copied (`guard::DrawnPopup::painted`).
 #[cfg(any(windows, test))]
 fn overlay_popup(
     frame: &mut [u8],
@@ -420,13 +430,13 @@ fn overlay_popup(
     popup: &[u8],
     popup_size: (usize, usize),
     offset: (i64, i64),
-) -> bool {
+) -> Vec<u8> {
     let (width, height) = popup_size;
     let pixels = width * height;
     if width == 0 || popup.len() < pixels * 4 {
-        return false;
+        return Vec::new();
     }
-    let mut shown = false;
+    let mut painted = vec![0; pixels.div_ceil(8)];
     let mut margin = vec![false; pixels];
     let mut pending: Vec<usize> = (0..pixels)
         .filter(|index| {
@@ -457,10 +467,10 @@ fn overlay_popup(
         let target = (y * frame_size.0 + x) * 4;
         if let Some(pixel) = frame.get_mut(target..target + 4) {
             pixel.copy_from_slice(&popup[index * 4..index * 4 + 4]);
-            shown = true;
+            painted[index / 8] |= 1 << (index % 8);
         }
     }
-    shown
+    painted
 }
 
 /// Render one window with `PrintWindow` as top-down RGBA pixels.
@@ -674,7 +684,9 @@ mod unit_tests {
     fn a_popup_is_drawn_without_its_black_margin_and_keeps_black_content() {
         let popup = pixels(&["....", ".##.", ".#.#", "####"]);
         let mut frame = pixels(&["gggg"; 4]);
-        overlay_popup(&mut frame, (4, 4), &popup, (4, 4), (0, 0));
+        let painted = overlay_popup(&mut frame, (4, 4), &popup, (4, 4), (0, 0));
+        // Only what the image shows is painted: not the margin around the popup.
+        assert_eq!(painted, [0x60, 0xfe]);
         // The margin reached from the edge is left out; the black pixel inside is drawn.
         assert_eq!(frame, pixels(&["gggg", "g##g", "g#.#", "####"]));
     }

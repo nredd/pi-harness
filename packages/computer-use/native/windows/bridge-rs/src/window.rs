@@ -269,6 +269,12 @@ unsafe extern "system" fn root_event_callback(
     }
 }
 
+/// Whether a window of this class and extended style is a dialog.
+#[cfg(windows)]
+fn is_dialog(class: &str, ex_style: u32) -> bool {
+    class == "#32770" || ex_style & WS_EX_DLGMODALFRAME.0 != 0
+}
+
 #[cfg(windows)]
 unsafe fn event_root_payload(hwnd: HWND, pid: u32) -> Value {
     let class_name = get_window_class(hwnd);
@@ -289,7 +295,7 @@ unsafe fn event_root_payload(hwnd: HWND, pid: u32) -> Value {
         "title": title,
         "pid": pid,
         "windowId": hwnd.0 as isize,
-        "isModal": class_name == "#32770" || (ex_style & WS_EX_DLGMODALFRAME.0) != 0,
+        "isModal": is_dialog(&class_name, ex_style),
         "metadata": { "className": class_name, "exStyle": ex_style }
     })
 }
@@ -586,7 +592,7 @@ unsafe fn read_listed_window(
     };
     let role = if kind == "menu" { "Menu" } else { "Window" };
     let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-    let is_modal = class_name == "#32770" || (ex_style & WS_EX_DLGMODALFRAME.0) != 0;
+    let is_modal = is_dialog(&class_name, ex_style);
 
     WindowRead::Entry {
         value: json!({
@@ -618,6 +624,27 @@ unsafe fn read_listed_window(
         }),
         complete: entry_complete,
     }
+}
+
+/// Where the owned popup `popup` of `target` is right now, and which window it is.
+#[cfg(windows)]
+pub fn popup_place(target: isize, popup: isize) -> Option<crate::guard::PopupPlace> {
+    if !owned_popup(target, popup) {
+        return None;
+    }
+    let mut rect = RECT::default();
+    // SAFETY: borrowed HWND and a writable local RECT.
+    unsafe { GetWindowRect(HWND(popup as *mut _), &mut rect) }.ok()?;
+    Some(crate::guard::PopupPlace {
+        hwnd: popup,
+        instance: window_instance(popup)?,
+        rect: (
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+        ),
+    })
 }
 
 /// Every top-level window, top-most first.
@@ -777,7 +804,7 @@ pub fn owned_popup(target: isize, popup: isize) -> bool {
                 owner,
                 pid,
                 style,
-                dialog: class == "#32770" || ex_style & WS_EX_DLGMODALFRAME.0 != 0,
+                dialog: is_dialog(&class, ex_style),
             })
         },
     )
@@ -822,7 +849,7 @@ pub const INSTANCE_PROPERTY: windows::core::PCWSTR =
 /// One live window instance: its owning PID, that process's creation time and the
 /// helper's instance tag. Equal HWND and PID values with a different tag or process
 /// creation time are a different window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WindowInstance {
     pub pid: u64,
     pub process_started: u64,
@@ -1322,8 +1349,9 @@ pub fn ensure_point_owned(
             crate::guard::pointer_lands_on_window(
                 hwnd,
                 at_point.0 as isize,
+                (x.round() as i32, y.round() as i32),
                 &drawn.borrow(),
-                |popup| owned_popup(hwnd, popup),
+                |popup| popup_place(hwnd, popup),
             )
         });
     ensure_instance(hwnd, instance, if owned { Ok(()) } else { Err(refused()) })
@@ -1331,7 +1359,7 @@ pub fn ensure_point_owned(
 
 thread_local! {
     /// The popups the image of the act's look drew, for `ensure_point_owned`.
-    static DRAWN_POPUPS: std::cell::RefCell<Vec<isize>> = const { std::cell::RefCell::new(Vec::new()) };
+    static DRAWN_POPUPS: std::cell::RefCell<Vec<crate::guard::DrawnPopup>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// While held, pointer input of this thread may land on the drawn popups of the act's look.
@@ -1339,7 +1367,7 @@ pub struct DrawnPopups;
 
 impl DrawnPopups {
     /// Admit the `drawn` popups until the returned value is dropped.
-    pub fn admit(drawn: &[isize]) -> Self {
+    pub fn admit(drawn: &[crate::guard::DrawnPopup]) -> Self {
         DRAWN_POPUPS.with(|slot| slot.replace(drawn.to_vec()));
         Self
     }

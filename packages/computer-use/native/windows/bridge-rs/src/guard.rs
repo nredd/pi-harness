@@ -3,7 +3,9 @@
 //! UIA and Win32 are external dependencies. Callers supply their current results,
 //! never screenshot coordinates, and keep the physical-input lease throughout.
 
+use crate::window::WindowInstance;
 use crate::{ErrorCode, ProtocolError};
+use serde::{Deserialize, Serialize};
 use std::panic::Location;
 
 /// Mark `error` uncertain when input or a mutating call already ran.
@@ -354,16 +356,71 @@ pub struct TopLevel {
     pub dialog: bool,
 }
 
-/// Whether pointer input at a point may land on `at_point`: the window itself, or a
-/// popup the look's image drew that is still `owned`. A popup that opened after the
-/// image, or that it could not render, was never seen.
+/// Which popup a window is and where it lies, at one moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PopupPlace {
+    /// Its handle.
+    pub hwnd: isize,
+    /// Its instance: a handle reused for another window reads differently.
+    pub instance: WindowInstance,
+    /// Left, top, width and height in screen pixels.
+    pub rect: (i32, i32, i32, i32),
+}
+
+/// A popup as a look's image drew it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DrawnPopup {
+    /// The popup when it was rendered.
+    pub place: PopupPlace,
+    /// One bit per popup pixel, rows top down, lowest bit first: set where the image shows it.
+    pub painted: Vec<u8>,
+}
+
+impl DrawnPopup {
+    /// Whether the image shows this popup at screen point `(x, y)`.
+    fn painted_at(&self, (x, y): (i32, i32)) -> bool {
+        let (left, top, width, height) = self.place.rect;
+        let (column, row) = (
+            i64::from(x) - i64::from(left),
+            i64::from(y) - i64::from(top),
+        );
+        if !(0..i64::from(width)).contains(&column) || !(0..i64::from(height)).contains(&row) {
+            return false;
+        }
+        usize::try_from(row * i64::from(width) + column).is_ok_and(|index| {
+            self.painted
+                .get(index / 8)
+                .is_some_and(|byte| byte & (1 << (index % 8)) != 0)
+        })
+    }
+}
+
+/// Whether pointer input at `point` may land on `at_point`: the window itself, or a popup
+/// the look's image showed there that `live` still reads as the same owned window in the
+/// same place. A popup that opened, moved or was replaced since was never seen there.
 pub fn pointer_lands_on_window(
     target: isize,
     at_point: isize,
-    drawn: &[isize],
-    owned: impl FnOnce(isize) -> bool,
+    point: (i32, i32),
+    drawn: &[DrawnPopup],
+    live: impl FnOnce(isize) -> Option<PopupPlace>,
 ) -> bool {
-    at_point == target || (drawn.contains(&at_point) && owned(at_point))
+    if at_point == target {
+        return true;
+    }
+    drawn
+        .iter()
+        .find(|popup| popup.place.hwnd == at_point)
+        .is_some_and(|popup| popup.painted_at(point) && live(at_point) == Some(popup.place))
+}
+
+/// The drawn popups `action` may reach by screen point. Text never goes to a popup, so
+/// `typeText` and `setText` get none.
+pub fn popups_admitted<'a>(action: &str, drawn: &'a [DrawnPopup]) -> &'a [DrawnPopup] {
+    match Keyboard::parse(action) {
+        Some(Keyboard::Text | Keyboard::Replace) => &[],
+        Some(Keyboard::Keys) | None => drawn,
+    }
 }
 
 /// Whether the top-level `window` is a transient popup (context menu, flyout,
