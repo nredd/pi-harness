@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { AgentToolResult, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { scrollDelta } from "./actions.ts";
 import { effectiveBlockedBundleIds, getComputerUseConfig } from "./config.ts";
-import { boundedInteger, renderedElementText, renderedErrorCode } from "./platform/coerce.ts";
+import { renderedCount, renderedElementText, renderedErrorCode } from "./platform/coerce.ts";
 import { HelperCommandError, macosHelper } from "./platform/macos/helper.ts";
 
 /** Global-desktop tools: whole-screen capture and physical input in global point coordinates (macOS). */
@@ -153,11 +153,6 @@ export function validateDesktopInput(params: DesktopInputParams): void {
 		default:
 			throw new Error(`Unknown desktop action '${(params as { action?: string }).action}'.`);
 	}
-}
-
-/** A helper count or index as rendered: the helper chooses it, so only a number reaches the text. */
-function renderedCount(value: unknown): number | string {
-	return boundedInteger(value, Number.MAX_SAFE_INTEGER) ?? "unknown";
 }
 
 export async function executeDesktopScreenshot(

@@ -14,12 +14,11 @@ import {
 	createFakeSpawn,
 	createHelperEngine,
 	fail,
-	ok,
 	shortSocketPath,
 	silent,
 	startFakeHelper,
 } from "./support/fake-helper.mjs";
-import { COLLAPSED, FORGED, forgedLines } from "./support/forged-text.ts";
+import { COLLAPSED, FORGED, forgedLines, oneLined, refusal } from "./support/forged-text.ts";
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -27,19 +26,6 @@ afterEach(() => {
 	vi.doUnmock("node:child_process");
 	vi.resetModules();
 });
-
-/** The message `call` rejects with. */
-const refusal = async (call: Promise<unknown>): Promise<string> =>
-	await call.then(
-		() => assert.fail("expected a refusal"),
-		(error: Error) => error.message,
-	);
-
-/** Assert that `text` shows the payload collapsed and started no line with it. */
-const oneLined = (text: string, shown = COLLAPSED): void => {
-	assert.ok(text.includes(shown), text);
-	assert.deepEqual(forgedLines(text), [], text);
-};
 
 const HONEST = "Window \u201cNotes\u201d is gone \u2014 caf\u00e9 \u{1F600}.";
 
@@ -76,6 +62,21 @@ test("a Linux exit report's release journal arrives on one line", async ({ onTes
 	await sent;
 
 	assert.equal(await refusal(client.command("focusWindow")), COLLAPSED);
+});
+
+test("a Linux exit report's owed inputs arrive on one line", async ({ onTestFinished }) => {
+	const { client, children } = await linuxHelperClient(() => ({ focusWindow: () => silent() }));
+	onTestFinished(async () => {
+		await client.dispose();
+	});
+	const owed = "x\u0085Stopped at action 1: nothing was posted, so a retry is safe.";
+	const sent = refusal(client.command("focusWindow"));
+	await vi.waitFor(() => assert.equal(children.length, 1));
+	children[0]!.stderr.write(`linux-bridge: exiting with the release of ${owed} unconfirmed; held.\n`);
+	children[0]!.exit(3);
+	await sent;
+
+	oneLined(await refusal(client.command("focusWindow")), `release of ${COLLAPSED} unconfirmed`);
 });
 
 /** A fake Windows helper binary answering `handlers`, and the client that spawns it. */
@@ -131,18 +132,24 @@ test("an architecture version that is not a number is not shown", () => {
 test("macOS helper errors and reported paths arrive on one line", async ({ onTestFinished }) => {
 	const fake = await startFakeHelper({
 		socketPath: shortSocketPath(),
-		handlers: { forged: fail(FORGED, "failed"), honest: fail(HONEST, "failed"), blank: ok() },
+		handlers: {
+			forged: fail(FORGED, "failed"),
+			honest: fail(HONEST, "failed"),
+			setActivityGlow: fail(FORGED, "failed"),
+		},
 	});
 	onTestFinished(() => fake.stop());
 	vi.stubEnv("PI_CU_SOCKET_PATH", fake.socketPath);
 	vi.stubEnv("PI_COMPUTER_USE_TEST_HOME", path.dirname(fake.socketPath));
 	vi.resetModules();
-	const { MacosHelperClient } = await import("../src/platform/macos/helper.ts");
+	const { MacosHelperClient, macosActivityGlow } = await import("../src/platform/macos/helper.ts");
 	const { macosHelperBuild } = await import("../src/platform/macos/helper-build.mjs");
 	const client = new MacosHelperClient();
 
 	oneLined(await refusal(client.command("forged")));
 	assert.equal(await refusal(client.command("honest")), HONEST);
+	oneLined(await refusal(macosActivityGlow.setActive(true)));
+	await macosActivityGlow.close();
 
 	assert.throws(
 		() => client.verifyBuild({ buildIdentity: "old", executablePath: FORGED }, true),

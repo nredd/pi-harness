@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertPlatformArchitecture } from "../architecture.ts";
-import { boundedInteger, renderedElementText } from "../coerce.ts";
+import { renderedCount, renderedElementText } from "../coerce.ts";
 import { REPLY_LOST, replyLost } from "../reply-lost.ts";
 import type { PlatformDiagnostics } from "../types.ts";
 
@@ -482,7 +482,7 @@ export class LinuxHelperClient {
 		);
 		if (diagnostics?.protocolVersion !== LINUX_HELPER_PROTOCOL_VERSION) {
 			throw new Error(
-				`protocol mismatch: expected ${LINUX_HELPER_PROTOCOL_VERSION}, got ${boundedInteger(diagnostics?.protocolVersion, Number.MAX_SAFE_INTEGER) ?? "unknown"}`,
+				`protocol mismatch: expected ${LINUX_HELPER_PROTOCOL_VERSION}, got ${renderedCount(diagnostics?.protocolVersion)}`,
 			);
 		}
 		assertPlatformArchitecture("Linux", diagnostics);
@@ -586,7 +586,7 @@ export class LinuxHelperClient {
 			if (parsed.protocolVersion !== LINUX_HELPER_PROTOCOL_VERSION) {
 				pending.reject(
 					new Error(
-						`Linux helper protocol mismatch: expected ${LINUX_HELPER_PROTOCOL_VERSION}, got ${boundedInteger(parsed.protocolVersion, Number.MAX_SAFE_INTEGER) ?? "unknown"}. ${RESTART_HINT}`,
+						`Linux helper protocol mismatch: expected ${LINUX_HELPER_PROTOCOL_VERSION}, got ${renderedCount(parsed.protocolVersion)}. ${RESTART_HINT}`,
 					),
 				);
 			} else if (parsed.ok === true) {

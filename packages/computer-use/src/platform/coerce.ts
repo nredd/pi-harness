@@ -58,6 +58,15 @@ export function boundedInteger(value: unknown, max: number, min = 0): number | u
 }
 
 /**
+ * A helper count, index, pixel size or version as rendered: the helper chooses it, so only a number reaches the text.
+ * @param value The value as the helper sent it.
+ * @returns The value if it is a non-negative safe integer, else `unknown`.
+ */
+export function renderedCount(value: unknown): number | string {
+	return boundedInteger(value, Number.MAX_SAFE_INTEGER) ?? "unknown";
+}
+
+/**
  * A posted count and its noun as rendered.
  * @param count The count as the helper sent it.
  * @param noun The singular noun counted.
@@ -96,7 +105,7 @@ export function renderedText(text: unknown, max = MAX_TITLE_CHARS): string {
 }
 
 /**
- * An outline element field as rendered.
+ * An outline element field, or other text as long as one (app name or id, URL, error message), as rendered.
  * @param text The field as the helper or page sent it.
  * @returns The text as `renderedText` gives it, under the element bound.
  */

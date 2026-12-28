@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { effectiveWindowsBlockedApps } from "../../config.ts";
-import { boundedInteger, renderedElementText } from "../coerce.ts";
+import { renderedCount, renderedElementText } from "../coerce.ts";
 import {
 	WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
 	WINDOWS_HELPER_PROTOCOL_VERSION,
@@ -224,7 +224,7 @@ export class WindowsHelperClient {
 			if (parsed.protocolVersion !== WINDOWS_HELPER_PROTOCOL_VERSION) {
 				pending.reject(
 					new Error(
-						`Windows helper protocol mismatch: expected ${WINDOWS_HELPER_PROTOCOL_VERSION}, got ${boundedInteger(parsed.protocolVersion, Number.MAX_SAFE_INTEGER) ?? "unknown"}. Restart Pi to use the installed helper.`,
+						`Windows helper protocol mismatch: expected ${WINDOWS_HELPER_PROTOCOL_VERSION}, got ${renderedCount(parsed.protocolVersion)}. Restart Pi to use the installed helper.`,
 					),
 				);
 			} else if (parsed.ok === true) {
