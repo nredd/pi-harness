@@ -567,7 +567,9 @@ const GUIDANCE = {
 	foreground_required: "Explicit focus and fresh observation required.",
 	root_stale: "Target window is no longer the admitted instance; rediscover it with find_roots.",
 	focus_not_acquired:
-		"Keyboard focus is not on the target in the observed window; observe again, then click a control in it or target its ref.",
+		"Keyboard focus is not on the target in the observed window; observe again, then click a control in it or target its ref. An open menu or flyout takes keypress without a ref.",
+	coordinate_blocked:
+		"That root, point or input lease could not be verified. A popup that cannot be observed as its own root is shown in the observation of the window that opened it.",
 	target_not_editable: "That control takes no typed text; target or click an edit field.",
 };
 /** A scripted `act`: `click` succeeds, anything else is refused with the code carried in its text or keys. */
@@ -586,7 +588,7 @@ for (const [code, expected] of [
 	["root_stale", `${REFUSAL} (root_stale). ${GUIDANCE.root_stale}`],
 	["focus_not_acquired", `${REFUSAL} (focus_not_acquired). ${GUIDANCE.focus_not_acquired}`],
 	["target_not_editable", `${REFUSAL} (target_not_editable). ${GUIDANCE.target_not_editable}`],
-	["coordinate_blocked", `${REFUSAL} (coordinate_blocked).`],
+	["coordinate_blocked", `${REFUSAL} (coordinate_blocked). ${GUIDANCE.coordinate_blocked}`],
 	["future_code_7", `${REFUSAL} (future_code_7).`],
 	["constructor", `${REFUSAL} (constructor).`],
 	["a".repeat(64), `${REFUSAL} (${"a".repeat(64)}).`],
@@ -775,7 +777,7 @@ test("WSL refusal of the first step rejects act_ui with the code", async () => {
 		const { stateId } = await fake.observe();
 		await assert.rejects(
 			fake.call(fake.bridge.executeAct, { stateId, actions: [{ ...BATCH[1], text: "coordinate_blocked" }] }),
-			{ message: `${REFUSAL} (coordinate_blocked).`, code: "coordinate_blocked" },
+			{ message: `${REFUSAL} (coordinate_blocked). ${GUIDANCE.coordinate_blocked}`, code: "coordinate_blocked" },
 		);
 	}, refusingActFixture);
 });

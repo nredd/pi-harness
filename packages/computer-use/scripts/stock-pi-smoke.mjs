@@ -50,6 +50,7 @@ const SESSION = path.join(PACKAGE_DIR, "tests", "fixtures", "stock-pi-smoke-sess
  * @property {string[]} [sessionArgs] Session arguments.
  * @property {string} [sessionLabel] Session step label.
  * @property {string} [bannerPrefix] Banner prefix.
+ * @property {number} [sessionTimeoutMs] Hang bound of the session step; five minutes by default.
  * @property {boolean} [gtkProbe] Run the GTK probe.
  * @property {boolean} [buildHelper] Build the Linux helper.
  */
@@ -81,6 +82,7 @@ export async function runPackagedPiSmoke(deps, options = {}) {
 		sessionArgs = ["--", process.execPath, SESSION],
 		sessionLabel = "stock-Pi smoke session",
 		bannerPrefix = "Stock Pi",
+		sessionTimeoutMs = 5 * 60_000,
 		gtkProbe = true,
 		buildHelper = true,
 	} = options;
@@ -166,7 +168,7 @@ export async function runPackagedPiSmoke(deps, options = {}) {
 		);
 		if (pi.version !== PI_VERSION) throw new Error(`stock Pi is '${pi.version}', expected '${PI_VERSION}'`);
 		const session = await step(sessionLabel, sessionCommand, sessionArgs, {
-			timeoutMs: 5 * 60_000,
+			timeoutMs: sessionTimeoutMs,
 			env: {
 				...npmEnv,
 				PI_CU_SMOKE_PREFIX: prefix,

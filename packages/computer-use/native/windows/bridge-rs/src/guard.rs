@@ -332,6 +332,64 @@ pub fn focused_window(
         })
 }
 
+/// `WS_POPUP`: a window style of a top-level window that is not a framed window.
+pub const WS_POPUP_STYLE: u32 = 0x8000_0000;
+
+/// `WS_CAPTION`: both bits set means a title bar, as a dialog or tool window has.
+pub const WS_CAPTION_STYLE: u32 = 0x00C0_0000;
+
+/// Longest owner chain followed from a popup to its window: nested submenus.
+const MAX_POPUP_OWNERS: usize = 8;
+
+/// Live reads of one top-level window for `owned_popup`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TopLevel {
+    /// Its owner window (`GW_OWNER`), 0 without one.
+    pub owner: isize,
+    /// Owning process.
+    pub pid: u32,
+    /// `GWL_STYLE`.
+    pub style: u32,
+}
+
+/// Whether the top-level `window` is a transient popup (context menu, flyout,
+/// drop-down) of the admitted `target`: every window from it up to `target` along the
+/// owner chain is a `WS_POPUP` without a title bar, and belongs to the process of
+/// `target` or to `content`, the process of the window holding keyboard focus inside
+/// `target` (a hosted app's frame is another process than its content). Any process can
+/// name another's window as its owner, so the chain alone proves nothing. An unread
+/// window is not a popup. The caller still applies the blocklist to the popup.
+pub fn owned_popup(
+    target: isize,
+    window: isize,
+    content: impl FnOnce() -> Option<u32>,
+    read: impl Fn(isize) -> Option<TopLevel>,
+) -> bool {
+    if window == 0 || window == target {
+        return false;
+    }
+    let Some(frame) = read(target) else {
+        return false;
+    };
+    let content = content();
+    let mut current = window;
+    for _ in 0..MAX_POPUP_OWNERS {
+        let Some(popup) = read(current) else {
+            return false;
+        };
+        let transient =
+            popup.style & WS_POPUP_STYLE != 0 && popup.style & WS_CAPTION_STYLE != WS_CAPTION_STYLE;
+        if !transient || (popup.pid != frame.pid && Some(popup.pid) != content) {
+            return false;
+        }
+        if popup.owner == target {
+            return true;
+        }
+        current = popup.owner;
+    }
+    false
+}
+
 /// Admit one more input unit: focus must still be in a window of the process
 /// `verified` before the first unit, with no open menu in the way of `input`
 /// (`FocusedWindow::admit`). Returns that process's executable for the blocklist.

@@ -1,6 +1,8 @@
 //! Disposable Win32 GUI fixture for opt-in WSL2 -> Windows stock-Pi end-to-end tests.
 //! Refuses launch unless `PI_CU_WSL_WINDOWS_LIVE=1` is set. A `state` line on stdin prints what the
-//! menu bar saw and what the entry field holds.
+//! menus and the owned popup saw and what the entry field holds. A right click opens a context
+//! menu. `popup` shows an owned popup over this window, `popup <hwnd>` over another process's
+//! window, and `popup-close` destroys it.
 #[cfg(windows)]
 mod native {
     use serde_json::json;
@@ -22,22 +24,31 @@ mod native {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows::Win32::UI::WindowsAndMessaging::{
-        AppendMenuW, CreateMenu, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyWindow,
-        DispatchMessageW, GetMessageW, GetWindowTextLengthW, GetWindowTextW, PostMessageW,
-        PostQuitMessage, RegisterClassW, SendMessageW, SetWindowTextW, ShowWindow,
-        TranslateMessage, BM_SETSTYLE, BS_DEFPUSHBUTTON, ES_AUTOHSCROLL, HMENU, MF_POPUP,
-        MF_STRING, MSG, SC_MINIMIZE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
-        WM_DESTROY, WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_GETOBJECT, WM_INITMENUPOPUP,
-        WM_LBUTTONUP, WM_MENUCHAR, WM_MENUSELECT, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS,
-        WM_SYSCOMMAND, WM_UNINITMENUPOPUP, WNDCLASSW, WS_BORDER, WS_CHILD, WS_OVERLAPPEDWINDOW,
-        WS_TABSTOP, WS_VISIBLE,
+        AppendMenuW, CreateMenu, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
+        DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect, GetWindowTextLengthW,
+        GetWindowTextW, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW,
+        SetWindowTextW, ShowWindow, TrackPopupMenu, TranslateMessage, BM_SETSTYLE,
+        BS_DEFPUSHBUTTON, ES_AUTOHSCROLL, HMENU, MA_NOACTIVATE, MF_POPUP, MF_STRING, MSG,
+        SC_MINIMIZE, SW_SHOW, SW_SHOWNOACTIVATE, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_ENTERMENULOOP,
+        WM_EXITMENULOOP, WM_GETOBJECT, WM_INITMENUPOPUP, WM_LBUTTONUP, WM_MENUCHAR, WM_MENUSELECT,
+        WM_MOUSEACTIVATE, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SYSCOMMAND, WM_UNINITMENUPOPUP,
+        WNDCLASSW, WS_BORDER, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
+        WS_POPUP, WS_TABSTOP, WS_VISIBLE,
     };
 
     const ID_APPLY_BUTTON: usize = 102;
     const ID_FILE_NEW: usize = 201;
     const ID_FILE_OPEN: usize = 202;
-    /// What the menu bar saw, in order.
+    const ID_CONTEXT_ALPHA: usize = 301;
+    const ID_CONTEXT_BETA: usize = 302;
+    /// What the menus saw, in order.
     static MENU_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// Show the owned popup over the window whose handle is in `lParam` (0: this one).
+    const WM_SHOW_POPUP: u32 = WM_APP + 1;
+    /// Destroy the owned popup.
+    const WM_CLOSE_POPUP: u32 = WM_APP + 2;
+    static POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
     static CLICKS: AtomicUsize = AtomicUsize::new(0);
     static EDIT_HWND: AtomicIsize = AtomicIsize::new(0);
     static STATUS_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -66,8 +77,29 @@ mod native {
             .push(event);
     }
 
-    fn is_file_command(id: usize) -> bool {
-        id == ID_FILE_NEW || id == ID_FILE_OPEN
+    fn is_menu_command(id: usize) -> bool {
+        matches!(
+            id,
+            ID_FILE_NEW | ID_FILE_OPEN | ID_CONTEXT_ALPHA | ID_CONTEXT_BETA
+        )
+    }
+
+    /// A context menu with two commands at the screen point of `WM_CONTEXTMENU`. It
+    /// returns once the menu closed.
+    unsafe fn track_context_menu(hwnd: HWND, point: LPARAM) {
+        let menu = CreatePopupMenu().expect("create context menu");
+        AppendMenuW(menu, MF_STRING, ID_CONTEXT_ALPHA, w!("&Alpha")).expect("append Alpha");
+        AppendMenuW(menu, MF_STRING, ID_CONTEXT_BETA, w!("&Beta")).expect("append Beta");
+        let _ = TrackPopupMenu(
+            menu,
+            TPM_LEFTALIGN | TPM_RIGHTBUTTON,
+            i32::from(point.0 as u16 as i16),
+            i32::from((point.0 >> 16) as u16 as i16),
+            0,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
     }
 
     /// A `File` menu bar item with two commands, each with its mnemonic.
@@ -144,14 +176,14 @@ mod native {
             // The highlighted command; the menu bar item itself and the menu closing are not commands.
             WM_MENUSELECT => {
                 let id = wparam.0 & 0xffff;
-                if is_file_command(id) {
+                if is_menu_command(id) {
                     menu_event(format!("select:{id}"));
                 }
                 DefWindowProcW(hwnd, message, wparam, lparam)
             }
             WM_COMMAND => {
                 let id = wparam.0 & 0xffff;
-                if is_file_command(id) {
+                if is_menu_command(id) {
                     menu_event(format!("command:{id}"));
                 }
                 if id == ID_APPLY_BUTTON {
@@ -162,6 +194,24 @@ mod native {
                         set_text(status, &format!("Applied: {entered}"));
                     }
                 }
+                LRESULT(0)
+            }
+            // A right click on the window or a child without its own context menu.
+            WM_CONTEXTMENU if lparam.0 != -1 => {
+                track_context_menu(hwnd, lparam);
+                LRESULT(0)
+            }
+            WM_SHOW_POPUP => {
+                let owner = if lparam.0 == 0 {
+                    hwnd
+                } else {
+                    HWND(lparam.0 as *mut _)
+                };
+                show_popup(owner);
+                LRESULT(0)
+            }
+            WM_CLOSE_POPUP => {
+                close_popup();
                 LRESULT(0)
             }
             // Like a dialog, hand the window's focus to its entry field.
@@ -181,6 +231,79 @@ mod native {
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, message, wparam, lparam),
+        }
+    }
+
+    /// A popup that never takes focus, as a flyout does, and records its clicks.
+    unsafe extern "system" fn popup_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match message {
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_LBUTTONUP => {
+                menu_event("popup-click".to_owned());
+                LRESULT(0)
+            }
+            WM_PAINT | WM_PRINTCLIENT => {
+                let mut paint = PAINTSTRUCT::default();
+                let dc = if message == WM_PAINT {
+                    BeginPaint(hwnd, &mut paint)
+                } else {
+                    HDC(wparam.0 as *mut _)
+                };
+                let fill = CreateSolidBrush(COLORREF(0x0000c000));
+                FillRect(
+                    dc,
+                    &RECT {
+                        left: 0,
+                        top: 0,
+                        right: 200,
+                        bottom: 40,
+                    },
+                    fill,
+                );
+                let _ = DeleteObject(HGDIOBJ(fill.0));
+                if message == WM_PAINT {
+                    let _ = EndPaint(hwnd, &paint);
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, message, wparam, lparam),
+        }
+    }
+
+    /// Show the popup at a fixed offset inside `owner`, replacing an earlier one.
+    unsafe fn show_popup(owner: HWND) {
+        close_popup();
+        let mut rect = RECT::default();
+        GetWindowRect(owner, &mut rect).expect("owner bounds");
+        let instance = HINSTANCE(GetModuleHandleW(None).expect("module handle").0);
+        let popup = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            w!("PiWslOwnedPopup"),
+            w!("Synthetic popup"),
+            WS_POPUP,
+            rect.left + 40,
+            rect.top + 250,
+            200,
+            40,
+            owner,
+            None,
+            instance,
+            None,
+        )
+        .expect("create owned popup");
+        let _ = ShowWindow(popup, SW_SHOWNOACTIVATE);
+        POPUP_HWND.store(popup.0 as isize, Ordering::SeqCst);
+    }
+
+    unsafe fn close_popup() {
+        let popup = POPUP_HWND.swap(0, Ordering::SeqCst);
+        if popup != 0 {
+            let _ = DestroyWindow(HWND(popup as *mut _));
         }
     }
 
@@ -258,6 +381,14 @@ mod native {
                 ..Default::default()
             };
             assert_ne!(RegisterClassW(&label_class), 0, "register label class");
+
+            let popup_class = WNDCLASSW {
+                lpfnWndProc: Some(popup_proc),
+                hInstance: instance,
+                lpszClassName: w!("PiWslOwnedPopup"),
+                ..Default::default()
+            };
+            assert_ne!(RegisterClassW(&popup_class), 0, "register popup class");
 
             let root = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -401,6 +532,18 @@ mod native {
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
                 Ok("close") => break,
+                Ok(command) if command.starts_with("popup") => {
+                    let (message, owner) = match command.strip_prefix("popup ") {
+                        Some(owner) => (WM_SHOW_POPUP, owner.parse().unwrap_or(0)),
+                        None if command == "popup-close" => (WM_CLOSE_POPUP, 0),
+                        None => (WM_SHOW_POPUP, 0),
+                    };
+                    // SAFETY: posts to this process's own window.
+                    unsafe {
+                        let _ =
+                            PostMessageW(HWND(hwnd as *mut _), message, WPARAM(0), LPARAM(owner));
+                    }
+                }
                 Ok(_) => {}
                 Err(_) => break,
             }

@@ -110,7 +110,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetPropW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, SetPropW,
     EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_SYSTEM_FOREGROUND, GA_ROOT,
-    GUITHREADINFO, GWL_EXSTYLE, GW_OWNER, MSG, WINEVENT_OUTOFCONTEXT, WS_EX_DLGMODALFRAME,
+    GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, MSG, WINEVENT_OUTOFCONTEXT,
+    WS_EX_DLGMODALFRAME,
 };
 
 #[cfg(windows)]
@@ -743,6 +744,54 @@ pub fn focused_window(hwnd: isize) -> Option<crate::guard::FocusedWindow> {
     )
 }
 
+/// Whether the top-level `popup` is, right now, a transient popup of `target`
+/// (`guard::owned_popup`).
+#[cfg(windows)]
+pub fn owned_popup(target: isize, popup: isize) -> bool {
+    crate::guard::owned_popup(
+        target,
+        popup,
+        || focused_window(target).map(|focused| focused.pid),
+        |handle| {
+            let window = HWND(handle as *mut _);
+            let pid = owner_pid(handle).and_then(|pid| u32::try_from(pid).ok())?;
+            // SAFETY: plain Win32 reads of a borrowed HWND; a closed one reads as zero.
+            let (owner, style) = unsafe {
+                (
+                    GetWindow(window, GW_OWNER).map_or(0, |owner| owner.0 as isize),
+                    GetWindowLongPtrW(window, GWL_STYLE) as u32,
+                )
+            };
+            Some(crate::guard::TopLevel { owner, pid, style })
+        },
+    )
+}
+
+/// The visible transient popups of `target`, bottom-most first.
+#[cfg(windows)]
+pub fn owned_popups(target: isize) -> Vec<isize> {
+    let mut hwnds: Vec<HWND> = Vec::new();
+    // SAFETY: EnumWindows borrows the Vec pointer synchronously for this call only.
+    let listed = unsafe {
+        EnumWindows(
+            Some(enum_windows_proc),
+            LPARAM(&mut hwnds as *mut Vec<HWND> as isize),
+        )
+    };
+    if listed.is_err() {
+        return Vec::new();
+    }
+    // EnumWindows lists top-most first.
+    hwnds
+        .into_iter()
+        .rev()
+        // SAFETY: enumerated HWNDs; both reads accept any handle.
+        .filter(|&hwnd| unsafe { IsWindowVisible(hwnd).as_bool() && cloak_state(hwnd) == 0 })
+        .map(|hwnd| hwnd.0 as isize)
+        .filter(|&hwnd| owned_popup(target, hwnd))
+        .collect()
+}
+
 /// Off Windows there is no focus to read.
 #[cfg(not(windows))]
 pub fn focused_window(_hwnd: isize) -> Option<crate::guard::FocusedWindow> {
@@ -1248,16 +1297,20 @@ pub fn ensure_point_owned(
     }
     let target = HWND(hwnd as *mut _);
     // SAFETY: WindowFromPoint and GetAncestor accept borrowed handles/points.
-    let owned = unsafe {
-        GetForegroundWindow() == target
-            && GetAncestor(
+    let (foreground, at_point) = unsafe {
+        (
+            GetForegroundWindow() == target,
+            GetAncestor(
                 WindowFromPoint(POINT {
                     x: x.round() as i32,
                     y: y.round() as i32,
                 }),
                 GA_ROOT,
-            ) == target
+            ),
+        )
     };
+    // A popup of the window, such as its open context menu, is part of it.
+    let owned = foreground && (at_point == target || owned_popup(hwnd, at_point.0 as isize));
     ensure_instance(hwnd, instance, if owned { Ok(()) } else { Err(refused()) })
 }
 

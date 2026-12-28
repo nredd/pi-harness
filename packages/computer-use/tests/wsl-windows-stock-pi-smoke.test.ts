@@ -20,7 +20,7 @@ afterEach(async () => {
 interface RecordedCall {
 	command: string;
 	args: string[];
-	options: { label: string; env: NodeJS.ProcessEnv; cwd?: string };
+	options: { label: string; env: NodeJS.ProcessEnv; cwd?: string; timeoutMs?: number };
 }
 
 /** Build injectable effects for `runWslWindowsStockPiSmoke`. */
@@ -90,6 +90,8 @@ test("runs WSL Windows smoke steps and removes the temporary prefix", async () =
 	);
 	assert.equal(calls[0].command, "cargo");
 	assert.equal(calls[4].command, process.execPath);
+	// The live session runs many Pi phases: its hang bound is above the five-minute default.
+	assert.equal(calls[4].options.timeoutMs, 10 * 60_000);
 	assert.match(calls[4].args[0], /wsl-windows-stock-pi-smoke-session\.mjs$/);
 	assert.match(logs[0], new RegExp(`WSL Windows Stock Pi ${PI_VERSION} with ${manifest.name}@${manifest.version}`));
 	assert.equal(logs.at(-1), "wsl windows output");

@@ -838,3 +838,150 @@ fn only_a_read_only_value_refuses_a_value_write() {
     assert_eq!(error.code, ErrorCode::TargetNotEditable);
     assert!(!error.outcome_uncertain());
 }
+
+use windows_bridge::guard::{
+    focus_ancestry, owned_popup, Keyboard, TopLevel, WS_CAPTION_STYLE, WS_POPUP_STYLE,
+};
+
+/// The admitted frame window of a hosted app, as `ApplicationFrameHost` owns one.
+const FRAME: isize = 10;
+const FRAME_PID: u32 = 1;
+/// The process of the window with keyboard focus inside the frame.
+const CONTENT_PID: u32 = 2;
+
+fn top_level(owner: isize, pid: u32) -> Option<TopLevel> {
+    Some(TopLevel {
+        owner,
+        pid,
+        style: WS_POPUP_STYLE,
+    })
+}
+
+/// `owned_popup` for `window` over scripted `windows`, `FRAME` among them.
+fn popup_of_frame(window: isize, windows: &[(isize, Option<TopLevel>)]) -> bool {
+    let frame = (
+        FRAME,
+        Some(TopLevel {
+            owner: 0,
+            pid: FRAME_PID,
+            style: WS_CAPTION_STYLE,
+        }),
+    );
+    let read = |handle| {
+        windows
+            .iter()
+            .chain([&frame])
+            .find(|(known, _)| *known == handle)
+            .and_then(|(_, facts)| *facts)
+    };
+    owned_popup(FRAME, window, || Some(CONTENT_PID), read)
+}
+
+#[test]
+fn a_popup_of_the_window_or_its_content_process_is_part_of_it() {
+    assert!(popup_of_frame(20, &[(20, top_level(FRAME, CONTENT_PID))]));
+    assert!(popup_of_frame(20, &[(20, top_level(FRAME, FRAME_PID))]));
+    // A submenu is owned by the menu that opened it.
+    let submenu = [
+        (21, top_level(20, CONTENT_PID)),
+        (20, top_level(FRAME, CONTENT_PID)),
+    ];
+    assert!(popup_of_frame(21, &submenu));
+}
+
+#[test]
+fn a_window_that_only_names_the_window_as_owner_is_not_its_popup() {
+    const OTHER_PID: u32 = 3;
+    // Any process may name another process's window as its owner.
+    assert!(!popup_of_frame(20, &[(20, top_level(FRAME, OTHER_PID))]));
+    // Nor may a same-process popup come through another process's popup.
+    let through_other = [
+        (21, top_level(20, CONTENT_PID)),
+        (20, top_level(FRAME, OTHER_PID)),
+    ];
+    assert!(!popup_of_frame(21, &through_other));
+}
+
+#[test]
+fn an_owner_chain_that_never_reaches_the_window_is_not_its_popup() {
+    assert!(!popup_of_frame(20, &[(20, top_level(0, CONTENT_PID))]));
+    let elsewhere = [
+        (20, top_level(30, CONTENT_PID)),
+        (30, top_level(0, CONTENT_PID)),
+    ];
+    assert!(!popup_of_frame(20, &elsewhere));
+    let cycle = [
+        (20, top_level(21, CONTENT_PID)),
+        (21, top_level(20, CONTENT_PID)),
+    ];
+    assert!(!popup_of_frame(20, &cycle));
+    // Unread windows, the window itself and no window are never popups.
+    assert!(!popup_of_frame(20, &[(20, None)]));
+    assert!(!popup_of_frame(FRAME, &[]));
+    assert!(!popup_of_frame(0, &[]));
+    assert!(!owned_popup(
+        FRAME,
+        20,
+        || Some(CONTENT_PID),
+        |handle| (handle == 20)
+            .then(|| top_level(FRAME, CONTENT_PID))
+            .flatten(),
+    ));
+}
+
+#[test]
+fn a_dialog_or_a_child_window_is_not_a_popup() {
+    let styled = |style| {
+        Some(TopLevel {
+            owner: FRAME,
+            pid: CONTENT_PID,
+            style,
+        })
+    };
+    for style in [WS_POPUP_STYLE | WS_CAPTION_STYLE, 0, 0x4000_0000] {
+        assert!(!popup_of_frame(20, &[(20, styled(style))]), "{style:#x}");
+    }
+    // A bordered popup, as a menu is drawn, has only one of the caption bits.
+    assert!(popup_of_frame(
+        20,
+        &[(20, styled(WS_POPUP_STYLE | 0x0080_0000))]
+    ));
+    // Nothing opened by a dialog is part of the window behind it.
+    let dialog = [
+        (21, top_level(20, CONTENT_PID)),
+        (20, styled(WS_POPUP_STYLE | WS_CAPTION_STYLE)),
+    ];
+    assert!(!popup_of_frame(21, &dialog));
+}
+
+#[test]
+fn a_hosted_app_without_a_focused_window_keeps_only_the_frame_process() {
+    let read = |handle| match handle {
+        FRAME => top_level(0, FRAME_PID),
+        20 => top_level(FRAME, CONTENT_PID),
+        _ => top_level(FRAME, FRAME_PID),
+    };
+    assert!(!owned_popup(FRAME, 20, || None, read));
+    assert!(owned_popup(FRAME, 21, || None, read));
+}
+
+/// The path UIA reports from a flyout item to the window: the popup's own native window
+/// sits between them, and `keypress` is admitted only while it is that window's popup.
+#[test]
+fn keyboard_focus_in_a_popup_counts_only_while_the_popup_is_owned() {
+    // Elements 3 (item) -> 2 (popup window) -> 1 (window root).
+    let admitted = |popup_pid| {
+        focus_ancestry(
+            &[1],
+            &[1],
+            3,
+            Keyboard::Keys,
+            |element| Ok(vec![*element]),
+            |element| Ok((*element > 1).then(|| element - 1)),
+            |element| Ok(*element != 2 || popup_of_frame(20, &[(20, top_level(FRAME, popup_pid))])),
+        )
+        .unwrap()
+    };
+    assert!(admitted(CONTENT_PID));
+    assert!(!admitted(3));
+}
