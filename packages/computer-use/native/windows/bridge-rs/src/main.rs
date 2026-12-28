@@ -600,7 +600,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     #[cfg(windows)]
     input::admit_target(root_hwnd, instance)?;
     let kind = root.get("kind").and_then(Value::as_str).unwrap_or("window");
-    let is_outline_only = kind == "menu" || !include_image;
+    let is_outline_only = !look_captures(kind, include_image, scope_ref.is_some());
     #[cfg(not(windows))]
     let frame = root
         .get("framePoints")
@@ -659,11 +659,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
                 instance,
             )
         })?;
-        // Anything unreadable admits no popup.
-        popups = shot
-            .get("popups")
-            .and_then(|popups| serde::Deserialize::deserialize(popups).ok())
-            .unwrap_or_default();
+        popups = drawn_popups(&shot)?;
         if let Some(capture) = shot.get("capture") {
             fx = number_at(capture, "x", fx);
             fy = number_at(capture, "y", fy);
@@ -812,6 +808,22 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
         response["image"] = image;
     }
     Ok(response)
+}
+
+/// Whether a look renders an image. A scoped look never does: its record keeps the base
+/// look's image and drawn popups, which a new image would not match.
+fn look_captures(kind: &str, include_image: bool, scoped: bool) -> bool {
+    kind != "menu" && include_image && !scoped
+}
+
+/// The popups the capture drew. An unreadable list fails the look: an empty one would
+/// say the image painted none, and admit the window under a popup that has closed.
+fn drawn_popups(shot: &Value) -> Result<Vec<windows_bridge::guard::DrawnPopup>, ProtocolError> {
+    shot.get("popups")
+        .and_then(|popups| serde::Deserialize::deserialize(popups).ok())
+        .ok_or_else(|| {
+            ProtocolError::new("Capture popup list is unreadable", ErrorCode::CaptureFailed)
+        })
 }
 
 const PROTECTED_LABEL: &str = "[protected]";
@@ -2534,6 +2546,31 @@ fn cancelled() -> ProtocolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scoped_look_renders_no_image() {
+        assert!(look_captures("window", true, false));
+        assert!(!look_captures("window", true, true));
+        assert!(!look_captures("window", false, false));
+        assert!(!look_captures("menu", true, false));
+    }
+
+    #[test]
+    fn an_unreadable_popup_list_fails_the_look() {
+        assert!(drawn_popups(&json!({"popups": []})).unwrap().is_empty());
+        let popup = json!({"place": {"hwnd": 2, "instance": {"pid": 1, "process_started": 1, "token": 1},
+            "rect": [0, 0, 1, 1]}, "painted": [1]});
+        assert_eq!(drawn_popups(&json!({"popups": [popup]})).unwrap().len(), 1);
+        for shot in [
+            json!({}),
+            json!({"popups": null}),
+            json!({"popups": [2]}),
+            json!({"popups": [{"painted": [1]}]}),
+        ] {
+            let error = drawn_popups(&shot).unwrap_err();
+            assert_eq!(error.code, ErrorCode::CaptureFailed, "{shot}");
+        }
+    }
 
     #[test]
     fn keypress_in_menu_mode_needs_focus_inside_the_window() {

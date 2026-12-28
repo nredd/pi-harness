@@ -251,7 +251,9 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   `setText` never reach a popup by point. One relaxation of the focus rule above: for `keypress` only, UIA focus may
   lie in such a popup, of the same process or the content process and outside `blockedApps`, while Win32 foreground and
   keyboard focus stay in the window; a popup that takes them is refused. `typeText` and `setText` refuse focus whose
-  UIA ancestry passes through the popup (a XAML flyout holding a text box was not exercised). A popup root owned by a UWP app cannot be observed or acted on by
+  UIA ancestry passes through the popup (a XAML flyout holding a text box was not exercised). The `keypress` path is not
+  tied to the image (a popup that opened after the look, or was left out of the image, can receive keys), and popup
+  ownership is checked once before the first unit, while the Win32 receiver is still rechecked before each unit. A popup root owned by a UWP app cannot be observed or acted on by
   itself (`coordinate_blocked`: its thread's desktop cannot be read); use the owner window's observation. Drive an open
   flyout with `keypress` without a ref, or `press` an item's ref: `keypress` by ref to an item can refuse with
   `focus_not_acquired`, because UIA may name a XAML popup item under the popup's handle at one read and under the
@@ -310,7 +312,7 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   (near-)black render is treated as a failed compositor copy: a uniform light window is valid. A window that
   looks identical active and inactive is accepted after two matching renders at the 1.5 s deadline with a
   `capture_unchanged_after_transition` warning. Malformed or empty UIA RuntimeIds stop the look.
-  Window images use selected-window `PrintWindow` rendering, not an occluder's screen pixels; only the window's
+  A scoped look renders no image. Window images use selected-window `PrintWindow` rendering, not an occluder's screen pixels; only the window's
   [popups](#popups-of-the-window) are rendered the same way and drawn over it. Capture
   requires two matching completed renders, plus changed frame or rectangle evidence after activation
   or restoration, within 1.5 seconds. Missing freshness, moving windows, blank/failed renders and captures
@@ -387,7 +389,7 @@ owners refuse with `app_blocked` without posting the unit. Matching is case-inse
 basename; no path stripping or suffix synthesis is done to list entries. Cleanup releases owed after an
 attempted press bypass admission. A refusal after a previous physical post is uncertain: the helper stops
 without acknowledgement and must not be replayed. Windows can change focus or point ownership between the
-query and the OS input call; this is not atomic and does not guard against nonparticipating processes.
+query and the OS input call, including the point check before each press, drag start and wheel event; this is not atomic and does not guard against nonparticipating processes.
 
 Coordinate acts with `preserveFocus` require the target to already be foreground; the option never authorizes input into a background window.
 
