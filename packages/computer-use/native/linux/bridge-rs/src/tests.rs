@@ -20,13 +20,17 @@ impl StalledReply {
     }
 }
 
+/// Hang backstop for [`with_peer`], not an assertion about speed. Exercises wait out the product's own
+/// request deadlines on purpose, several seconds of them, so a tight bound fails on a loaded host.
+const PEER_BACKSTOP: Duration = Duration::from_secs(60);
+
 /// Serve fixture interfaces over a private socket pair, keeping the server alive
 /// until the client exercise finishes. Bound both the handshake and all requests.
 pub(crate) async fn with_peer<T>(
     configure: impl FnOnce(Builder<'static>) -> zbus::Result<Builder<'static>>,
     exercise: impl AsyncFnOnce(Connection) -> T,
 ) -> T {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(PEER_BACKSTOP, async {
         let (server_socket, client_socket) = UnixStream::pair().unwrap();
         let server = Builder::unix_stream(server_socket)
             .server(Guid::generate())

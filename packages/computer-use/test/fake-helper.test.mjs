@@ -238,13 +238,47 @@ describe("wire fidelity", () => {
 			await assert.rejects(ask("diagnostics"), /ECONNREFUSED|ENOENT/);
 			await fake.start();
 			assert.equal((await ask("diagnostics")).ok, true);
-			fake.relaunchAfterExit({ delayMs: 10, diagnostics: { protocolVersion: 8 } });
+			// 9 is not the default, so only the relaunched helper reports it.
+			fake.relaunchAfterExit({ delayMs: 10, diagnostics: { protocolVersion: 9 } });
 			await ask("shutdown");
-			await vi.waitFor(async () => assert.equal((await ask("diagnostics")).result.protocolVersion, 8), {
+			await vi.waitFor(async () => assert.equal((await ask("diagnostics")).result.protocolVersion, 9), {
 				timeout: 2_000,
 			});
 		} finally {
 			await fake.stop();
+		}
+	});
+
+	test("stop() cancels a relaunch before, during and after the helper's exit", async () => {
+		const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+		for (const exitThenStop of [
+			// Stopped before the exit, as when a test ends inside the 200 ms shutdown delay.
+			async (fake) => {
+				await fake.stop();
+				fake.engine.onExit();
+			},
+			// Stopped while the exit is still closing the listener.
+			async (fake) => {
+				fake.engine.onExit();
+				await fake.stop();
+			},
+			// Stopped with the relaunch timer armed.
+			async (fake) => {
+				fake.engine.onExit();
+				await wait(5);
+				await fake.stop();
+			},
+		]) {
+			const socketPath = shortSocketPath();
+			const fake = await startFakeHelper({ socketPath });
+			try {
+				fake.relaunchAfterExit({ delayMs: 50 });
+				await exitThenStop(fake);
+				await wait(100);
+				await assert.rejects(askSocket(socketPath, "diagnostics"), /ECONNREFUSED|ENOENT/);
+			} finally {
+				await fake.stop();
+			}
 		}
 	});
 });

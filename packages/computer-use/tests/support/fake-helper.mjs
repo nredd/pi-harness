@@ -405,7 +405,7 @@ export function shortSocketPath(name = "h.sock") {
  * @property {(options?: false | { delayMs?: number; diagnostics?: Record<string, unknown> }) => void} relaunchAfterExit Configure relaunch.
  * @property {() => void} disconnectAll Destroy open connections.
  * @property {() => Promise<void>} start Listen.
- * @property {() => Promise<void>} stop Close the listener and connections.
+ * @property {() => Promise<void>} stop Close the listener and connections, and cancel a pending relaunch.
  */
 
 /**
@@ -421,6 +421,9 @@ export async function startFakeHelper({ socketPath, ...engineOptions }) {
 	/** @type {import("node:net").Server | undefined} */
 	let server;
 	let connections = 0;
+	let stops = 0;
+	/** @type {ReturnType<typeof setTimeout> | undefined} */
+	let relaunchTimer;
 
 	/** @type {FakeHelper} */
 	const fake = {
@@ -468,6 +471,8 @@ export async function startFakeHelper({ socketPath, ...engineOptions }) {
 			});
 		},
 		async stop() {
+			stops += 1;
+			clearTimeout(relaunchTimer);
 			fake.disconnectAll();
 			const closing = server;
 			server = undefined;
@@ -475,10 +480,15 @@ export async function startFakeHelper({ socketPath, ...engineOptions }) {
 		},
 	};
 	engine.onExit = () => {
-		void fake.stop().then(() => {
+		// A stopped helper has no process left to exit. A later `stop()` also cancels the relaunch, which would
+		// otherwise listen in a directory the test has already removed.
+		if (!server) return;
+		const closed = fake.stop();
+		const exit = stops;
+		void closed.then(() => {
 			const relaunch = fake.relaunch;
-			if (relaunch)
-				setTimeout(() => {
+			if (relaunch && stops === exit)
+				relaunchTimer = setTimeout(() => {
 					Object.assign(engine.diagnostics, relaunch.diagnostics);
 					void fake.start();
 				}, relaunch.delayMs);
