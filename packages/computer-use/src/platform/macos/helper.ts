@@ -6,7 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { toBoolean, toFiniteNumber, toOptionalString } from "../coerce.ts";
+import { renderedElementText, toBoolean, toFiniteNumber, toOptionalString } from "../coerce.ts";
 import { REPLY_LOST, replyLost } from "../reply-lost.ts";
 import type { PlatformDiagnostics } from "../types.ts";
 import { MACOS_HELPER_BUILD_PATTERN, macosHelperBuild } from "./helper-build.mjs";
@@ -279,7 +279,7 @@ async function residentMismatch(
 	}
 	if (!diagnostics.executablePath) return `reports no executable path (expected ${HELPER_APP_EXECUTABLE_PATH})`;
 	if (!(await isResolvedHelperExecutable(diagnostics.executablePath))) {
-		return `runs ${diagnostics.executablePath} (expected ${HELPER_APP_EXECUTABLE_PATH})`;
+		return `runs ${renderedElementText(diagnostics.executablePath)} (expected ${HELPER_APP_EXECUTABLE_PATH})`;
 	}
 	return await installedExecutableMismatch(diagnostics.executableId);
 }
@@ -415,7 +415,7 @@ export class MacosHelperClient {
 			this.staleBuild = { reported: this.helperBuild, expected: expectedBuild };
 			const executable = toOptionalString(result?.executablePath) ?? HELPER_APP_EXECUTABLE_PATH;
 			throw new HelperCommandError(
-				`pi-computer-use helper at ${executable} is stale (helper build ${this.helperBuild}, expected ${expectedBuild}): ${STALE_HELPER_REPAIR}`,
+				`pi-computer-use helper at ${renderedElementText(executable)} is stale (helper build ${this.helperBuild}, expected ${expectedBuild}): ${STALE_HELPER_REPAIR}`,
 				"stale_helper",
 			);
 		}
@@ -635,7 +635,7 @@ export class MacosHelperClient {
 						} else
 							reject(
 								new HelperCommandError(
-									parsed?.error?.message ?? `Daemon command '${cmd}' failed.`,
+									renderedElementText(parsed?.error?.message) || `Daemon command '${cmd}' failed.`,
 									parsed?.error?.code,
 									parsed?.error?.evidence,
 								),
@@ -926,7 +926,7 @@ class MacosActivityGlowConnection {
 					else
 						reject(
 							new HelperCommandError(
-								response?.error?.message ?? "Activity glow command failed.",
+								renderedElementText(response?.error?.message) || "Activity glow command failed.",
 								response?.error?.code,
 							),
 						);

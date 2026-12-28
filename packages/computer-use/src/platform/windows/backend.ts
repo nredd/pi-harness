@@ -1,6 +1,6 @@
 import { type LookResponse, parseLookResponse } from "../../outline.ts";
 import { assertPlatformArchitecture } from "../architecture.ts";
-import { toBoolean, toFiniteNumber, toOptionalString } from "../coerce.ts";
+import { boundedInteger, toBoolean, toFiniteNumber, toOptionalString } from "../coerce.ts";
 import { applyGoneWaitCompleteness, applyRootsCompleteness } from "../completeness.ts";
 import type {
 	BrowserAppIdentity,
@@ -120,7 +120,7 @@ async function ensureReadyWithTransport(
 	const diagnostics = await windowsHelper.command<any>("diagnostics", {}, { signal, timeoutMs: 5_000 });
 	if (diagnostics?.protocolVersion !== WINDOWS_HELPER_PROTOCOL_VERSION) {
 		throw new Error(
-			`Windows helper protocol mismatch: expected ${WINDOWS_HELPER_PROTOCOL_VERSION}, got ${diagnostics?.protocolVersion ?? "unknown"}. Restart Pi to use the installed helper.`,
+			`Windows helper protocol mismatch: expected ${WINDOWS_HELPER_PROTOCOL_VERSION}, got ${boundedInteger(diagnostics?.protocolVersion, Number.MAX_SAFE_INTEGER) ?? "unknown"}. Restart Pi to use the installed helper.`,
 		);
 	}
 	assertPlatformArchitecture("Windows", diagnostics);

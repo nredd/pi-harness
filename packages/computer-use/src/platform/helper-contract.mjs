@@ -62,8 +62,10 @@ export class WslHelperContractError extends Error {
  */
 export function assertPlatformArchitecture(platform, diagnostics) {
 	if (diagnostics?.architectureVersion !== PLATFORM_ARCHITECTURE_VERSION) {
+		// The helper chooses the value: only a number reaches the message.
+		const got = Number.isSafeInteger(diagnostics?.architectureVersion) ? diagnostics.architectureVersion : "unknown";
 		throw new WslHelperContractError(
-			`${platform} helper architecture mismatch: expected ${PLATFORM_ARCHITECTURE_VERSION}, got ${diagnostics?.architectureVersion ?? "unknown"}. Rebuild and restart the helper.`,
+			`${platform} helper architecture mismatch: expected ${PLATFORM_ARCHITECTURE_VERSION}, got ${got}. Rebuild and restart the helper.`,
 		);
 	}
 	const reported = new Set(Array.isArray(diagnostics.invariants) ? diagnostics.invariants : []);

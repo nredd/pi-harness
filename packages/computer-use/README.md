@@ -848,26 +848,38 @@ Current native bridge limits (all three remain conservative today):
 
 ## Text from apps, pages and helpers
 
-An app, a page or a helper chooses the result text listed here. It is cut to a bound and cannot start a line of its
-own (#2057, #2080, #2070, #2085):
+An app, a page or a helper chooses the result and error text listed here. It cannot start a line of its own, and each
+text has a bound, `evaluate_browser` values excepted (#2057, #2080, #2070, #2085, #2086):
 
-- Quoted text (element labels, values and identifiers, change-line fields, the `find_roots` browser-page title) is a
-  JSON string literal, so a line break reads `\n`; U+0085, U+2028, U+2029 and the other C1 controls read `\uXXXX`
-- In unquoted text (roles, subroles, actions, titles, app names, URLs, console entries) and in the note header, note
-  labels, browser result title and the titles of root-change lines, successor and modal notes (quoted after the
-  collapse), each run of control characters (U+2028 and U+2029 included) collapses to one space
+- Quoted text (element labels, values and identifiers, change-line fields, the `find_roots` browser-page title, the
+  `evaluate_browser` value) is JSON, so a line break inside a string reads `\n`; U+0085, U+2028, U+2029 and the other
+  C1 controls read `\uXXXX`
+- In unquoted text (roles, subroles, actions, titles, app names and ids, URLs, console entries, helper and CDP error
+  messages) and in the note header, note labels, browser result title and the titles of root-change lines, successor
+  and modal notes (quoted after the collapse), each run of control characters (U+2028 and U+2029 included) collapses
+  to one space
+- A count, index, size or version a helper reports is shown only if it is a number, and `unknown` otherwise
 
-Text without such characters and within its bound is shown as before. `details` is not rewritten, except
-`details.matches[].path` of `search_ui`, which is the rendered path, `details.renderedOutline`, which is the rendered
-outline, and `details.note.regions[].label`. An `@o` continuation page starts at a byte
-offset, so it can begin in the middle of one of these lines.
+Text without such characters and within its bound is shown as before, and messages the extension itself writes over
+several lines keep them. `details` is not rewritten, except `details.matches[].path` of `search_ui`, which is the
+rendered path, `details.renderedOutline`, which is the rendered outline, `details.note.regions[].label`, and helper
+and CDP error messages, which are rewritten as they are received.
+
+Two results are content and keep their line breaks: `read_text` of an element, and the text `desktop_input`
+`readClipboard` returns between its `<clipboard>` tags. An `@o` continuation page is the stored bytes from the
+requested offset, so it can begin in the middle of one of the lines above. A header line before the page would not
+change that, and a marker on its first line would change the bytes paging returns.
 
 | Text | Where | Bound (characters) |
 | --- | --- | --- |
 | App and window titles | `observe_ui` summary and drift error; `act_ui` summary, root-change lines, successor and modal notes; the ambiguous-window error of macOS and Linux | 240 |
 | Root app name, title, kind and native ref; browser-page title and URL | `find_roots` lines | 1048576 |
+| App name and id | `app_blocked` and browser-use refusals; `desktop_input` `activateApp` | 1048576 |
+| Linux `x11Pairing` status | `read_text` refusal | 240 |
+| Helper and CDP error messages, CDP target URL, macOS helper executable path, Linux release journal | errors of every tool, `desktop_input` and `desktop_screenshot` included | 1048576 |
+| Performed action name | `desktop_input` | 1048576 |
 | Note header title and note labels, browser result line title | `observe_ui`, `act_ui`, `search_ui` | 512 |
-| Follow-up observation's error message | `act_ui` | 1024 |
+| Follow-up observation's error message | `act_ui`, `wait_for` | 1024 |
 | Element role, subrole, actions, identifier, label and value | outline, control and diff lines of `observe_ui`, `act_ui` and `wait_for`; `search_ui`, `expand_ui`, `inspect_ui`; the unadvertised-action error | 1048576 |
 | Browser console level and text, one line per entry | `act_ui` and `observe_ui` of a desktop Chrome-family window | 240 (level), 1024 (text) |
 

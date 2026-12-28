@@ -872,7 +872,7 @@ async function getFrontmost(signal?: AbortSignal): Promise<FrontmostResult> {
 function assertBrowserUseAllowed(target: BrowserAppIdentity): void {
 	if (!isBrowserUseEnabled() && currentPlatformBackend.isBrowserApp(target)) {
 		throw new Error(
-			`Browser use is disabled by pi-computer-use config, so '${target.appName}' cannot be controlled. Enable browser_use in ~/.pi/agent/extensions/pi-computer-use.json or .pi/computer-use.json to allow browser windows.`,
+			`Browser use is disabled by pi-computer-use config, so '${renderedElementText(target.appName)}' cannot be controlled. Enable browser_use in ~/.pi/agent/extensions/pi-computer-use.json or .pi/computer-use.json to allow browser windows.`,
 		);
 	}
 }
@@ -913,13 +913,13 @@ function appPolicyRefusal(target: AdmissionIdentity): ComputerUseError | undefin
 	if (typeof id === "object") {
 		return new ComputerUseError(
 			"app_blocked",
-			`app_blocked: Cannot observe or control '${target.appName}': application identity could not be determined.`,
+			`app_blocked: Cannot observe or control '${renderedElementText(target.appName)}': application identity could not be determined.`,
 		);
 	}
 	if (!id) return undefined;
 	return new ComputerUseError(
 		"app_blocked",
-		`app_blocked: '${target.appName}' (${id}) is blocked by pi-computer-use policy, so it cannot be observed or controlled. Adjust blocked_apps in ~/.pi/agent/extensions/pi-computer-use.json (system authentication agents are always blocked).`,
+		`app_blocked: '${renderedElementText(target.appName)}' (${renderedElementText(id)}) is blocked by pi-computer-use policy, so it cannot be observed or controlled. Adjust blocked_apps in ~/.pi/agent/extensions/pi-computer-use.json (system authentication agents are always blocked).`,
 	);
 }
 
@@ -1165,7 +1165,7 @@ async function revalidateLookRoot(lookId: string, signal?: AbortSignal): Promise
 	if (!LINUX_X11_CHECKED.has(x11Pairing))
 		throw new ComputerUseError(
 			"inventory_incomplete",
-			`Saved Linux root's X11 class evidence could not be read (x11Pairing: ${String(x11Pairing)}), so blocked_apps cannot be checked. It may still be open; retry read_text, or observe_ui it again.`,
+			`Saved Linux root's X11 class evidence could not be read (x11Pairing: ${renderedText(String(x11Pairing))}), so blocked_apps cannot be checked. It may still be open; retry read_text, or observe_ui it again.`,
 		);
 	return current;
 }
@@ -2575,7 +2575,7 @@ function unobservedAbsence(
 		content: [
 			{
 				type: "text",
-				text: `Inconclusive: the condition is not proven gone: its root could not be observed afterward (${reason}). No successor state was created; state ${baseStateId} is unchanged. Call find_roots, then observe_ui before treating it as gone.`,
+				text: `Inconclusive: the condition is not proven gone: its root could not be observed afterward (${renderedText(reason, MAX_MESSAGE_CHARS)}). No successor state was created; state ${baseStateId} is unchanged. Call find_roots, then observe_ui before treating it as gone.`,
 			},
 		],
 		details: {
@@ -4833,7 +4833,8 @@ async function performEvaluateBrowser(params: EvaluateBrowserParams): Promise<Ag
 		const evalText =
 			browserSnapshotHasProtection(baseSnapshot) || refreshed.protected
 				? JSON.stringify(PROTECTED_LABEL)
-				: JSON.stringify(result.value);
+				: // Page values are escaped, never cut: the output envelope bounds the result.
+					quotedText(result.value, Number.POSITIVE_INFINITY);
 		return {
 			content: [...successor.content, { type: "text", text: `Evaluation value: ${evalText}` }],
 			details,
