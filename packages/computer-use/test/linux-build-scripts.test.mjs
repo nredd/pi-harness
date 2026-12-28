@@ -100,13 +100,13 @@ test("Linux build/setup scripts and process lifetime", async () => {
 	const rustFeatures = [
 		...(
 			nativeSource.match(/"invariants": \[[^\]]*\],\s*(?:\/\/[^\n]*\n\s*)*"features": \[([^\]]*)\]/)?.[1] ?? ""
-		).matchAll(/"([a-z-]+)"/g),
+		).matchAll(/"([a-z0-9-]+)"/g),
 	].map((match) => match[1]);
 	assert.ok(rustFeatures.length > 0, "no `features` list found after `invariants` in the Rust `diagnostics` reply");
 	const tsFeatures = [
-		...(helperSource.match(/LINUX_REQUIRED_HELPER_FEATURES = \[([^\]]*)\]/)?.[1] ?? "").matchAll(/"([a-z-]+)"/g),
+		...(helperSource.match(/LINUX_REQUIRED_HELPER_FEATURES = \[([^\]]*)\]/)?.[1] ?? "").matchAll(/"([a-z0-9-]+)"/g),
 	].map((match) => match[1]);
-	assert.deepEqual(tsFeatures, ["snapshot-deadline", "release-journal"]);
+	assert.deepEqual(tsFeatures, ["snapshot-deadline", "release-journal", "pixel-wheel-v1"]);
 	assert.deepEqual(
 		rustFeatures,
 		tsFeatures,

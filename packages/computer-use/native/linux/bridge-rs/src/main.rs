@@ -536,8 +536,9 @@ fn diagnostics_metadata() -> Value {
             "transactional-batching"
         ],
         // Protocol 11 clients also require these Linux-only markers: `snapshot-deadline` for the
-        // AT-SPI snapshot deadline (#1349) and `release-journal` for the X11 release journal (#1256).
-        "features": ["snapshot-deadline", "release-journal"],
+        // AT-SPI snapshot deadline (#1349), `release-journal` for the X11 release journal (#1256)
+        // and `pixel-wheel-v1` for `scroll` deltas read as pixels (#2082).
+        "features": ["snapshot-deadline", "release-journal", "pixel-wheel-v1"],
         "pid": std::process::id(),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH
@@ -1330,14 +1331,21 @@ fn deliver_physical<S: InputSink>(
     point: (i32, i32),
     geometry: &ActionGeometry,
 ) -> Result<Value, ProtocolError> {
-    let result = drive_physical(input, action, params, point, geometry);
+    let mut wheel = None;
+    let result =
+        drive_physical(input, action, params, point, geometry).map(|posted| wheel = posted);
     let mut response = json!({
         "outcome":"unknown",
         "performed":{"grounding":"coordinates","delivery":"hid","mechanism":"xtest","deltaSource":"snapshot","windowId":owning_window},
         "evidence":{"mechanism":"xtest","windowId":owning_window}
     });
     match input.with_cleanup_error(result) {
-        Ok(()) => Ok(response),
+        Ok(()) => {
+            if let Some((x, y)) = wheel {
+                response["evidence"]["postedWheel"] = json!({"x":x,"y":y});
+            }
+            Ok(response)
+        }
         Err(error) if input.delivered_units() == 0 && !input.delivery_uncertain() => Err(error),
         Err(error) => {
             response["evidence"]["deliveredUnits"] = json!(input.delivered_units());
@@ -1360,7 +1368,7 @@ fn drive_physical<S: InputSink>(
     params: &Value,
     point: (i32, i32),
     geometry: &ActionGeometry,
-) -> Result<(), ProtocolError> {
+) -> Result<Option<(i32, i32)>, ProtocolError> {
     let (x, y) = point;
     let button = params
         .get("button")
@@ -1377,12 +1385,16 @@ fn drive_physical<S: InputSink>(
                 .unwrap_or(1),
         )?,
         "moveMouse" => input.move_pointer(x, y)?,
-        "scroll" => input.scroll(
-            x,
-            y,
-            params.get("scrollX").and_then(Value::as_f64).unwrap_or(0.0),
-            params.get("scrollY").and_then(Value::as_f64).unwrap_or(0.0),
-        )?,
+        "scroll" => {
+            return input
+                .scroll(
+                    x,
+                    y,
+                    params.get("scrollX").and_then(Value::as_f64).unwrap_or(0.0),
+                    params.get("scrollY").and_then(Value::as_f64).unwrap_or(0.0),
+                )
+                .map(Some)
+        }
         "drag" => {
             let path = params
                 .get("path")
@@ -1429,7 +1441,7 @@ fn drive_physical<S: InputSink>(
             ))
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Validate the entire batch before executing any step, then stop at the first failure
@@ -2136,7 +2148,7 @@ mod tests {
         assert_eq!(metadata["architectureVersion"], 1);
         assert_eq!(
             metadata["features"],
-            json!(["snapshot-deadline", "release-journal"])
+            json!(["snapshot-deadline", "release-journal", "pixel-wheel-v1"])
         );
         assert!(metadata.get("accessibility").is_none());
     }
@@ -2166,7 +2178,7 @@ mod tests {
         assert_eq!(report["x11"], true);
         assert_eq!(
             report["features"],
-            json!(["snapshot-deadline", "release-journal"])
+            json!(["snapshot-deadline", "release-journal", "pixel-wheel-v1"])
         );
     }
 
@@ -6142,6 +6154,33 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidRequest);
+    }
+
+    #[test]
+    fn a_scroll_reports_the_posted_wheel_only_on_full_delivery() {
+        for (params, wheel) in [
+            (
+                json!({"scrollX":150,"scrollY":300}),
+                json!({"x":240,"y":-360}),
+            ),
+            (
+                json!({"scrollX":-1,"scrollY":-1e300}),
+                json!({"x":-120,"y":12000}),
+            ),
+            (json!({}), json!({"x":0,"y":0})),
+        ] {
+            let result = deliver(RecordingSink::default(), "scroll", params).unwrap();
+            assert_eq!(result["evidence"]["postedWheel"], wheel);
+        }
+        // Stopped after the motion and the first click.
+        let result = deliver(
+            RecordingSink::default().refuse_admission_after(3),
+            "scroll",
+            json!({"scrollY":300}),
+        )
+        .unwrap();
+        assert_eq!(result["evidence"]["deliveredUnits"], 3);
+        assert!(result["evidence"].get("postedWheel").is_none());
     }
 
     #[test]
