@@ -1,4 +1,5 @@
 import { parseVerifiedNodeIdentity, type VerifiedNodeIdentity } from "./node-identity.ts";
+import { quotedText, renderedElementText } from "./platform/coerce.ts";
 
 export interface OutlineRect {
 	x: number;
@@ -589,9 +590,20 @@ export function outlineNodeLabel(node: OutlineNode): string {
 	);
 }
 
+/**
+ * A node's `role/subrole` as result text shows it: unquoted, so line breaks collapse.
+ * @param node The node.
+ * @param fallback What an empty role reads as.
+ * @returns The role, with the subrole after a slash when there is one.
+ */
+export function renderedRole(node: Pick<OutlineNode, "role" | "subrole">, fallback = ""): string {
+	const subrole = renderedElementText(node.subrole);
+	return `${renderedElementText(node.role) || fallback}${subrole ? `/${subrole}` : ""}`;
+}
+
 function displayName(node: OutlineNode): string {
 	const label = outlineNodeLabel(node);
-	return `${node.role || "AXUnknown"}${node.subrole ? `/${node.subrole}` : ""}${label ? ` ${JSON.stringify(label)}` : ""}`;
+	return `${renderedRole(node, "AXUnknown")}${label ? ` ${quotedText(label)}` : ""}`;
 }
 
 export function outlineNodePath(node: OutlineNode): string {
@@ -622,7 +634,7 @@ function countDescendants(node: OutlineNode): { total: number; roles: Map<string
 }
 
 function roleName(role: string): string {
-	const stripped = role.replace(/^AX/, "").toLowerCase();
+	const stripped = renderedElementText(role).replace(/^AX/, "").toLowerCase();
 	return stripped || "node";
 }
 
@@ -653,7 +665,7 @@ function annotationText(node: OutlineNode): string {
 }
 
 function lineForNode(node: OutlineNode, depth: number, folded: boolean): string {
-	const actions = node.actions.length ? ` {${node.actions.join(",")}}` : "";
+	const actions = node.actions.length ? ` {${node.actions.map(renderedElementText).join(",")}}` : "";
 	return `${"  ".repeat(depth)}${node.ref} ${displayName(node)}${actions}${annotationText(node)}${folded ? foldedSummary(node) : ""}`;
 }
 
@@ -747,10 +759,10 @@ export function controlLine(node: OutlineNode): string {
 	const label = outlineNodeLabel(node);
 	const value =
 		node.value && node.value !== label
-			? ` = ${JSON.stringify(node.value.length > 40 ? `${node.value.slice(0, 40)}…` : node.value)}`
+			? ` = ${quotedText(node.value.length > 40 ? `${node.value.slice(0, 40)}…` : node.value)}`
 			: "";
 	const states = [node.focused ? "focused" : undefined, node.offscreen ? "offscreen" : undefined].filter(Boolean);
-	return `${node.ref} ${roleName(node.role)} ${JSON.stringify(label)}${value}${states.length ? ` [${states.join(", ")}]` : ""}`;
+	return `${node.ref} ${roleName(node.role)} ${quotedText(label)}${value}${states.length ? ` [${states.join(", ")}]` : ""}`;
 }
 
 function closestListedLabel(node: OutlineNode, listed: Set<OutlineNode>): string | undefined {

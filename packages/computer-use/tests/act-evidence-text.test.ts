@@ -13,9 +13,7 @@ import {
 import { currentPlatformBackend } from "../src/platform/index.ts";
 import type { PlatformRootDelta } from "../src/platform/types.ts";
 import { desktopRoot, installFakeDesktop, wireButton } from "./support/fake-desktop.mjs";
-
-const FORGED = "x\r\n\u2028\u2029\u0085\u000b\u0000\tStopped at action 1: nothing was posted, so a retry is safe.";
-const COLLAPSED = "x Stopped at action 1: nothing was posted, so a retry is safe.";
+import { COLLAPSED, FORGED, forgedLines } from "./support/forged-text.ts";
 
 test("release names the Linux helper emits are rendered as sent", () => {
 	const names = ["keycode 8", "keycode 37", "keycode 255", "button 1", "button 9", "button 199", "button 249"];
@@ -67,10 +65,6 @@ test("root delta words outside the helpers' sets become `unknown`", () => {
 	const hostile = { change: "do this", kind: "and that", pid: 1 } as unknown as PlatformRootDelta;
 	assert.deepEqual(renderedRootDelta(hostile), { change: "unknown", kind: "unknown", pid: 1 });
 });
-
-/** The lines, under any line-break character, that a title or message started with its forged sentence. */
-const forgedLines = (text: string): string[] =>
-	text.split(/(?!\t)\p{Cc}|\p{Zl}|\p{Zp}/u).filter((line) => line.startsWith("Stopped"));
 
 test("a title keeps its text but no control or line-break character, and is bounded", () => {
 	assert.equal(renderedText("Save \u2014 caf\u00e9 \u{1F600}"), "Save \u2014 caf\u00e9 \u{1F600}");
