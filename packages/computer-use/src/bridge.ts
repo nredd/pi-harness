@@ -96,6 +96,7 @@ import {
 	outlineNodePath,
 	PROTECTED_LABEL,
 	rankedTextMatch,
+	renderedRole,
 	renderInteractiveControls,
 	restoreOutline,
 	type SerializedOutline,
@@ -118,7 +119,10 @@ import {
 import type { PermissionStatus } from "./permissions.ts";
 import {
 	boundedInteger,
+	MAX_CONSOLE_CHARS,
+	quotedText,
 	refusalGuidance,
+	renderedElementText,
 	renderedErrorCode,
 	renderedPosted,
 	renderedReleases,
@@ -699,7 +703,7 @@ function currentCaptureOrThrow(): CurrentCapture {
 
 function formatOutlineNodeLabel(node: OutlineNode): string {
 	const label = outlineNodeLabel(node) || "(unlabeled)";
-	const identifier = node.identifier ? ` id=${JSON.stringify(node.identifier)}` : "";
+	const identifier = node.identifier ? ` id=${quotedText(node.identifier)}` : "";
 	const capabilities = [
 		node.canSetValue ? "setValue" : undefined,
 		node.canPress ? "press" : undefined,
@@ -708,7 +712,7 @@ function formatOutlineNodeLabel(node: OutlineNode): string {
 		node.canIncrement || node.canDecrement ? "adjust" : undefined,
 		node.pictureOnly ? "pictureOnly" : undefined,
 	].filter((item): item is string => Boolean(item));
-	return `${node.ref} ${node.role}${node.subrole ? `/${node.subrole}` : ""}${identifier} ${JSON.stringify(label)}${capabilities.length ? ` [${capabilities.join(",")}]` : ""}`;
+	return `${node.ref} ${renderedRole(node)}${identifier} ${quotedText(label)}${capabilities.length ? ` [${capabilities.join(",")}]` : ""}`;
 }
 
 function outlineNodeByRef(ref: string): OutlineNode {
@@ -834,7 +838,7 @@ function platformRootPairing(
 
 function formatWindowLine(window: ListWindowsDetails["windows"][number]): string {
 	if (window.kind === "browser_page")
-		return `- ${window.windowRef} browser_page ${JSON.stringify(window.windowTitle)}${window.url ? ` — ${window.url}` : ""}`;
+		return `- ${window.windowRef} browser_page ${quotedText(window.windowTitle)}${window.url ? ` — ${renderedElementText(window.url)}` : ""}`;
 	const flags = [
 		window.isFocused ? "focused" : undefined,
 		window.isMain ? "main" : undefined,
@@ -853,10 +857,10 @@ function formatWindowLine(window: ListWindowsDetails["windows"][number]): string
 	const id = window.windowId
 		? `windowId ${window.windowId}`
 		: window.nativeWindowRef
-			? `nativeRootRef ${window.nativeWindowRef}`
+			? `nativeRootRef ${renderedElementText(window.nativeWindowRef)}`
 			: "unstable root id";
 	const pairing = window.pairing ? `, pairing ${window.pairing.confidence}/${Math.round(window.pairing.score)}` : "";
-	return `- ${window.windowRef} ${window.kind} ${window.app} pid ${window.pid} — ${window.windowTitle} (z ${window.zOrder}, ${id}, frame ${frame}${pairing}${flags ? `, ${flags}` : ""})`;
+	return `- ${window.windowRef} ${renderedElementText(window.kind)} ${renderedElementText(window.app)} pid ${window.pid} — ${renderedElementText(window.windowTitle)} (z ${window.zOrder}, ${id}, frame ${frame}${pairing}${flags ? `, ${flags}` : ""})`;
 }
 
 async function getFrontmost(signal?: AbortSignal): Promise<FrontmostResult> {
@@ -1003,7 +1007,7 @@ function summarizeWindowCandidate(window: HelperWindow): string {
 	]
 		.filter(Boolean)
 		.join(",");
-	return `${window.title} [score=${scoreWindow(window)}${flags ? `, ${flags}` : ""}]`;
+	return `${renderedText(window.title)} [score=${scoreWindow(window)}${flags ? `, ${flags}` : ""}]`;
 }
 
 function summarizeWindowCandidates(windows: HelperWindow[], limit = 6): string {
@@ -1247,7 +1251,7 @@ async function resolveCurrentTarget(
 			match = chooseRankedWindowOrUndefined(exactTitleMatches);
 			if (!match) {
 				throw new Error(
-					`${CURRENT_TARGET_GONE_ERROR} Multiple windows now match '${current.windowTitle}': ${summarizeWindowCandidates(exactTitleMatches)}.`,
+					`${CURRENT_TARGET_GONE_ERROR} Multiple windows now match '${renderedText(current.windowTitle)}': ${summarizeWindowCandidates(exactTitleMatches)}.`,
 				);
 			}
 		}
@@ -1578,7 +1582,7 @@ async function buildToolResult(
 		const entries = tab?.drainConsole() ?? [];
 		if (entries.length > 0) {
 			details.console = entries;
-			consoleText = `\n\nBrowser console since the last action:\n${entries.map((entry) => `[${entry.level}] ${entry.text}`).join("\n")}`;
+			consoleText = `\n\nBrowser console since the last action:\n${entries.map(consoleLine).join("\n")}`;
 		}
 	}
 
@@ -1757,10 +1761,15 @@ function helperActRequest(target: ResolvedTarget, action: PreparedAction, policy
 	})();
 }
 
+/** One console entry as one result line: the page chooses its text. `details` keeps it whole. */
+function consoleLine(entry: CdpConsoleEntry): string {
+	return `[${renderedText(entry.level)}] ${renderedText(entry.text, MAX_CONSOLE_CHARS)}`;
+}
+
 /** The most characters of a follow-up observation's error message shown in result text. */
 const MAX_MESSAGE_CHARS = 1024;
 
-/** The acted app and window as an act result names them: app text, kept to one line. */
+/** An app and window as result and error text name them: app text, kept to one line. */
 function targetLabel(target: Pick<ResolvedTarget, "appName" | "windowTitle">): string {
 	return `${renderedText(target.appName)} — ${renderedText(target.windowTitle)}`;
 }
@@ -2834,10 +2843,10 @@ async function performObserve(
 		!sameRootIdentity(captureResult.target, requestedTarget)
 	) {
 		throw new Error(
-			`Observation target drifted from the requested selection. Requested ${requestedTarget.appName} — ${requestedTarget.windowTitle}, captured ${captureResult.target.appName} — ${captureResult.target.windowTitle}. Call observe_ui again or specify a more exact window title.`,
+			`Observation target drifted from the requested selection. Requested ${targetLabel(requestedTarget)}, captured ${targetLabel(captureResult.target)}. Call observe_ui again or specify a more exact window title.`,
 		);
 	}
-	const summary = `Observed ${mode} ${captureResult.target.windowRef} ${captureResult.target.appName} — ${captureResult.target.windowTitle}. Returned the latest outline state.`;
+	const summary = `Observed ${mode} ${captureResult.target.windowRef} ${targetLabel(captureResult.target)}. Returned the latest outline state.`;
 	return await buildToolResult(
 		"observe_ui",
 		summary,
@@ -3117,7 +3126,7 @@ async function performInspectUi(params: InspectUiParams): Promise<AgentToolResul
 		formatOutlineNodeLabel(target),
 		`path: ${outlineNodePath(target)}`,
 		`rect: ${JSON.stringify(target.rect)}`,
-		`actions: ${target.actions.join(",") || "none"}`,
+		`actions: ${target.actions.map(renderedElementText).join(",") || "none"}`,
 		`capabilities: ${
 			[
 				target.canPress ? "press" : undefined,

@@ -6,6 +6,7 @@ import {
 	type SerializedOutlineNode,
 	serializeOutlineNode,
 } from "./outline.ts";
+import { quotedText } from "./platform/coerce.ts";
 
 function numericRef(ref: string): number {
 	const match = /^@e(\d+)$/.exec(ref);
@@ -190,16 +191,16 @@ export function renderChanges(changes: OutlineChange[]): string {
 	return changes
 		.map((change) => {
 			if (change.type === "added")
-				return `+ ${change.ref}${change.parent ? ` under ${change.parent}` : ""} ${JSON.stringify(label(change.node))}`;
+				return `+ ${change.ref}${change.parent ? ` under ${change.parent}` : ""} ${quotedText(label(change.node))}`;
 			if (change.type === "removed") return `- ${change.ref}${change.parent ? ` from ${change.parent}` : ""}`;
 			const fields = Object.entries(change.fields)
 				.filter(([key]) => !["rect", "text", "actions"].includes(key))
 				.slice(0, 6)
-				.map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+				.map(([key, value]) => `${key}=${quotedText(value)}`)
 				.join(", ");
 			const supplemental = [
-				change.fields.text ? `text=${JSON.stringify(change.fields.text.map((item) => item.string))}` : undefined,
-				change.fields.actions ? `actions=${JSON.stringify(change.fields.actions)}` : undefined,
+				change.fields.text ? `text=${quotedText(change.fields.text.map((item) => item.string))}` : undefined,
+				change.fields.actions ? `actions=${quotedText(change.fields.actions)}` : undefined,
 			]
 				.filter(Boolean)
 				.join(", ");

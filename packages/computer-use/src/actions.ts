@@ -1,6 +1,6 @@
 import type { MouseButtonName, UiAction } from "./contract.ts";
 import { INCIDENTAL_ACTIONS, type OutlineNode } from "./outline.ts";
-import { toFiniteNumber } from "./platform/coerce.ts";
+import { renderedElementText, toFiniteNumber } from "./platform/coerce.ts";
 import type { HelperActResult } from "./platform/types.ts";
 
 export type ActionTarget = { ref: string } | { x: number; y: number } | { focus: { x: number; y: number } };
@@ -190,7 +190,7 @@ function secondaryActionName(action: UiAction, node: OutlineNode): string {
 	const name = raw.startsWith("AX") ? raw : `AX${raw}`;
 	if (!node.actions.includes(name)) {
 		throw new Error(
-			`${node.ref} does not advertise ${name}. Advertised actions: ${node.actions.join(", ") || "none"}.`,
+			`${node.ref} does not advertise ${name}. Advertised actions: ${node.actions.map(renderedElementText).join(", ") || "none"}.`,
 		);
 	}
 	return name;
