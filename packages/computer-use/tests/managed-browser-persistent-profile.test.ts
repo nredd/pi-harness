@@ -110,7 +110,7 @@ describe("persistent profile opt-in", () => {
 		for (const key of keys) delete process.env[key];
 		root = fs.realpathSync(makeTestTempDir("cu-persistent-", onTestFinished, { baseDir: secureTemp }));
 		home = path.join(root, "home");
-		fs.mkdirSync(home);
+		fs.mkdirSync(home, { mode: 0o700 });
 		vi.spyOn(os, "homedir").mockReturnValue(home);
 		// Platform seam: POSIX validation runs on every host; the Windows refusal is its own explicit case.
 		vi.spyOn(process, "platform", "get").mockReturnValue("linux");

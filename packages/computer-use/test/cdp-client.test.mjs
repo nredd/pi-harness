@@ -76,14 +76,42 @@ function resolvableNodes(fake) {
 }
 
 /**
- * Shrink the 5 s command and 10 s load budgets so a timeout path runs in tens of milliseconds.
+ * Shrink one budget so its timeout path runs in tens of milliseconds. Only shrink a budget that
+ * nothing in the test must beat: a loaded host can take longer than that for a loopback round trip.
+ * @param {number} budget The 5 s connect/command budget or the 10 s load budget, in milliseconds.
  * @returns {void}
  * @throws {never} Installs a spy restored by `vi.restoreAllMocks`.
  */
-function shrinkBudgets() {
+function shrinkBudget(budget) {
 	vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) =>
-		realSetTimeout(callback, delay === 5_000 || delay === 10_000 ? 40 : delay, ...args),
+		realSetTimeout(callback, delay === budget ? 40 : delay, ...args),
 	);
+}
+
+/**
+ * Evaluate on a connected tab, have the fake answer with `outcome`, then expire the command budget
+ * on a fake clock. Connecting keeps real budgets, so only the stalled command can time out.
+ * @param {import('../tests/fixtures/fake-cdp.mjs').FakeCdp} fake Endpoint.
+ * @param {import('../src/cdp.ts').CdpTab} tab Connected tab.
+ * @param {symbol} outcome `NO_REPLY` or `MALFORMED`.
+ * @returns {Promise<void>} Settles once the command has timed out, with real timers restored.
+ * @throws {assert.AssertionError} If the command settles any other way.
+ */
+async function timeOutEvaluate(fake, tab, outcome) {
+	const received = new Promise((resolve) =>
+		fake.handle("Runtime.evaluate", () => {
+			resolve();
+			return outcome;
+		}),
+	);
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	const rejected = assert.rejects(tab.evaluate("1"), /CDP command 'Runtime\.evaluate' timed out after 5000ms\./);
+	await received;
+	// Replies arrive in order, so this one proves the client has read whatever `outcome` sent.
+	await tab.windowBounds();
+	await vi.advanceTimersByTimeAsync(5_000);
+	await rejected;
+	vi.useRealTimers();
 }
 
 /**
@@ -102,6 +130,7 @@ afterEach(async () => {
 	await Promise.all(fakes.splice(0).map((fake) => fake.close()));
 	vi.unstubAllEnvs();
 	vi.unstubAllGlobals();
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 });
 
@@ -206,7 +235,7 @@ describe("connection lifecycle", () => {
 	});
 
 	test("an upgrade that never answers times out", async () => {
-		shrinkBudgets();
+		shrinkBudget(5_000);
 		const fake = await fakeBrowser();
 		fake.hangUpgrade(true);
 		await assert.rejects(cdpEvaluateForContext("browser:fake", "1"), /Timed out connecting to CDP target/);
@@ -229,11 +258,9 @@ describe("connection lifecycle", () => {
 	});
 
 	test("a command that gets no reply times out and its late reply is ignored", async () => {
-		shrinkBudgets();
 		const fake = await fakeBrowser();
 		const tab = await connectedTab();
-		fake.handle("Runtime.evaluate", () => NO_REPLY);
-		await assert.rejects(tab.evaluate("1"), /CDP command 'Runtime\.evaluate' timed out after 5000ms\./);
+		await timeOutEvaluate(fake, tab, NO_REPLY);
 		const stalled = fake.connections[0].requests.findLast((request) => request.method === "Runtime.evaluate");
 		fake.connections[0].send({ id: stalled.id, result: { result: { value: "late" } } });
 		fake.handle("Runtime.evaluate", () => ({ result: { value: 2 } }));
@@ -277,11 +304,9 @@ describe("connection lifecycle", () => {
 	});
 
 	test("a reply that is not JSON never settles the command", async () => {
-		shrinkBudgets();
 		const fake = await fakeBrowser();
 		const tab = await connectedTab();
-		fake.handle("Runtime.evaluate", () => MALFORMED);
-		await assert.rejects(tab.evaluate("1"), /timed out/);
+		await timeOutEvaluate(fake, tab, MALFORMED);
 		assert.equal(tab.isOpen, true);
 	});
 
@@ -442,7 +467,7 @@ describe("navigation", () => {
 	});
 
 	test("stops waiting after the load budget when load never fires", async () => {
-		shrinkBudgets();
+		shrinkBudget(10_000);
 		const fake = await fakeBrowser();
 		const tab = await connectedTab();
 		await tab.navigate("https://spa.test/");

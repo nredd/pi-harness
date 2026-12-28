@@ -96,6 +96,7 @@ const CHILD_TIMEOUT_MS = 15_000;
 const CHILD_SCRIPT = `
 import fs from "node:fs";
 import { shutdownComputerUseSession, testing } from ${JSON.stringify(BRIDGE_URL)};
+process.env.FAKE_BROWSER_OWNER_PID = String(process.pid);
 await testing.performLaunchBrowser({});
 const { profile } = JSON.parse(fs.readFileSync(process.env.FAKE_BROWSER_LOG, "utf8"));
 if (process.argv[2] === "exit") {

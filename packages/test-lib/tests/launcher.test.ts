@@ -24,15 +24,21 @@ test("launcher isolates home and temp before the child starts and cleans both on
 		`#!/usr/bin/env node\nimport { mkdirSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { statSync } from "node:fs";
 // Exempt from makeTestTempDir: this is a child of the launcher-owned TMPDIR,
 // left behind so the test can verify the launcher removes that parent on failure.
 const dir = join(tmpdir(), "bare-fixture");
 mkdirSync(dir);
 writeFileSync(join(tmpdir(), "uv-fixture.lock"), "lock");
-writeFileSync(process.env.RECEIPT, JSON.stringify({ home: process.env.HOME, resolved: homedir(), xdg: process.env.XDG_CONFIG_HOME, temp: tmpdir(), dir, argv: process.argv.slice(2) }));
+writeFileSync(process.env.RECEIPT, JSON.stringify({ home: process.env.HOME, resolved: homedir(), xdg: process.env.XDG_CONFIG_HOME, temp: tmpdir(), tempMode: statSync(tmpdir()).mode & 0o777, dir, argv: process.argv.slice(2) }));
 process.exitCode = ${CHILD_FAILURE_STATUS};\n`,
 		{ mode: EXECUTABLE_MODE },
 	);
+	// A umask of 002 would leave the temp root group-writable, which code that checks its ancestors refuses.
+	const umask = process.umask(0o002);
+	onTestFinished(() => {
+		process.umask(umask);
+	});
 	const result = spawnSync("node", [launcher, "bun", "--maxWorkers=1"], {
 		env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RECEIPT: receipt, TMPDIR: shared },
 		encoding: "utf8",
@@ -42,6 +48,7 @@ process.exitCode = ${CHILD_FAILURE_STATUS};\n`,
 	const actual = JSON.parse(readFileSync(receipt, "utf8"));
 	expect(actual.home).not.toBe(process.env.HOME);
 	expect(actual.resolved).toBe(actual.home);
+	expect(actual.tempMode).toBe(0o700);
 	expect(actual.xdg).toBe(join(actual.home, ".config"));
 	expect(actual.argv[0]).toBe("--bun");
 	// Bare `--coverage` goes first (Vitest's parser drops `--coverage.*` fields parsed before it), then the package

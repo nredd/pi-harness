@@ -1,6 +1,6 @@
 // A managed browser that survives SIGKILL is reported and its profile is still removed (nredd/pi-harness#712, Refs #645).
 import assert from "node:assert/strict";
-import type { ChildProcess } from "node:child_process";
+import { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +35,8 @@ describe.skipIf(process.platform === "win32")("managed browser that outlives SIG
 		vi.stubEnv("PI_COMPUTER_USE_CDP_PORT", "");
 	});
 	afterEach(() => {
+		// A test that failed or timed out may leave its browser running, with `kill` still stubbed.
+		for (const child of spawned.children.splice(0)) ChildProcess.prototype.kill.call(child, "SIGKILL");
 		vi.useRealTimers();
 		vi.unstubAllEnvs();
 	});
@@ -43,7 +45,6 @@ describe.skipIf(process.platform === "win32")("managed browser that outlives SIG
 		await testing.performLaunchBrowser({});
 		const child = spawned.children.at(-1);
 		assert.ok(child, "the launch spawned a browser");
-		const realKill = child.kill.bind(child);
 		const signals: (NodeJS.Signals | number | undefined)[] = [];
 		child.kill = (signal) => {
 			signals.push(signal);
@@ -60,13 +61,9 @@ describe.skipIf(process.platform === "win32")("managed browser that outlives SIG
 			await new Promise((resolve) => setImmediate(resolve));
 		}
 		vi.useRealTimers();
-		try {
-			await shutdown;
-			assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
-			assert.equal(fs.existsSync(profile), false, "the profile is removed even though the browser never exited");
-		} finally {
-			realKill("SIGKILL");
-		}
+		await shutdown;
+		assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
+		assert.equal(fs.existsSync(profile), false, "the profile is removed even though the browser never exited");
 	});
 
 	test("a browser that already exited is not signalled again at shutdown", async () => {
