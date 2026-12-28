@@ -51,6 +51,7 @@ import {
 	type ImageMode,
 	type InspectUiParams,
 	type LaunchBrowserParams,
+	MAX_UI_ACTIONS,
 	type NavigateBrowserParams,
 	type ObserveDetail,
 	type ObserveParams,
@@ -115,7 +116,18 @@ import {
 	UI_TEXT_PAGE_CHARS,
 } from "./output.ts";
 import type { PermissionStatus } from "./permissions.ts";
-import { refusalGuidance, renderedErrorCode, toFiniteNumber, toOptionalBoolean } from "./platform/coerce.ts";
+import {
+	boundedInteger,
+	refusalGuidance,
+	renderedErrorCode,
+	renderedPosted,
+	renderedReleases,
+	renderedRootDelta,
+	renderedRootKind,
+	renderedText,
+	toFiniteNumber,
+	toOptionalBoolean,
+} from "./platform/coerce.ts";
 import { currentPlatformBackend } from "./platform/index.ts";
 import { LINUX_X11_CHECKED } from "./platform/linux/backend.ts";
 import type {
@@ -1745,21 +1757,29 @@ function helperActRequest(target: ResolvedTarget, action: PreparedAction, policy
 	})();
 }
 
+/** The most characters of a follow-up observation's error message shown in result text. */
+const MAX_MESSAGE_CHARS = 1024;
+
+/** The acted app and window as an act result names them: app text, kept to one line. */
+function targetLabel(target: Pick<ResolvedTarget, "appName" | "windowTitle">): string {
+	return `${renderedText(target.appName)} — ${renderedText(target.windowTitle)}`;
+}
+
 function rootDeltaLines(execution: ExecutionTrace): string[] {
-	return (execution.rootDelta ?? []).map((delta) => {
-		const quotedTitle = delta.title ? ` ${JSON.stringify(delta.title)}` : "";
+	return (execution.rootDelta ?? []).map(renderedRootDelta).map((delta) => {
+		const title = renderedText(delta.title);
+		const quotedTitle = title ? ` ${JSON.stringify(title)}` : "";
 		const ref = delta.ref ? ` (${delta.ref.startsWith("@") ? delta.ref : `@${delta.ref}`})` : "";
-		const sheetCount =
-			typeof delta.metadata?.sheetCount === "number" && Number.isFinite(delta.metadata.sheetCount)
-				? Math.max(0, Math.trunc(delta.metadata.sheetCount))
-				: undefined;
+		const rawSheets = delta.metadata?.sheetCount;
+		const sheetCount = typeof rawSheets === "number" ? boundedInteger(Math.trunc(rawSheets), 999) : undefined;
 		const flags = [delta.isModal ? "modal" : undefined, sheetCount ? `sheets=${sheetCount}` : undefined]
 			.filter(Boolean)
 			.join(", ");
 		const suffix = `${quotedTitle}${flags ? ` (${flags})` : ""}${ref}`;
 		if (delta.change === "appeared") return `New root: ${delta.kind}${suffix}`;
 		if (delta.change === "closed") return `Root closed: ${delta.kind}${suffix}`;
-		return `Root focused: ${delta.kind}${suffix}`;
+		if (delta.change === "focused") return `Root focused: ${delta.kind}${suffix}`;
+		return `Root changed: ${delta.kind}${suffix}`;
 	});
 }
 
@@ -2092,7 +2112,7 @@ function browserObservationResult(
 		content: [
 			{
 				type: "text",
-				text: `${tool} completed for ${root.ref} ${JSON.stringify(browser.title)}. State ${browser.snapshotId}.\n${warning ? "Warning: authentication_required (possible login wall). Ask the user before any sign-in; credentials are not authorized by this observation.\n" : ""}${viewText}`,
+				text: `${tool} completed for ${root.ref} ${JSON.stringify(renderedText(browser.title, 512))}. State ${browser.snapshotId}.\n${warning ? "Warning: authentication_required (possible login wall). Ask the user before any sign-in; credentials are not authorized by this observation.\n" : ""}${viewText}`,
 			},
 		],
 		details,
@@ -3398,8 +3418,13 @@ export async function normalizeRootDeltaRefs(
 	const rootsByPid = new Map<number, PlatformRoot[]>();
 	const normalized: NonNullable<ExecutionTrace["rootDelta"]> = [];
 	for (const delta of execution.rootDelta) {
-		if (!delta.ref || delta.ref.startsWith("@")) {
-			normalized.push(delta);
+		if (!delta.ref || typeof delta.ref !== "string") {
+			normalized.push({ ...delta, ref: undefined });
+			continue;
+		}
+		// Only an extension `@rN` or Windows helper `@wN` ref passes through: other text after `@` would be rendered.
+		if (delta.ref.startsWith("@")) {
+			normalized.push({ ...delta, ref: /^@[rw]\d{1,20}$/.test(delta.ref) ? delta.ref : undefined });
 			continue;
 		}
 		let ext = extensionRefForNative(delta.pid, delta.ref);
@@ -3438,7 +3463,7 @@ async function foregroundModalNote(target: ResolvedTarget): Promise<string | und
 			.filter((root) => shouldPreferForegroundModalWindow(current, root))
 			.sort((a, b) => scoreWindow(b) - scoreWindow(a))[0];
 		return modal
-			? `Note: ${modal.kind} ${JSON.stringify(modal.title || "(untitled)")} is now a foreground modal in front of this root. Call find_roots, then observe_ui it.`
+			? `Note: ${renderedRootKind(modal.kind)} ${JSON.stringify(renderedText(modal.title) || "(untitled)")} is now a foreground modal in front of this root. Call find_roots, then observe_ui it.`
 			: undefined;
 	} catch {
 		return undefined;
@@ -3568,9 +3593,11 @@ export async function terminalDesktopActionResult(
 		exactRootAvailable === true && (error as { code?: string } | undefined)?.code === "root_not_found";
 	const code =
 		staleWaitRoot || rootExpired ? "root_stale" : targetClosed ? "target_closed" : "post_action_observation_failed";
-	const message = rootExpired
-		? `Root expired or was never valid for observation (${rawMessage}). Rediscover with find_roots.`
-		: rawMessage;
+	const observationMessage = (cause: string) =>
+		rootExpired ? `Root expired or was never valid for observation (${cause}). Rediscover with find_roots.` : cause;
+	const message = observationMessage(rawMessage);
+	// Helper or client text, shown on one bounded line; `details` keeps the whole message.
+	const shownMessage = observationMessage(renderedText(rawMessage, MAX_MESSAGE_CHARS));
 	clearDesktopOperationState(operationState());
 	const details: TerminalDesktopActionDetails = {
 		tool: "act_ui",
@@ -3591,12 +3618,12 @@ export async function terminalDesktopActionResult(
 	};
 	const successorText =
 		successors.length > 0
-			? ` It was replaced by ${successors.map((item) => `${item.kind} ${JSON.stringify(item.title ?? "")}${item.isModal ? " (modal)" : ""}`).join(", ")}.`
+			? ` It was replaced by ${successors.map((item) => `${item.kind} ${JSON.stringify(renderedText(item.title))}${item.isModal ? " (modal)" : ""}`).join(", ")}.`
 			: "";
-	const root = `${target.appName} — ${target.windowTitle}`;
+	const root = targetLabel(target);
 	const rootFate = targetClosed
 		? `closed before a successor observation could be captured.${successorText}`
-		: `could not be observed afterward: ${message}`;
+		: `could not be observed afterward: ${shownMessage}`;
 	// The text follows the settled outcome: an unknown delivery is never claimed, and never invites a replay. A stop
 	// (an indeterminate step included) opens with its own sentence, and the root observation follows on its own line.
 	const stop = stopReport(execution);
@@ -3635,19 +3662,20 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 			retrySafe: false,
 			check: `action ${unknownIndex + 1}`,
 		};
-	const index = execution.stoppedAt;
+	// A batch's stop index is the helper's own. An invalid one still marks a stop, but is never rendered.
+	const index = boundedInteger(execution.stoppedAt, MAX_UI_ACTIONS - 1);
 	const code = execution.error?.code;
 	const evidence = execution.evidence;
 	const units = evidence?.postedUnits;
 	const delivered = evidence?.deliveredUnits;
 	const uncertain = evidence?.deliveryUncertain === true;
 	const held = evidence?.unconfirmedReleases;
-	const stuck = Array.isArray(held) && held.length > 0 ? ` Release of ${held.join(", ")} is unconfirmed.` : "";
+	const stuck = Array.isArray(held) && held.length > 0 ? ` Release of ${renderedReleases(held)} is unconfirmed.` : "";
 	const keyboard =
 		code === "app_blocked" ||
 		code === "input_deadline_expired" ||
 		(code !== undefined && (typeof delivered === "number" || uncertain));
-	if (!keyboard && index === undefined) return undefined;
+	if (!keyboard && execution.stoppedAt === undefined) return undefined;
 	const postedCount = typeof units === "number" ? units : typeof delivered === "number" ? delivered : undefined;
 	// A batch step's code is the helper's own, unvalidated.
 	const refusal = code === undefined ? "" : ` (${renderedErrorCode(code)})`;
@@ -3673,9 +3701,9 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 	if (keyboard) {
 		const posted =
 			typeof units === "number"
-				? ` ${units} key ${units === 1 ? "pair" : "pairs"} posted.`
+				? ` ${renderedPosted(units, "key pair")} posted.`
 				: typeof delivered === "number"
-					? ` ${delivered} input ${delivered === 1 ? "event" : "events"} posted.`
+					? ` ${renderedPosted(delivered, "input event")} posted.`
 					: "";
 		const more = uncertain ? " More input may have been delivered." : "";
 		return {
@@ -3837,7 +3865,7 @@ async function performDesktopTransaction(
 				for (const [index, action] of executedActions.entries()) {
 					state.currentNote = noteAfterAct(state.currentNote, action.ref, capture.outline, {
 						window: noteWindowForTarget(capture.target, capture.look),
-						rootDelta: execution.rootDelta,
+						rootDelta: execution.rootDelta?.map(renderedRootDelta),
 						// The saved note carries the indeterminate delivery to every later call on this state.
 						unknownDelivery:
 							index === unknownIndex
@@ -3850,7 +3878,7 @@ async function performDesktopTransaction(
 					"act_ui",
 					stop
 						? `${stop.opening} ${successorGuidance(stop, capture.capture.stateId)}`
-						: `Executed ${executedActions.length} checked UI action${executedActions.length === 1 ? "" : "s"} in ${target.appName} — ${target.windowTitle}. Returned state ${capture.capture.stateId}.`,
+						: `Executed ${executedActions.length} checked UI action${executedActions.length === 1 ? "" : "s"} in ${targetLabel(target)}. Returned state ${capture.capture.stateId}.`,
 					capture,
 					execution,
 					signal,
@@ -4058,7 +4086,8 @@ async function performAct(
 ): Promise<AgentToolResult<ComputerUseDetails | TerminalDesktopActionDetails | BrowserObservationDetails>> {
 	const actions = Array.isArray(params.actions) ? params.actions : [];
 	if (actions.length === 0) throw new Error("act_ui.actions must contain at least one action.");
-	if (actions.length > 20) throw new Error("act_ui supports at most 20 actions per transaction.");
+	if (actions.length > MAX_UI_ACTIONS)
+		throw new Error(`act_ui supports at most ${MAX_UI_ACTIONS} actions per transaction.`);
 	for (const action of actions) validateActionTarget(action);
 	if (operationState().contextId) return await performBrowserTransaction(params, actions, signal);
 	return await performDesktopTransaction(params, actions, signal);

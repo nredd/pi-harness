@@ -1095,7 +1095,14 @@ whether it was delivered is unknown.` (with its code, e.g. `ax_delivery_unknown`
 earlier actions that may have delivered input, keeps the root observation of a terminal result on its own line, and
 gives the replay decision once. Only a first action refused with a code or `0` posted units, with no uncertain delivery
 or unconfirmed release, says `nothing was posted, so a retry is safe`; an errorless `didnt` does not prove that, and
-every other stop says not to replay the transaction (#1281). On Windows, native or over WSL2, a stop also adds the
+every other stop says not to replay the transaction (#1281). A helper's evidence reaches that text only in closed
+forms: an unconfirmed release is named only as `keycode N` or `button N` (`N` from 1 to 255), a posted count or stop
+index only as a bounded integer, a root change's words and ref only from their known sets; anything else reads
+`unknown` or is left out. Titles and error messages are not closed forms: they remain app or helper text, with each run
+of control characters and line breaks collapsed to a space and a length bound (240 characters for titles, 512 in the
+note header and a browser result line, 1024 for a follow-up observation's error message), so none can start a line of
+its own. Titles are quoted in root-change lines, successor and modal notes, the note header and a browser result line
+(#2057). On Windows, native or over WSL2, a stop also adds the
 [fixed guidance](#windows-host-control-from-wsl2) of a refusal code that has one. A successor result of an unstopped transaction reads
 `Executed N checked UI actions`. An abort during the follow-up observation of a stopped transaction throws the same stop
 text with its `execution` trace. The result is also:

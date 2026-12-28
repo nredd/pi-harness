@@ -149,7 +149,8 @@ test("readiness failure remains primary when stopping the persistent browser als
 	);
 	try {
 		// Await the real spawn before driving fake timers; no timer controls filesystem/port allocation.
-		await vi.waitFor(() => assert(spawned.onSpawn && abort.signal.aborted));
+		// A real spawn can outlast the default 1 s wait on a loaded host.
+		await vi.waitFor(() => assert(spawned.onSpawn && abort.signal.aborted), { timeout: 10_000 });
 		await advanceShutdown();
 		const error = await launch;
 		assert.equal(error.message, "Browser launch was aborted.");
