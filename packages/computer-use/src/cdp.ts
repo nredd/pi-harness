@@ -657,7 +657,7 @@ async function cdpPages(): Promise<CdpPageTarget[]> {
 	const response = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2_000) });
 	// A parse error quotes the body, so the endpoint chooses its text.
 	const targets = (await response.json().catch((error: unknown) => {
-		// Only the parse error quotes the body: a body timeout passes through as thrown.
+		// Only the parse error quotes the body: a body timeout passes through as thrown. No `cause`: it holds the raw body.
 		if (!(error instanceof SyntaxError)) throw error;
 		throw new SyntaxError(renderedElementText(error.message));
 	})) as CdpPageTarget[];

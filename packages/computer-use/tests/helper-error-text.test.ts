@@ -122,9 +122,9 @@ test("a Windows or Linux diagnostics version that is not a number is not shown",
 	assert.match(await refusal(linuxBackend.ensureReady({} as never, {} as never)), /expected 11, got unknown\./);
 });
 
-test("an architecture version that is not a number is not shown", () => {
+test.for([FORGED, -1])("an architecture version that is not a count is not shown (%s)", (architectureVersion) => {
 	assert.throws(
-		() => assertPlatformArchitecture("Linux", { architectureVersion: FORGED } as never),
+		() => assertPlatformArchitecture("Linux", { architectureVersion } as never),
 		/expected 1, got unknown\. Rebuild/,
 	);
 });
