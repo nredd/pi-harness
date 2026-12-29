@@ -23,6 +23,7 @@ mod native {
     use windows_bridge::uia::{live_elements, press, snapshot, PressResult};
 
     static CLICKS: AtomicUsize = AtomicUsize::new(0);
+    static CHARS: AtomicUsize = AtomicUsize::new(0);
 
     /// Drive the actual sibling release executable over its production NDJSON pipe.
     struct HelperClient {
@@ -121,6 +122,9 @@ mod native {
     ) -> LRESULT {
         if message == WM_LBUTTONUP {
             CLICKS.fetch_add(1, Ordering::SeqCst);
+        }
+        if message == WM_CHAR {
+            CHARS.fetch_add(1, Ordering::SeqCst);
         }
         if message == WM_GETOBJECT
             && windows::Win32::UI::Accessibility::UiaClientsAreListening().as_bool()
@@ -363,17 +367,6 @@ mod native {
             PressResult::NoPattern
         ));
         assert!(
-            windows_bridge::uia::focus_for_input(
-                fixture.hwnd,
-                instance,
-                &identity,
-                automation_id,
-                windows_bridge::guard::Keyboard::Text
-            )
-            .is_err(),
-            "a noneditable label cannot receive text fallback"
-        );
-        assert!(
             snapshot(
                 fixture.hwnd,
                 instance,
@@ -535,6 +528,13 @@ mod native {
             .expect("restore the admitted tag");
         helper.success("listRoots", json!({"pid":pid}));
         helper.success("uiaReadText", read_args.clone());
+        // The label takes focus but is no edit control, so no text is posted to it.
+        let typed = helper.request(
+            "act",
+            json!({"lookId":look["lookId"],"action":"typeText","policy":"foreground","target":{"ref":actual_ref},"params":{"text":"x"}}),
+        );
+        assert_eq!(typed["ok"], false, "typed into a label: {typed}");
+        assert_eq!(typed["error"]["code"], "target_not_editable", "{typed}");
         let act_args = json!({"lookId":look["lookId"],"action":"click","policy":"foreground","target":{"ref":actual_ref},"params":{}});
         let click = helper.success("act", act_args.clone());
         assert_eq!(
@@ -608,6 +608,11 @@ mod native {
             CLICKS.load(Ordering::SeqCst),
             2,
             "only the disposable current target receives click and valid drag"
+        );
+        assert_eq!(
+            CHARS.load(Ordering::SeqCst),
+            0,
+            "a noneditable label cannot receive typed text"
         );
         assert!(
             unsafe { ShowWindow(HWND(fixture.hwnd as *mut _), SW_MINIMIZE) }.as_bool(),

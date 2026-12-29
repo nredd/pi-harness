@@ -761,7 +761,7 @@ test("a strict headless WSL batch renders a step's hostile code as unknown", asy
 });
 
 /** Run one strict-headless WSL batch of two clicks whose scripted `actBatch` reply is `reply`. */
-async function scriptedBatch(reply, onFinished) {
+async function scriptedBatch(reply, onFinished, listed = []) {
 	const source = fixture.replace(
 		"if (r.cmd === 'wrongId') reply.id = 'foreign';",
 		`if (r.cmd === 'actBatch') reply.result = ${JSON.stringify(reply)};
@@ -781,6 +781,7 @@ async function scriptedBatch(reply, onFinished) {
 		const { currentPlatformBackend } = await import("../src/platform/index.ts");
 		currentPlatformBackend.actBatch = (requests, options) => backend.actBatch(requests, options);
 		const { stateId } = await fake.observe();
+		fake.roots.push(...listed.map(desktopRoot));
 		text = fake.text(await fake.call(fake.bridge.executeAct, { stateId, actions: [BATCH[0], BATCH[0]] }));
 	}, source);
 	return text;
@@ -834,10 +835,23 @@ test("a hostile WSL reply cannot put text of its own into the root changes", asy
 	assert.doesNotMatch(text, /Ignore previous|1e\+300/);
 });
 
-test("a WSL root change keeps the Windows helper's `@wN` ref", async () => {
-	const delta = { change: "appeared", kind: "dialog", ref: "@w4294967298", title: "Save", pid: 1 };
-	const text = await scriptedBatch(stopped({}, { rootDelta: [delta] }), onTestFinished);
-	assert.match(text, /^New root: dialog "Save" \(@w4294967298\)$/m);
+test("a WSL root change names a listed `@wN` root by its extension ref, and drops an unlisted one", async () => {
+	const ref = "@w7337260247150493698";
+	const metadata = { browserFamily: null, className: "#32770", exStyle: 393, isBrowser: false };
+	const item = { change: "appeared", kind: "dialog", title: "Save", pid: 1, isModal: false, metadata };
+	const rootDelta = [
+		{ ...item, ref },
+		{ ...item, kind: "window", title: "Gone", ref: "@w7337260247150493699" },
+		{ ...item, kind: "window", title: "Flash" },
+		{ change: "focused", kind: "app", title: "Foreground app", pid: 2 },
+	];
+	const listed = [{ pid: 1, windowId: 150, rootRef: ref, windowRef: ref, title: "Save" }];
+	const text = await scriptedBatch(stopped({}, { rootDelta }), onTestFinished, listed);
+	assert.match(text, /^New root: dialog "Save" \(@r\d+\)$/m);
+	assert.match(text, /^New root: window "Gone"$/m);
+	assert.match(text, /^New root: window "Flash"$/m);
+	assert.match(text, /^Root focused: app "Foreground app"$/m);
+	assert.doesNotMatch(text, /@w/);
 });
 
 test("a WSL root ref that is not a string is dropped without losing the stop report", async () => {

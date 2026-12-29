@@ -78,6 +78,17 @@ pub fn with_blocklist<T>(
     }
 }
 
+/// Whether this request already posted physical input, so that any error it ends with is
+/// uncertain.
+pub fn has_posted() -> bool {
+    posted_at().is_some()
+}
+
+/// The step that first posted physical input for this request.
+fn posted_at() -> Option<&'static Location<'static>> {
+    INPUT_POLICY.with(|slot| slot.borrow().as_ref().and_then(|p| p.posted_at))
+}
+
 /// Preserve uncertainty when a later batch step refuses after an earlier physical post.
 /// A deadline refusal is left plain: it precedes its action's first post (a later one is
 /// a reply), so the batch can still report the steps that ran.
@@ -85,8 +96,7 @@ pub fn uncertain_if_posted(error: ProtocolError) -> ProtocolError {
     if error.code == ErrorCode::InputDeadlineExpired {
         return error;
     }
-    let posted_at = INPUT_POLICY.with(|slot| slot.borrow().as_ref().and_then(|p| p.posted_at));
-    after_post(error, posted_at)
+    after_post(error, posted_at())
 }
 
 /// Mark `error` uncertain when input was already posted, at the step that posted it.
@@ -624,11 +634,6 @@ mod delivery {
     /// grace so a held button is still released. Long paths pause less per vertex.
     const DRAG_PACE_BUDGET_MS: u64 = 1_000;
 
-    /// Bounds one pointer scroll's wheel loop: no further event is posted this long after
-    /// it began its first. The cap predates the request deadline; whether to keep it is
-    /// open in #2096.
-    const SCROLL_BUDGET_MS: u64 = 2_000;
-
     /// Pause before each later press of a multi-click, so a window the previous press
     /// opens is there for the ownership check. A slower one can still take the press.
     const CLICK_PACE_MS: u64 = 100;
@@ -812,10 +817,6 @@ mod delivery {
     const STRAY_CLICK: Short = (
         "coordinate_blocked",
         "The pointer left the system double-click rectangle",
-    );
-    const LATE_SCROLL: Short = (
-        "input_deadline_expired",
-        "The scroll reached its time limit",
     );
     const STRAY_SCROLL: Short = ("coordinate_blocked", "The pointer left the scroll point");
     const PAST_DEADLINE: Short = ("input_deadline_expired", crate::deadline::MESSAGE);
@@ -1095,7 +1096,7 @@ mod delivery {
 
     /// Post the wheel data at the point one notch per event, vertical axis first. Each
     /// event needs the target to still own the point; each later one also the pointer
-    /// still there, an open helper and time left.
+    /// still there and an open helper. Only the request deadline limits the time.
     fn scroll(
         sink: &impl RawInputSink,
         x: i32,
@@ -1113,16 +1114,11 @@ mod delivery {
         };
         let vertical = wheel_events(wanted.1).map(|data| (true, data));
         let horizontal = wheel_events(wanted.0).map(|data| (false, data));
-        let started = sink.ticks_ms();
         for (is_vertical, data) in vertical.chain(horizontal) {
             if done.events > 0 {
                 still_open(sink)?;
                 if sink.cursor_pos().map_err(uncertain_if_posted)? != (x, y) {
                     done.short = Some(STRAY_SCROLL);
-                    break;
-                }
-                if sink.ticks_ms().saturating_sub(started) >= SCROLL_BUDGET_MS {
-                    done.short = Some(LATE_SCROLL);
                     break;
                 }
             }
@@ -2052,6 +2048,19 @@ pub(crate) mod tests {
         with_target(1, instance, || {
             post_input_on_sink(&sink, None, false, false, |_| Ok(()))
         })
+    }
+
+    #[test]
+    fn a_request_has_posted_only_after_its_own_first_post() {
+        assert!(!has_posted());
+        with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+            assert!(!has_posted());
+            post_once()?;
+            assert!(has_posted());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!has_posted());
     }
 
     #[test]
@@ -3010,7 +3019,7 @@ pub(crate) mod tests {
     #[test]
     fn a_scroll_stopped_between_notches_reports_what_it_posted_and_what_is_left() {
         type Stop = fn(&ScriptedSink);
-        let stops: [(Stop, &str); 3] = [
+        let stops: [(Stop, &str); 2] = [
             // The move and two notches are recorded, then another window covers the point.
             (|sink| sink.covered_after.set(Some(3)), "occluded_target"),
             (
@@ -3018,11 +3027,6 @@ pub(crate) mod tests {
                     sink.pointer_after_send.set(Some((11, 20)));
                 },
                 "coordinate_blocked",
-            ),
-            // The clock starts at 0; the budget is spent before the third notch.
-            (
-                |sink| drop(sink.ticks.replace(VecDeque::from([0, 1_999, 2_000]))),
-                "input_deadline_expired",
             ),
         ];
         for (stop, code) in stops {
@@ -3059,6 +3063,19 @@ pub(crate) mod tests {
                 "unmovedScrollX": 50,
             })
         );
+    }
+
+    #[test]
+    fn a_slow_pointer_scroll_has_no_time_limit_but_the_request_deadline() {
+        let args = pointer_args("scroll", json!({"scrollX":10_000,"scrollY":10_000}));
+        // One instance read per post: the move and 200 wheel events.
+        let sink = ScriptedSink::new(std::iter::repeat_n(Some(admitted()), 600), []);
+        // Ten seconds pass on the sink's clock between the first reads.
+        sink.ticks.replace(VecDeque::from([0, 10_000, 20_000]));
+        let result = run_act(&sink, &args, "coordinates").unwrap();
+        assert!(result.get("error").is_none(), "{result}");
+        let (vertical, horizontal) = wheel_sent(&sink);
+        assert_eq!((vertical.len(), horizontal.len()), (100, 100));
     }
 
     /// The reply `tests/scroll-contract.test.ts` renders is the one this path builds.

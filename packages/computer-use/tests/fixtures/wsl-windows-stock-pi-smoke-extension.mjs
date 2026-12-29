@@ -153,8 +153,13 @@ function nextCall(results) {
 			case 3:
 			case 11:
 				return findMenu();
+			// The menu root the right click named in its own result.
 			case 4:
-				return observe(3);
+				return call("observe_ui", {
+					root: /^New root: menu\b[^\n]*\((@r\d+)\)$/m.exec(textOf(results[2]))?.[1],
+					mode: "semantic",
+					detail: "outline",
+				});
 			case 12:
 				return observe(11);
 			case 6:
@@ -170,6 +175,28 @@ function nextCall(results) {
 			case 16:
 			case 18:
 				return observe();
+			default:
+				return undefined;
+		}
+	}
+	// A button that closes its own window and opens another one of the same process.
+	if (PHASE === "replaced") {
+		// The successor the act's result text named.
+		const successor = () => /It was replaced by [^\n]*\((@r\d+)\)\./.exec(textOf(results[3]))?.[1];
+		switch (results.length) {
+			case 0:
+				return call("find_roots", { text: "Pi WSL Windows Synthetic App" });
+			case 1:
+				return call("find_roots", { text: "Pi CU Replaceable" });
+			case 2:
+				return call("observe_ui", { root: rootAt(results, 1), mode: "semantic", detail: "outline" });
+			case 3:
+				return call("act_ui", {
+					stateId: stateOf(last),
+					actions: [{ action: "press", ref: refFor(text, "button\\b", "Replace") }],
+				});
+			case 4:
+				return call("observe_ui", { root: successor(), mode: "semantic", detail: "outline" });
 			default:
 				return undefined;
 		}

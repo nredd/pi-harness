@@ -220,6 +220,47 @@ fn guard_rewriters_pass_a_deadline_refusal_on_unchanged() {
     }
 }
 
+/// Both walks ask a provider once or more per level, so each level is gated on the
+/// request deadline, and the focus refusals built from a walk keep that refusal plain.
+#[test]
+fn ancestry_walks_stop_at_the_request_deadline() {
+    use windows_bridge::guard::{
+        deliver_focus, focus_ancestry, focus_refusal, hit_ancestry, Keyboard,
+    };
+    for levels in [0, 2] {
+        let asked = std::rc::Rc::new(Cell::new(0));
+        let clock = asked.clone();
+        let identity = |node: &i32| {
+            asked.set(asked.get() + 1);
+            Ok(vec![*node])
+        };
+        let (hit, focus) = windows_bridge::deadline::within(
+            move || clock.get() >= levels,
+            || {
+                let hit = hit_ancestry(&[99], 5, identity, |node| Ok(Some(node - 1))).unwrap_err();
+                assert_eq!(asked.replace(0), levels);
+                let focus = focus_ancestry(
+                    &[99],
+                    &[0],
+                    5,
+                    Keyboard::Text,
+                    identity,
+                    |node| Ok(Some(node - 1)),
+                    |_| Ok(true),
+                )
+                .unwrap_err();
+                assert_eq!(asked.get(), levels);
+                (hit, focus)
+            },
+        );
+        let after_focus = deliver_focus(|| Ok(()), || Err(focus.clone())).unwrap_err();
+        for error in [hit, focus_refusal(focus), after_focus] {
+            assert_eq!(error.code, ErrorCode::InputDeadlineExpired);
+            assert!(!error.outcome_uncertain());
+        }
+    }
+}
+
 #[test]
 fn keyboard_receiver_must_be_inside_the_target_and_editable_for_text() {
     use windows_bridge::guard::{admit_receiver, Keyboard, Receiver};

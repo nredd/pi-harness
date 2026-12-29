@@ -170,13 +170,17 @@ Cross-compiled `windows-bridge.exe`, `disposable_windows_fixture.exe`, and the o
 interop against stock Pi on single-monitor 96 DPI Windows 11 Session 1 (`WinSta0\Default`),
 covering bounded UIA discovery/reads, `setText`/`press` actions, pattern-with-coordinate HID
 fallback, minimize/restore screenshot capture, `blocked_apps` refusal, concurrent session lock
-queueing, and retained-lease preservation. Keyboard cases (`#2046`) type into the entry field through
+queueing, and retained-lease preservation. A slow-provider case (`#2096`) delays the UIA provider of one synthetic
+control past the deadline: `act` and `actBatch` reply `input_deadline_expired` before the client's timeout with
+nothing delivered, and the same helper then clicks the control. Keyboard cases (`#2046`) type into the entry field through
 the outline root ref and through current focus without a ref, before and after a click, and show that a
 refused `typeText` on a button keeps the helper and releases the lease. A menu-bar case (`#2068`) opens the `File`
 drop-down with `Alt+F`, shows from the fixture's own state that `Down` and `Escape` arrived and closed the menu without
 running a command, and that `typeText` is refused with nothing typed. A context-menu case (`#2081`) opens a
 `TrackPopupMenu` menu by right click, reads its items on the `menu` root, chooses one with `Down` and `Enter` and one
-by ref, dismisses it with `Escape`, and refuses `typeText`. An owned-popup case clicks a popup of the fixture and is
+by ref, dismisses it with `Escape`, and refuses `typeText`. Root-change cases (`#2106`) observe that menu by the `@r`
+ref its `New root` line named, and press a button that replaces its own window: the result says `cause: replaced`, and
+`observe_ui` accepts the successor ref its text names. An owned-popup case clicks a popup of the fixture and is
 refused (`occluded_target`) on a second process's popup naming the fixture as owner. A click-through case shows that
 the window takes a click under a layered, transparent popup, its own or that second process's. A XAML flyout is not built into the
 fixture. Mixed-DPI negative-origin multi-monitor desktop
@@ -386,10 +390,10 @@ over 1 or a right or middle `button`):
   (`evidence.postedWheel` reports the wheel data).
 - The wheel data is posted one notch per event, vertical axis first and the remainder of an axis last, at most 100
   events per axis. The target must still own the point before each event; before each event after the first, the
-  pointer must also still be there, the helper not be shutting down and less than 2 s have passed: that bounds one pointer
-  scroll's wheel loop from its first event. A scroll stopped
-  short reports what it posted and [what is left](#scroll-deltas), with `occluded_target`, `coordinate_blocked` (the
-  pointer moved) or `input_deadline_expired`. A replaced window or a shutdown between events ends the act as
+  pointer must also still be there and the helper not be shutting down. The loop has no time limit of its own: only the
+  [request deadline](#windows-native-helper-safety) bounds it. A scroll stopped short reports what it posted and
+  [what is left](#scroll-deltas), with `occluded_target`, `coordinate_blocked` (the pointer moved) or
+  `input_deadline_expired`. A replaced window or a shutdown between events ends the act as
   uncertain.
 - A click, drag or scroll act that stops because of those checks on a press, the drag start, a later drag vertex or a
   wheel event replies with `evidence.deliveredUnits`, the input events already posted: the move alone counts as 1.
@@ -418,6 +422,8 @@ or raise, UIA write, scroll step or input unit, and releases of what it pressed 
 uncertain, without a reply: `openBrowserLocation` cut short after typing, and a foreground transition cut short after
 its Alt hint. What this cannot cover: a UIA call or input already handed to Windows may still take effect, an abort
 stops only the client's waiting, and a request the helper reads more than 1.5 s late gets a deadline that late.
+The focus and hit-test ancestry walks check it before each level, so a slow provider there is refused too once the
+call in flight returns.
 Nothing posts or writes without a deadline: every command except the read-only ones (`diagnostics`,
 `listRoots`/`listWindows`, `uiaReadText`/`axReadText`, `uiaWaitFor`/`axWaitFor`; only the helper knows the aliases
 `listWindows`, `axReadText` and `axWaitFor`) needs a budget. The helper refuses
@@ -429,8 +435,10 @@ stale one must be rebuilt or removed), the WSL one sends nothing but `diagnostic
 again, then restart Pi). Before anything is sent, the native client refuses a timeout outside 1 to 2147483647 ms, and
 the WSL one refuses a non-finite one or one below 1 ms (it caps the rest at 120 s).
 The search for a target element also has its own 1.5 s bound after the tree walk, whatever the request.
-A `look` whose deadline has passed by the time it walks the tree can return an outline with no children and its root
-marked truncated (rendered `[truncated]`), while a scoped look in that state is refused with `input_deadline_expired`.
+A `look` whose deadline passed before its tree walk produced any element is refused with `input_deadline_expired`,
+scoped or not. One cut short later returns what it walked, marked truncated (rendered `[truncated]`). After a posted Alt
+hint a walk that comes up empty is returned the same way. A provider call that outlasts UIA's 500 ms timeout fails on
+its own, e.g. as a plain `internal_error`, also when the deadline has passed by then.
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
@@ -472,9 +480,11 @@ cargo +1.97.1 run --locked --release --manifest-path native/windows/bridge-rs/Ca
 ```
 
 Native crate tests exercise real kernel input serialization and process-abandonment refusal without
-an interactive desktop. The example opens ONLY its own disposable Win32 windows. It exercises scoped
+an interactive desktop. The example opens ONLY its own disposable Win32 windows. `test:wsl-windows-smoke` runs it too, so a change that
+breaks it fails there. It exercises scoped
 assistive-client-dependent labels, pattern probing, current bounds after layout shifts, one actual
-non-invokable click through the actual sibling helper executable's NDJSON `look`/`act` route, removed-ref refusal through that same process, restore, selected-window PNG capture/read-back and refused invalid/PID identities.
+non-invokable click through the actual sibling helper executable's NDJSON `look`/`act` route, `typeText` refused
+with `target_not_editable` on a label that takes focus, removed-ref refusal through that same process, restore, selected-window PNG capture/read-back and refused invalid/PID identities.
 It prints the actual observed DPI.
 It does not exercise owner apps, credentials, browser debug servers, PowerShell runtime control or WSL
 interop. Session 0 or failed `OpenInputDesktop` returns `NATIVE_FIXTURE_FAILED` (exit `1`)
@@ -984,6 +994,9 @@ creation time. Each root ref names one instance:
 - Discovery issues the native root ref (`@w`) per HWND and tag, and `find_roots` issues the `@r` per
   native ref, so a same-HWND replacement is listed under a NEW `@r`. A root ref denotes the instance it
   was issued for; rediscovery never moves an old ref onto the replacement
+- A `rootDelta` item of an `act` or `actBatch` reply that comes from the before and after window listings carries
+  the same native ref, from the same helper store, so it matches the root `listRoots` listed or will list. An item
+  known only from a window event, and the foreground-app item, carry none
 - Native root refs are namespaced per helper lifetime: each helper process numbers them from a random
   nonzero 32-bit nonce in the high half of the ref number. After a helper restart an old `@r` stays
   `root_stale` even when the same HWND and PID now host an untagged replacement that the new helper
@@ -1257,10 +1270,12 @@ index only as a bounded integer, a root change's words and ref only from their k
 [rendered on one line](#text-from-apps-pages-and-helpers) (#2057). On Windows, native or over WSL2, a stop also adds the
 [fixed guidance](#windows-host-control-from-wsl2) of a refusal code that has one. A successor result of an unstopped transaction reads
 `Executed N checked UI actions`. An abort during the follow-up observation of a stopped transaction throws the same stop
-text with its `execution` trace. The result is also:
+text with its `execution` trace. Root-change lines and `successors` name roots as [Ref lifecycle](#ref-lifecycle)
+describes. The result is also:
 
 - `target_closed`, `cause: replaced`, `successors: [...]`: source root gone and new window, dialog or sheet
-  roots of the same pid appeared and are still live (menus and popovers do not count). Observe a successor via `find_roots`.
+  roots of the same pid appeared and are still live (menus and popovers do not count). The text names each
+  successor with its `@r` ref and asks for `observe_ui` on it.
 - `target_closed`, `cause: closed`: source root gone, nothing replaced it.
 - `post_action_observation_failed` with code `root_stale`: the root is still listed but the helper answers
   `root_not_found` for its ref (matched on the error code, not the message). A failed probe stays generic. Rediscover with `find_roots`.
@@ -1323,11 +1338,13 @@ Measured, not assumed:
   records survive them, so `@rN` can outlive its native ref: expect `root_not_found` / "stale", then rediscover
   with `find_roots`. Refs from earlier sessions, pids and state ids are stale.
 - Root deltas in `act_ui` results carry helper-native refs until `normalizeRootDeltaRefs()` maps them, once per
-  transaction, to the extension's `@rN` for the same root (registered from `listRoots`, keyed by `windowId`, the
-  same identity `find_roots` uses). An earlier mapper registered a placeholder record under a different identity, so
+  transaction, to the extension's `@rN` for the same root (registered from `listRoots` under the identity
+  `find_roots` uses), so root-change lines and the successors a replaced-root result names show refs `observe_ui` accepts.
+  The Windows helper numbers its delta refs (`@wN`) from the same store as `listRoots`. An earlier mapper registered a placeholder record under a different identity, so
   a dialog got `@r2` in the action result and `@r3` from `find_roots`; `test/unpaired-act.test.mjs` guards this and fails
   on the old code. Verified live on Bambu's Open panel (delta `@r2` == `find_roots` `@r2`). A delta whose root is
-  gone (`closed`) reuses the existing record, or shows no ref.
+  gone (`closed`) reuses the existing record, or shows no ref. So does a delta of a root no listing names, and one
+  the helper sends without a ref.
 - Element refs live as long as their look: the helper keeps 8 look records and drops a look's element refs when it
   ages out (or when the look fails before being recorded). Unowned element refs (one-off element queries) sit in a
   FIFO capped at 1024. Window refs are deduped per window and not evicted (bounded by the number of windows).
@@ -3746,7 +3763,7 @@ These are the target, capture, modality, and post-action contracts the macOS pat
 
 Terminal `act_ui` results say the action was delivered, or say its delivery is unknown when the settled outcome is `unknown` without a stop (and not to replay it). A stopped transaction (`stoppedAt`, a keyboard stop or a timed-out or otherwise indeterminate action) is never called delivered, in a terminal or a successor result: its first line names the stopped action, its refusal or error code (`unknown` unless a plain identifier) and any actions that ran before it, the root observation follows on its own line, and the replay decision comes once. Only a first action refused with a code or `0` posted units says nothing was posted and a retry is safe; every other stop says not to replay the transaction (#1281). The result is also:
 
-- `target_closed`, `cause: replaced`, `successors: [...]`: source root gone and new roots of the same pid appeared. Observe a successor via `find_roots`.
+- `target_closed`, `cause: replaced`, `successors: [...]`: source root gone and new roots of the same pid appeared. The text names each successor with its `@r` ref and asks for `observe_ui` on it.
 - `target_closed`, `cause: closed`: source root gone, nothing replaced it.
 - `post_action_observation_failed` with code `root_stale`: root still listed or unknown but the ref no longer resolves. Rediscover with `find_roots`.
 - The identity probe proves `target_closed` only from a complete listing: it asks for an authoritative

@@ -3,13 +3,15 @@
 //! menus and the owned popup saw and what the entry field holds. A right click opens a context
 //! menu. `popup` shows an owned popup over this window, `popup <hwnd>` over another process's
 //! window, and `popup-close` destroys it. `popup-through` shows one that clicks pass
-//! through, as through a tooltip.
+//! through, as through a tooltip. After `slow <ms>`, the slow control sleeps that long before
+//! it answers each UIA provider request (`WM_GETOBJECT`); `slow 0` ends that. `replaceable` shows a
+//! second window whose button closes it and opens a successor.
 #[cfg(windows)]
 mod native {
     use serde_json::json;
     use std::ffi::OsStr;
     use std::io::{BufRead, BufReader};
-    use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{mpsc, Mutex, PoisonError};
     use std::time::Duration;
     use windows::core::{w, PCWSTR};
@@ -51,8 +53,12 @@ mod native {
     const WM_SHOW_POPUP: u32 = WM_APP + 1;
     /// Destroy the owned popup.
     const WM_CLOSE_POPUP: u32 = WM_APP + 2;
+    /// Show a window whose one button replaces it with another window of this process.
+    const WM_SHOW_REPLACEABLE: u32 = WM_APP + 3;
     static POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
     static CLICKS: AtomicUsize = AtomicUsize::new(0);
+    /// Delay of the slow control's UIA provider, in milliseconds.
+    static SLOW_MS: AtomicU64 = AtomicU64::new(0);
     static EDIT_HWND: AtomicIsize = AtomicIsize::new(0);
     static STATUS_HWND: AtomicIsize = AtomicIsize::new(0);
 
@@ -218,6 +224,25 @@ mod native {
                 menu_event("window-click".to_owned());
                 LRESULT(0)
             }
+            WM_SHOW_REPLACEABLE => {
+                let button = second_window(w!("Pi CU Replaceable"));
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("BUTTON"),
+                    w!("Replace"),
+                    WS_CHILD | WS_VISIBLE,
+                    20,
+                    20,
+                    160,
+                    40,
+                    button,
+                    None,
+                    None,
+                    None,
+                )
+                .expect("create Replace button");
+                LRESULT(0)
+            }
             WM_CLOSE_POPUP => {
                 close_popup();
                 LRESULT(0)
@@ -269,6 +294,41 @@ mod native {
             let _ = EndPaint(hwnd, &paint);
         }
         LRESULT(0)
+    }
+
+    /// A window beside the main one.
+    unsafe fn second_window(title: PCWSTR) -> HWND {
+        let instance = HINSTANCE(GetModuleHandleW(None).expect("module handle").0);
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("PiWslSecondWindow"),
+            title,
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            700,
+            120,
+            320,
+            160,
+            None,
+            None,
+            instance,
+            None,
+        )
+        .expect("create second window")
+    }
+
+    /// Its button opens the successor window, then destroys this one.
+    unsafe extern "system" fn second_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if message == WM_COMMAND {
+            second_window(w!("Pi CU Successor"));
+            let _ = DestroyWindow(hwnd);
+            return LRESULT(0);
+        }
+        DefWindowProcW(hwnd, message, wparam, lparam)
     }
 
     /// A popup that never takes focus, as a flyout does, and records its clicks.
@@ -357,6 +417,29 @@ mod native {
         DefWindowProcW(hwnd, message, wparam, lparam)
     }
 
+    /// A control behind a slow UIA provider; it records its clicks.
+    unsafe extern "system" fn slow_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match message {
+            WM_GETOBJECT => {
+                std::thread::sleep(Duration::from_millis(SLOW_MS.load(Ordering::SeqCst)));
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
+            WM_LBUTTONUP => {
+                menu_event("slow-click".to_owned());
+                LRESULT(0)
+            }
+            WM_PAINT | WM_PRINTCLIENT => {
+                paint_fill(hwnd, message, wparam, COLORREF(0x00404040), (160, 30))
+            }
+            _ => DefWindowProcW(hwnd, message, wparam, lparam),
+        }
+    }
+
     pub fn run() -> i32 {
         if std::env::var_os("PI_CU_WSL_WINDOWS_LIVE").as_deref() != Some(OsStr::new("1")) {
             eprintln!("WSL_WINDOWS_FIXTURE_NOT_RUN: PI_CU_WSL_WINDOWS_LIVE=1 is required");
@@ -395,6 +478,20 @@ mod native {
                 ..Default::default()
             };
             assert_ne!(RegisterClassW(&popup_class), 0, "register popup class");
+            let slow_class = WNDCLASSW {
+                lpfnWndProc: Some(slow_proc),
+                hInstance: instance,
+                lpszClassName: w!("PiWslSlowControl"),
+                ..Default::default()
+            };
+            assert_ne!(RegisterClassW(&slow_class), 0, "register slow class");
+            let second_class = WNDCLASSW {
+                lpfnWndProc: Some(second_proc),
+                hInstance: instance,
+                lpszClassName: w!("PiWslSecondWindow"),
+                ..Default::default()
+            };
+            assert_ne!(RegisterClassW(&second_class), 0, "register second class");
 
             let root = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -499,6 +596,23 @@ mod native {
             )
             .expect("create noninvokable child");
 
+            // Clear of the popups, which lie over the window's lower left.
+            let _slow = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("PiWslSlowControl"),
+                w!("Slow provider control"),
+                WS_CHILD | WS_VISIBLE,
+                300,
+                190,
+                160,
+                30,
+                root,
+                HMENU(105 as *mut _),
+                instance,
+                None,
+            )
+            .expect("create slow control");
+
             let _ = ShowWindow(root, SW_SHOW);
             let _ = SetFocus(edit);
             tx.send(root.0 as isize).expect("publish root hwnd");
@@ -538,6 +652,19 @@ mod native {
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
                 Ok("close") => break,
+                // SAFETY: posts to this process's own window.
+                Ok("replaceable") => unsafe {
+                    let _ = PostMessageW(
+                        HWND(hwnd as *mut _),
+                        WM_SHOW_REPLACEABLE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                },
+                Ok(command) if command.starts_with("slow ") => {
+                    let delay = command.trim_start_matches("slow ").parse();
+                    SLOW_MS.store(delay.expect("slow <ms>"), Ordering::SeqCst);
+                }
                 Ok(command) if command.starts_with("popup") => {
                     let (name, owner) = command.split_once(' ').unwrap_or((command, ""));
                     let message = if name == "popup-close" {
