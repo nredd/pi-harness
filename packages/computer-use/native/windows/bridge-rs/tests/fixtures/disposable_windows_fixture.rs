@@ -73,7 +73,8 @@ mod native {
             writeln!(
                 self.stdin,
                 "{}",
-                json!({"protocolVersion":7,"id":id,"cmd":cmd,"args":args})
+                // A command that can post or write is refused without a deadline.
+                json!({"protocolVersion":7,"id":id,"cmd":cmd,"args":args,"budgetMs":4000})
             )
             .expect("write native request");
             self.stdin.flush().expect("flush native request");
@@ -417,6 +418,7 @@ mod native {
             diagnostics["capabilities"],
             json!([
                 "fail-closed-live-target-v1",
+                "request-deadline-v1",
                 "read-only-session-diagnostics-v1",
                 "effect-time-blocklist-v1"
             ])

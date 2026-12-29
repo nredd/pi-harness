@@ -181,7 +181,7 @@ export function createHelperEngine({
 		platform,
 		diagnostics: {
 			...(profile === "envelope" && platform === "Windows" && protocolVersion >= 6
-				? { capabilities: ["fail-closed-live-target-v1", "effect-time-blocklist-v1"] }
+				? { capabilities: ["fail-closed-live-target-v1", "request-deadline-v1", "effect-time-blocklist-v1"] }
 				: {}),
 			...diagnostics,
 		},

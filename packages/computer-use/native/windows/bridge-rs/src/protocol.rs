@@ -15,7 +15,8 @@ pub struct Request {
     pub id: String,
     pub cmd: String,
     pub args: Value,
-    /// Time the client still waits, less its margin. Absent from older clients.
+    /// Time the client still waits, less its margin. A command that can post, raise or
+    /// write is refused without it.
     #[serde(rename = "budgetMs", default)]
     pub budget_ms: Option<u64>,
 }
@@ -87,9 +88,9 @@ mod tests {
             request(r#","budgetMs":0"#).deadline(received),
             Some(received)
         );
-        // An older client sends none; a field this helper does not know is ignored,
-        // which is how one built before `budgetMs` takes it.
-        assert_eq!(request("").deadline(received), None);
-        assert_eq!(request(r#","laterField":1"#).deadline(received), None);
+        // Absent or `null` is no deadline.
+        for extra in ["", r#","budgetMs":null"#] {
+            assert_eq!(request(extra).deadline(received), None, "{extra}");
+        }
     }
 }

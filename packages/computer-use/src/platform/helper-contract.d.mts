@@ -15,8 +15,14 @@ export const REQUIRED_PLATFORM_INVARIANTS: readonly [
 
 /** Required protocol version spoken by the Windows native helper. */
 export const WINDOWS_HELPER_PROTOCOL_VERSION: 7;
+/** The longest helper command timeout: Node's timers cannot wait longer. */
+export const MAX_TIMER_MS: number;
+/** The Windows helper commands a client may send without the input capabilities and a budget: all others need both. */
+export const WINDOWS_READ_ONLY_COMMANDS: ReadonlySet<string>;
 /** Capability confirming fail-closed target validation before input or UIA reads. */
 export const WINDOWS_LIVE_TARGET_CAPABILITY: "fail-closed-live-target-v1";
+/** Advertised by a helper that refuses a post or write command without a request deadline. */
+export const WINDOWS_REQUEST_DEADLINE_CAPABILITY: "request-deadline-v1";
 /** Capability confirming interactive WinSta0/Default session diagnostics. */
 export const WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY: "read-only-session-diagnostics-v1";
 /** Capability confirming blocklist enforcement at effect time inside the Windows helper. */

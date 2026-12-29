@@ -371,16 +371,16 @@ describe("Windows helper client", () => {
 
 	test("a command that gets no reply times out as reply_lost and a late reply is ignored", async () => {
 		install();
-		const engine = envelope("Windows", { hang: silent() });
+		const engine = envelope("Windows", { uiaWaitFor: silent() });
 		const { client, children } = await windows({ helper: { engine } });
 		// The request was written: the helper may have run it, so its effect is unknown (#1190).
-		await assert.rejects(client.command("hang", {}, { timeoutMs: 30 }), (error) => {
-			assert.equal(error.message, "Helper command 'hang' timed out after 30ms.");
+		await assert.rejects(client.command("uiaWaitFor", {}, { timeoutMs: 30 }), (error) => {
+			assert.equal(error.message, "Helper command 'uiaWaitFor' timed out after 30ms.");
 			assert.equal(error.code, "reply_lost");
 			return true;
 		});
 		// The stale reply arrives while a successor is pending: it must not settle the successor.
-		const successor = client.command("hang");
+		const successor = client.command("uiaWaitFor");
 		await vi.waitFor(() => assert.equal(engine.requests.length, 2));
 		const reply = (id, result) =>
 			children[0].stdout.write(`${JSON.stringify({ protocolVersion: 7, id, ok: true, result })}\n`);
@@ -391,11 +391,11 @@ describe("Windows helper client", () => {
 
 	test("default command timeout is 15s", async () => {
 		install();
-		const engine = envelope("Windows", { hang: silent() });
+		const engine = envelope("Windows", { uiaWaitFor: silent() });
 		const { client } = await windows({ helper: { engine } });
 		await client.ensureInstalled();
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-		const outcome = assert.rejects(client.command("hang"), /timed out after 15000ms\./);
+		const outcome = assert.rejects(client.command("uiaWaitFor"), /timed out after 15000ms\./);
 		await vi.waitFor(() => assert.equal(engine.requests.length, 1), { interval: 1 });
 		await vi.advanceTimersByTimeAsync(15_000);
 		await outcome;
@@ -411,10 +411,10 @@ describe("Windows helper client", () => {
 
 	test("#725: a child exiting with a command in flight rejects at once as reply_lost caused by helper_disconnected", async () => {
 		install();
-		const engine = envelope("Windows", { crash: silent() });
+		const engine = envelope("Windows", { uiaReadText: silent() });
 		const { client, children } = await windows({ helper: (list) => realisticChild(list, { engine }) });
 		// A long timeout: only the disconnect can settle this before the test's own deadline.
-		const pending = client.command("crash", {}, { timeoutMs: 600_000 });
+		const pending = client.command("uiaReadText", {}, { timeoutMs: 600_000 });
 		await vi.waitFor(() => assert.equal(engine.requests.length, 1));
 		children[0].exit(1);
 		await assert.rejects(
@@ -489,9 +489,9 @@ describe("Windows helper client", () => {
 
 	test("dispose rejects in-flight commands, destroys the streams and kills the child", async () => {
 		install();
-		const engine = envelope("Windows", { hang: silent() });
+		const engine = envelope("Windows", { uiaWaitFor: silent() });
 		const { client, children } = await windows({ helper: { engine } });
-		const pending = client.command("hang");
+		const pending = client.command("uiaWaitFor");
 		await vi.waitFor(() => assert.equal(engine.requests.length, 1));
 		const unref = vi.spyOn(children[0], "unref");
 		client.dispose();

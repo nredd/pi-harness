@@ -76,7 +76,7 @@ impl fmt::Display for ErrorCode {
 }
 
 /// A typed protocol error with a human-readable message and a machine-readable code.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProtocolError {
     pub message: String,
     pub code: ErrorCode,
@@ -122,6 +122,16 @@ impl ProtocolError {
     /// Whether acknowledging this error would lose uncertain-input ownership.
     pub fn outcome_uncertain(&self) -> bool {
         self.uncertain_at.is_some()
+    }
+
+    /// Let a step turn this failure into its own outcome with `f`, unless every step must pass
+    /// it on unchanged, which comes back as `Err`: a passed request deadline says why nothing
+    /// more was done, not what the step found.
+    pub fn rewrite<T>(self, f: impl FnOnce(Self) -> Result<T, Self>) -> Result<T, Self> {
+        if self.code == ErrorCode::InputDeadlineExpired {
+            return Err(self);
+        }
+        f(self)
     }
 
     /// The stderr line the helper writes before it exits instead of replying to `command`.

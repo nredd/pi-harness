@@ -23,6 +23,7 @@ import {
 	WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
 	WINDOWS_HELPER_PROTOCOL_VERSION,
 	WINDOWS_LIVE_TARGET_CAPABILITY,
+	WINDOWS_REQUEST_DEADLINE_CAPABILITY,
 	WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
 	WSL_HOST_MINGW_GCC,
 	WSL_HOST_WINDOWS_TARGET,
@@ -47,6 +48,7 @@ function makeValidDiagnostics(overrides: Record<string, unknown> = {}) {
 		integrity_level: 8192,
 		capabilities: [
 			WINDOWS_LIVE_TARGET_CAPABILITY,
+			WINDOWS_REQUEST_DEADLINE_CAPABILITY,
 			WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
 			WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
 		],
@@ -109,6 +111,7 @@ describe("helper-contract pure & fs checks", () => {
 		);
 		assert.deepEqual(rustInvariants, [...REQUIRED_PLATFORM_INVARIANTS]);
 		assert.ok(mainRs.includes(WINDOWS_LIVE_TARGET_CAPABILITY));
+		assert.ok(mainRs.includes(WINDOWS_REQUEST_DEADLINE_CAPABILITY));
 		assert.ok(mainRs.includes(WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY));
 		assert.ok(mainRs.includes(WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY));
 	});
@@ -338,7 +341,11 @@ describe("helper-contract pure & fs checks", () => {
 			hasEffectTimeBlocklist: true,
 		});
 		const noBlocklist = makeValidDiagnostics({
-			capabilities: [WINDOWS_LIVE_TARGET_CAPABILITY, WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY],
+			capabilities: [
+				WINDOWS_LIVE_TARGET_CAPABILITY,
+				WINDOWS_REQUEST_DEADLINE_CAPABILITY,
+				WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
+			],
 		});
 		assert.deepEqual(assertWslHostDiagnostics(noBlocklist), { hasEffectTimeBlocklist: false });
 		assert.throws(

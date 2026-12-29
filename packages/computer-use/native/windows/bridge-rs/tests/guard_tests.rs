@@ -161,10 +161,13 @@ fn text_controls_refuse_read_only_signals_and_failed_queries() {
     type Text = Result<Option<Option<bool>>, ProtocolError>;
     let failed = || ProtocolError::new("query failed", ErrorCode::InternalError);
     let check = |value: fn() -> Value, text: fn() -> Text, edit: bool, document: bool| {
-        assert_eq!(writable_signals(value(), text()).is_some(), edit);
-        assert_eq!(document_editable(true, true, value(), text()), document);
-        assert!(!document_editable(false, true, value(), text()));
-        assert!(!document_editable(true, false, value(), text()));
+        assert_eq!(writable_signals(value(), text()).unwrap().is_some(), edit);
+        assert_eq!(
+            document_editable(true, true, value(), text()).unwrap(),
+            document
+        );
+        assert!(!document_editable(false, true, value(), text()).unwrap());
+        assert!(!document_editable(true, false, value(), text()).unwrap());
     };
     // Writable: no signal refuses. A Document also needs at least one signal.
     check(|| Ok(None), || Ok(None), true, false);
@@ -180,9 +183,41 @@ fn text_controls_refuse_read_only_signals_and_failed_queries() {
         (Ok(Some(false)), Err(failed())),
         (Ok(Some(true)), Err(failed())),
     ] {
-        assert!(writable_signals(value, text).is_none());
+        assert!(writable_signals(value, text).unwrap().is_none());
     }
-    assert!(writable_signals(Err(failed()), Ok(Some(Some(true)))).is_none());
+    let read_only = writable_signals(Err(failed()), Ok(Some(Some(true))));
+    assert!(read_only.unwrap().is_none());
+}
+
+/// A passed request deadline is not evidence about the control or its focus, so no
+/// step that turns failures into its own refusal may replace it.
+#[test]
+fn guard_rewriters_pass_a_deadline_refusal_on_unchanged() {
+    use windows_bridge::guard::{
+        already_focused, deliver_focus, document_editable, focus_refusal, writable_signals,
+    };
+    let refusal = || windows_bridge::deadline::within(|| true, windows_bridge::deadline::check);
+    let deadline = refusal().unwrap_err();
+    let reworded = |code| ProtocolError::new("x", code).rewrite(|_| Ok::<_, ProtocolError>(()));
+    assert!(reworded(ErrorCode::InputDeadlineExpired).is_err());
+    assert!(reworded(ErrorCode::RootStale).is_ok());
+    let failed = || ProtocolError::new("query failed", ErrorCode::InternalError);
+    let passed_on = |result: ProtocolError| assert_eq!(result, deadline);
+
+    passed_on(deliver_focus(|| Err(deadline.clone()), || panic!("read back")).unwrap_err());
+    passed_on(deliver_focus(|| Ok(()), || Err(deadline.clone())).unwrap_err());
+    passed_on(focus_refusal(deadline.clone()));
+    // The probe's refusal ends it: no further read decides whether to move focus.
+    passed_on(already_focused(Err(deadline.clone()), || panic!("leaf read")).unwrap_err());
+    passed_on(already_focused(Err(failed()), || Err(deadline.clone())).unwrap_err());
+    for (value, text) in [
+        (Err(deadline.clone()), Ok(None)),
+        (Ok(Some(false)), Err(deadline.clone())),
+        (Err(failed()), Err(deadline.clone())),
+    ] {
+        passed_on(writable_signals(value.clone(), text.clone()).unwrap_err());
+        passed_on(document_editable(true, true, value, text).unwrap_err());
+    }
 }
 
 #[test]

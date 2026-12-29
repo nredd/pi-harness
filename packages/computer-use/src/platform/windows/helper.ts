@@ -8,9 +8,12 @@ import { fileURLToPath } from "node:url";
 import { effectiveWindowsBlockedApps } from "../../config.ts";
 import { renderedCount, renderedElementText } from "../coerce.ts";
 import {
+	MAX_TIMER_MS,
 	WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
 	WINDOWS_HELPER_PROTOCOL_VERSION,
 	WINDOWS_LIVE_TARGET_CAPABILITY,
+	WINDOWS_READ_ONLY_COMMANDS,
+	WINDOWS_REQUEST_DEADLINE_CAPABILITY,
 	WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
 } from "../helper-contract.mjs";
 import { replyLost } from "../reply-lost.ts";
@@ -27,20 +30,12 @@ const COMMAND_TIMEOUT_MS = 15_000;
  * ancestry walks, so a slow provider there can still end as a lost reply.
  */
 export const WINDOWS_REQUEST_DEADLINE_MARGIN_MS = 1_500;
-/** Commands that invoke effect-time blocklist checks and require Windows input capabilities. */
-export const WINDOWS_INPUT_COMMANDS = new Set([
-	"look",
-	"screenshot",
-	"focusWindow",
-	"act",
-	"actBatch",
-	"openBrowserLocation",
-]);
 
 export {
 	WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
 	WINDOWS_HELPER_PROTOCOL_VERSION,
 	WINDOWS_LIVE_TARGET_CAPABILITY,
+	WINDOWS_REQUEST_DEADLINE_CAPABILITY,
 	WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
 };
 
@@ -266,9 +261,13 @@ export class WindowsHelperClient {
 				if (
 					!Array.isArray(capabilities) ||
 					!capabilities.includes(WINDOWS_LIVE_TARGET_CAPABILITY) ||
-					!capabilities.includes(WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY)
+					!capabilities.includes(WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY) ||
+					!capabilities.includes(WINDOWS_REQUEST_DEADLINE_CAPABILITY)
 				) {
-					throw new WindowsHelperCapabilityError("Windows helper lacks required physical-input capabilities.");
+					throw new WindowsHelperCapabilityError(
+						"Windows helper lacks required physical-input capabilities. Update the helper " +
+							"(`npm run build:windows` in the package), then restart Pi.",
+					);
 				}
 				if (this.child !== child || child.exitCode !== null || child.killed) {
 					throw new WindowsHelperCapabilityError("Windows helper changed during physical-input admission.");
@@ -285,12 +284,20 @@ export class WindowsHelperClient {
 		options?: { timeoutMs?: number; signal?: AbortSignal },
 	): Promise<T> {
 		const signal = options?.signal;
+		const timeoutMs = options?.timeoutMs ?? COMMAND_TIMEOUT_MS;
+		// The helper's request deadline is counted from this: `NaN` would be sent as `null`, and past `MAX_TIMER_MS`
+		// Node's timer fires at once while the helper still has its budget.
+		if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMER_MS) {
+			throw new RangeError(`Windows helper command '${cmd}' timeout ${timeoutMs}ms is outside 1 to ${MAX_TIMER_MS}ms.`);
+		}
 		// A signal that is already aborted never fires again: refuse before installing, spawning or sending.
 		throwIfAborted(signal);
 		const child = await this.process(signal);
 		// ...and so does one aborted while the install check or helper start was in flight.
 		throwIfAborted(signal);
-		if (WINDOWS_INPUT_COMMANDS.has(cmd)) {
+		// Read-only is the listed set, so a command added without a thought for it gets every guard.
+		const readOnly = WINDOWS_READ_ONLY_COMMANDS.has(cmd);
+		if (!readOnly) {
 			await this.requireInputCapabilities(child, signal);
 			throwIfAborted(signal);
 			if (this.child !== child || child.exitCode !== null || child.killed) {
@@ -298,11 +305,8 @@ export class WindowsHelperClient {
 			}
 		}
 		const id = randomUUID();
-		const requestArgs = WINDOWS_INPUT_COMMANDS.has(cmd)
-			? { ...args, blockedApps: effectiveWindowsBlockedApps() }
-			: args;
-		const timeoutMs = options?.timeoutMs ?? COMMAND_TIMEOUT_MS;
-		const budgetMs = WINDOWS_INPUT_COMMANDS.has(cmd) ? windowsRequestBudgetMs(timeoutMs) : undefined;
+		const requestArgs = readOnly ? args : { ...args, blockedApps: effectiveWindowsBlockedApps() };
+		const budgetMs = readOnly ? undefined : windowsRequestBudgetMs(timeoutMs);
 		return await new Promise<T>((resolve, reject) => {
 			// Every completion path owns the same cleanup, including abort and failed writes.
 			const cleanup = () => {

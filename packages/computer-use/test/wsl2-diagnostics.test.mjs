@@ -85,7 +85,7 @@ readline.createInterface({ input: process.stdin }).on('line', async (line) => {
  if (r.cmd === 'overflow') return process.stdout.write('x'.repeat(8 * 1024 * 1024 + 1));
  if (r.cmd === 'delay') await new Promise(resolve => setTimeout(resolve, 80));
  const reply = { protocolVersion: 7, id: r.id, ok: true, result: { pid: process.pid, cmd: r.cmd, args: r.args } };
- if (r.cmd === 'diagnostics') reply.result = { protocolVersion: 7, architectureVersion: 1, invariants: ['state-scoped-observations', 'bounded-observation-history', 'multi-root-forest', 'progressive-disclosure', 'atomic-physical-input', 'concurrent-requests', 'transactional-batching'], pid: process.pid, session_id: 1, window_station: 'WinSta0', input_desktop: 'Default', integrity_level: 8192, capabilities: ['fail-closed-live-target-v1', 'read-only-session-diagnostics-v1', 'effect-time-blocklist-v1'] };
+ if (r.cmd === 'diagnostics') reply.result = { protocolVersion: 7, architectureVersion: 1, invariants: ['state-scoped-observations', 'bounded-observation-history', 'multi-root-forest', 'progressive-disclosure', 'atomic-physical-input', 'concurrent-requests', 'transactional-batching'], pid: process.pid, session_id: 1, window_station: 'WinSta0', input_desktop: 'Default', integrity_level: 8192, capabilities: ['fail-closed-live-target-v1', 'request-deadline-v1', 'read-only-session-diagnostics-v1', 'effect-time-blocklist-v1'] };
  if (r.cmd === 'wrongId') reply.id = 'foreign';
  if (r.cmd === 'wrongVersion') reply.protocolVersion = 3;
  if (r.cmd === 'missingResult') delete reply.result;
@@ -166,7 +166,7 @@ for (const capabilities of [
 ]) {
 	test(`WSL refuses incompatible diagnostics ${JSON.stringify(capabilities)} before any queued mutation`, async () => {
 		const source = fixture.replace(
-			"pid: process.pid, session_id: 1, window_station: 'WinSta0', input_desktop: 'Default', integrity_level: 8192, capabilities: ['fail-closed-live-target-v1', 'read-only-session-diagnostics-v1', 'effect-time-blocklist-v1']",
+			"pid: process.pid, session_id: 1, window_station: 'WinSta0', input_desktop: 'Default', integrity_level: 8192, capabilities: ['fail-closed-live-target-v1', 'request-deadline-v1', 'read-only-session-diagnostics-v1', 'effect-time-blocklist-v1']",
 			`capabilities: ${JSON.stringify(capabilities)}`,
 		);
 		await withClient(async (client, config) => {
@@ -245,10 +245,25 @@ for (const [field, oldValue, newValue] of [
 	});
 }
 
+test("WSL refuses a helper without request-deadline-v1 before any command and says to update it", async () => {
+	const source = fixture.replace("'request-deadline-v1', ", "");
+	assert.notEqual(source, fixture);
+	await withClient(async (_client, _config, actual) => {
+		await assert.rejects(actual.command("act", { action: "click" }), {
+			name: "WslHelperContractError",
+			message: /request-deadline-v1; provision a compatible helper \(update it with/,
+		});
+		assert.deepEqual(
+			spawnFault.wireFrames.map((frame) => frame.cmd),
+			["diagnostics"],
+		);
+	}, source);
+});
+
 test("WSL refuses mutations without effect-time-blocklist-v1 and preserves read-only commands", async () => {
 	const source = fixture.replace(
-		"['fail-closed-live-target-v1', 'read-only-session-diagnostics-v1', 'effect-time-blocklist-v1']",
-		"['fail-closed-live-target-v1', 'read-only-session-diagnostics-v1']",
+		"['fail-closed-live-target-v1', 'request-deadline-v1', 'read-only-session-diagnostics-v1', 'effect-time-blocklist-v1']",
+		"['fail-closed-live-target-v1', 'request-deadline-v1', 'read-only-session-diagnostics-v1']",
 	);
 	await withClient(async (_client, config, actual) => {
 		await assert.rejects(actual.command("act", { action: "click" }), {
@@ -312,7 +327,7 @@ test("WSL forwards effectiveWindowsBlockedApps on mutations when effect-time-blo
 
 test("WSL readiness refusal cannot authorize a concurrent mutation while acknowledged cleanup is stalled", async () => {
 	const source = fixture.replace(
-		"pid: process.pid, session_id: 1, window_station: 'WinSta0', input_desktop: 'Default', integrity_level: 8192, capabilities: ['fail-closed-live-target-v1', 'read-only-session-diagnostics-v1', 'effect-time-blocklist-v1']",
+		"pid: process.pid, session_id: 1, window_station: 'WinSta0', input_desktop: 'Default', integrity_level: 8192, capabilities: ['fail-closed-live-target-v1', 'request-deadline-v1', 'read-only-session-diagnostics-v1', 'effect-time-blocklist-v1']",
 		"capabilities: []",
 	);
 	await withClient(async (client, config) => {
@@ -348,8 +363,8 @@ test("WSL readiness refusal cannot authorize a concurrent mutation while acknowl
 
 test("WSL accepts the exact capability with well-formed future strings and serializes concurrent readiness", async () => {
 	const source = fixture.replace(
-		"['fail-closed-live-target-v1', 'read-only-session-diagnostics-v1', 'effect-time-blocklist-v1']",
-		"['future-v2', 'fail-closed-live-target-v1', 'read-only-session-diagnostics-v1', 'effect-time-blocklist-v1']",
+		"['fail-closed-live-target-v1', 'request-deadline-v1', 'read-only-session-diagnostics-v1', 'effect-time-blocklist-v1']",
+		"['future-v2', 'fail-closed-live-target-v1', 'request-deadline-v1', 'read-only-session-diagnostics-v1', 'effect-time-blocklist-v1']",
 	);
 	await withClient(async (client) => {
 		const backend = createWindowsBackend(client);
