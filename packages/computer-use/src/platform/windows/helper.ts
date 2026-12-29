@@ -26,8 +26,8 @@ const COMMAND_TIMEOUT_MS = 15_000;
 /**
  * How far ahead of the client's own timeout the helper's request deadline sits. Past it the helper posts and writes
  * nothing further. The margin is for the refusal to get back: a provider call already in flight, the closing root
- * observation and the transport. It does not cover reads the helper leaves ungated, such as the focus and hit-test
- * ancestry walks, so a slow provider there can still end as a lost reply.
+ * observation and the transport. It does not cover reads the helper leaves ungated, so a slow provider there can
+ * still end as a lost reply.
  */
 export const WINDOWS_REQUEST_DEADLINE_MARGIN_MS = 1_500;
 

@@ -6,21 +6,28 @@ import { currentPlatformBackend, platformBackendForRuntime } from "../src/platfo
 import { windowsHelper } from "../src/platform/windows/helper.ts";
 import { desktopDetails, terminalDetails } from "./support/tool-details.ts";
 
+// `listRoots` and `rootDelta` name a root by one ref, numbered from the helper's per-lifetime nonce.
 const source = {
 	kind: "window",
-	rootRef: "@w4294967297",
+	rootRef: "@w7337260247150493697",
 	windowId: 232,
 	pid: 101,
 	title: "Notes",
 	processName: "notes.exe",
 	isFocused: true,
 };
-const next = { ...source, rootRef: "@w4294967298", windowId: 233, title: "Save", isModal: true };
+const next = { ...source, rootRef: "@w7337260247150493698", windowId: 233, title: "Save", isModal: true };
+const metadata = { browserFamily: null, className: "#32770", exStyle: 393, isBrowser: false };
 
-/** A `rootDelta` item as `delta_item` of the Windows helper shapes it. */
-function delta(change: "appeared" | "closed", root: typeof next) {
-	return { change, kind: root.kind, ref: root.rootRef, title: root.title, pid: root.pid, isModal: root.isModal };
+/** A `rootDelta` item of a root a snapshot listed, as the Windows helper replies. */
+function delta(change: "appeared" | "closed", root: typeof source & { isModal?: boolean }) {
+	const { kind, rootRef: ref, title, pid, isModal = false } = root;
+	return { change, kind, ref, title, pid, isModal, metadata };
 }
+
+// Items with no `ref`: a window only its window event saw, and another process taking the foreground.
+const eventOnly = { change: "appeared", kind: "dialog", title: "Flash", pid: source.pid, isModal: true, metadata };
+const foreground = { change: "focused", kind: "app", title: "Foreground app", pid: 303 };
 
 /**
  * Act once on the observed `source` root against a scripted Windows helper.
@@ -67,7 +74,7 @@ async function actOnce(onTestFinished: (fn: () => void) => void, appeared: typeo
 				listed = closes ? [appeared] : [source, appeared];
 				return {
 					outcome: "worked",
-					rootDelta: [delta("appeared", appeared), ...(closes ? [delta("closed", { ...next, ...source })] : [])],
+					rootDelta: [delta("appeared", appeared), ...(closes ? [delta("closed", source)] : []), eventOnly, foreground],
 				};
 			default:
 				throw new Error(`Unexpected helper command ${name}`);
@@ -111,6 +118,8 @@ for (const kind of ["dialog", "window"]) {
 		expect(details.execution.rootDelta?.map((item) => [item.change, item.ref])).toEqual([
 			["appeared", ref],
 			["closed", rootRef],
+			["appeared", undefined],
+			["focused", undefined],
 		]);
 		const observed = desktopDetails(await observe(ref));
 		expect(observed.target).toMatchObject({ windowRef: ref, nativeWindowRef: next.rootRef });
@@ -130,10 +139,14 @@ for (const [name, appeared] of [
 	});
 }
 
-test("A Windows New root line names a ref observe_ui accepts", async ({ onTestFinished }) => {
+test("A Windows New root line names a ref observe_ui accepts, and a root no listing names has none", async ({
+	onTestFinished,
+}) => {
 	const { text, observe } = await actOnce(onTestFinished, { ...next, kind: "dialog" }, false);
 	const ref = /^New root: dialog "Save" \(modal\) \((@r\d+)\)$/m.exec(text)?.[1];
 	expect(ref, text).toBeDefined();
+	expect(text).toMatch(/^New root: dialog "Flash" \(modal\)$/m);
+	expect(text).toMatch(/^Root focused: app "Foreground app"$/m);
 	const observed = desktopDetails(await observe(ref ?? ""));
 	expect(observed.target).toMatchObject({ nativeWindowRef: next.rootRef });
 });

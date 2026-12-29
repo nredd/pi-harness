@@ -836,14 +836,21 @@ test("a hostile WSL reply cannot put text of its own into the root changes", asy
 });
 
 test("a WSL root change names a listed `@wN` root by its extension ref, and drops an unlisted one", async () => {
+	const ref = "@w7337260247150493698";
+	const metadata = { browserFamily: null, className: "#32770", exStyle: 393, isBrowser: false };
+	const item = { change: "appeared", kind: "dialog", title: "Save", pid: 1, isModal: false, metadata };
 	const rootDelta = [
-		{ change: "appeared", kind: "dialog", ref: "@w4294967298", title: "Save", pid: 1 },
-		{ change: "appeared", kind: "window", ref: "@w4294967299", title: "Gone", pid: 1 },
+		{ ...item, ref },
+		{ ...item, kind: "window", title: "Gone", ref: "@w7337260247150493699" },
+		{ ...item, kind: "window", title: "Flash" },
+		{ change: "focused", kind: "app", title: "Foreground app", pid: 2 },
 	];
-	const listed = [{ pid: 1, windowId: 150, rootRef: "@w4294967298", windowRef: "@w4294967298", title: "Save" }];
+	const listed = [{ pid: 1, windowId: 150, rootRef: ref, windowRef: ref, title: "Save" }];
 	const text = await scriptedBatch(stopped({}, { rootDelta }), onTestFinished, listed);
 	assert.match(text, /^New root: dialog "Save" \(@r\d+\)$/m);
 	assert.match(text, /^New root: window "Gone"$/m);
+	assert.match(text, /^New root: window "Flash"$/m);
+	assert.match(text, /^Root focused: app "Foreground app"$/m);
 	assert.doesNotMatch(text, /@w/);
 });
 

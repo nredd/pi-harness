@@ -416,6 +416,33 @@ try {
 		);
 		assert.equal(contextState.entry, "abcdehfg", contextText());
 		pass("context menu", "items observed, chosen by keyboard and by ref, dismissed, typeText refused");
+		// The right click's result named the menu by the ref the next `observe_ui` read it through.
+		const newMenu = /^New root: menu\b[^\n]*\((@r\d+)\)$/m.exec(contextRecords[2].text);
+		assert(newMenu, contextText());
+		assert.match(contextRecords[4].text, /"Alpha"[\s\S]*"Beta"/, contextText());
+		pass("new root ref", `'${newMenu[0]}' accepted by observe_ui`);
+
+		app.child.stdin.write("replaceable\n");
+		await delay(500);
+		const replacedRecords = await runPi("replaced");
+		const replacedText = () => JSON.stringify(replacedRecords.map((r) => [r.tool, r.isError, r.text.slice(0, 600)]));
+		assert.deepEqual(
+			replacedRecords.map((record) => record.isError),
+			[false, false, false, false, false],
+			replacedText(),
+		);
+		const replaced = /** @type {{ cause?: string; successors?: { ref?: string; title?: string }[] }} */ (
+			replacedRecords[3].details
+		);
+		assert.equal(replaced.cause, "replaced", replacedText());
+		assert.match(replacedRecords[3].text, /It was replaced by window "Pi CU Successor"/, replacedText());
+		const successorRef = replaced.successors?.[0]?.ref ?? "";
+		assert.match(successorRef, /^@r\d+$/, replacedText());
+		assert.match(replacedRecords[4].text, /Pi CU Successor/, replacedText());
+		pass(
+			"replaced root",
+			`cause=${replaced.cause}, successor ${successorRef} accepted by observe_ui: ${replacedRecords[3].text.split("\n")[0]}`,
+		);
 
 		// Current focus outside the observed window: ref-less keyboard input is refused.
 		const other = await launchSyntheticApp("Pi CU Other Window");

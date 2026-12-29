@@ -178,7 +178,9 @@ refused `typeText` on a button keeps the helper and releases the lease. A menu-b
 drop-down with `Alt+F`, shows from the fixture's own state that `Down` and `Escape` arrived and closed the menu without
 running a command, and that `typeText` is refused with nothing typed. A context-menu case (`#2081`) opens a
 `TrackPopupMenu` menu by right click, reads its items on the `menu` root, chooses one with `Down` and `Enter` and one
-by ref, dismisses it with `Escape`, and refuses `typeText`. An owned-popup case clicks a popup of the fixture and is
+by ref, dismisses it with `Escape`, and refuses `typeText`. Root-change cases (`#2106`) observe that menu by the `@r`
+ref its `New root` line named, and press a button that replaces its own window: the result says `cause: replaced` and
+`observe_ui` accepts the successor's ref. An owned-popup case clicks a popup of the fixture and is
 refused (`occluded_target`) on a second process's popup naming the fixture as owner. A click-through case shows that
 the window takes a click under a layered, transparent popup, its own or that second process's. A XAML flyout is not built into the
 fixture. Mixed-DPI negative-origin multi-monitor desktop
@@ -435,8 +437,7 @@ the WSL one refuses a non-finite one or one below 1 ms (it caps the rest at 120 
 The search for a target element also has its own 1.5 s bound after the tree walk, whatever the request.
 A `look` whose deadline passed before its tree walk produced any element is refused with `input_deadline_expired`,
 scoped or not. One cut short later returns what it walked, marked truncated (rendered `[truncated]`). After a posted Alt
-hint a walk that comes up empty is returned the same way (a foreground transition the deadline cuts short still ends
-uncertain). A provider call that outlasts UIA's 500 ms timeout fails on
+hint a walk that comes up empty is returned the same way. A provider call that outlasts UIA's 500 ms timeout fails on
 its own, e.g. as a plain `internal_error`, also when the deadline has passed by then.
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
@@ -1269,8 +1270,8 @@ index only as a bounded integer, a root change's words and ref only from their k
 [rendered on one line](#text-from-apps-pages-and-helpers) (#2057). On Windows, native or over WSL2, a stop also adds the
 [fixed guidance](#windows-host-control-from-wsl2) of a refusal code that has one. A successor result of an unstopped transaction reads
 `Executed N checked UI actions`. An abort during the follow-up observation of a stopped transaction throws the same stop
-text with its `execution` trace. On every platform, root-change lines and `successors` name roots by the `@r` refs
-`observe_ui` accepts; a root with no issued ref that no listing names any longer has none. The result is also:
+text with its `execution` trace. Root-change lines and `successors` name roots as [Ref lifecycle](#ref-lifecycle)
+describes. The result is also:
 
 - `target_closed`, `cause: replaced`, `successors: [...]`: source root gone and new window, dialog or sheet
   roots of the same pid appeared and are still live (menus and popovers do not count). Observe a successor via `find_roots`.
@@ -1336,11 +1337,13 @@ Measured, not assumed:
   records survive them, so `@rN` can outlive its native ref: expect `root_not_found` / "stale", then rediscover
   with `find_roots`. Refs from earlier sessions, pids and state ids are stale.
 - Root deltas in `act_ui` results carry helper-native refs until `normalizeRootDeltaRefs()` maps them, once per
-  transaction, to the extension's `@rN` for the same root (registered from `listRoots`, keyed by `windowId`, the
-  same identity `find_roots` uses). An earlier mapper registered a placeholder record under a different identity, so
+  transaction, to the extension's `@rN` for the same root (registered from `listRoots` under the identity
+  `find_roots` uses), so root-change lines and the `successors` of a replaced root show refs `observe_ui` accepts.
+  The Windows helper numbers its delta refs (`@wN`) from the same store as `listRoots`. An earlier mapper registered a placeholder record under a different identity, so
   a dialog got `@r2` in the action result and `@r3` from `find_roots`; `test/unpaired-act.test.mjs` guards this and fails
   on the old code. Verified live on Bambu's Open panel (delta `@r2` == `find_roots` `@r2`). A delta whose root is
-  gone (`closed`) reuses the existing record, or shows no ref.
+  gone (`closed`) reuses the existing record, or shows no ref. So does a delta of a root no listing names, and one
+  the helper sends without a ref.
 - Element refs live as long as their look: the helper keeps 8 look records and drops a look's element refs when it
   ages out (or when the look fails before being recorded). Unowned element refs (one-off element queries) sit in a
   FIFO capped at 1024. Window refs are deduped per window and not evicted (bounded by the number of windows).
