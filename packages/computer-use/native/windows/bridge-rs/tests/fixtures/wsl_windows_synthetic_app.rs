@@ -3,13 +3,14 @@
 //! menus and the owned popup saw and what the entry field holds. A right click opens a context
 //! menu. `popup` shows an owned popup over this window, `popup <hwnd>` over another process's
 //! window, and `popup-close` destroys it. `popup-through` shows one that clicks pass
-//! through, as through a tooltip.
+//! through, as through a tooltip. After `slow <ms>`, the slow control sleeps that long before
+//! it answers each UIA provider request (`WM_GETOBJECT`); `slow 0` ends that.
 #[cfg(windows)]
 mod native {
     use serde_json::json;
     use std::ffi::OsStr;
     use std::io::{BufRead, BufReader};
-    use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{mpsc, Mutex, PoisonError};
     use std::time::Duration;
     use windows::core::{w, PCWSTR};
@@ -53,6 +54,8 @@ mod native {
     const WM_CLOSE_POPUP: u32 = WM_APP + 2;
     static POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
     static CLICKS: AtomicUsize = AtomicUsize::new(0);
+    /// Delay of the slow control's UIA provider, in milliseconds.
+    static SLOW_MS: AtomicU64 = AtomicU64::new(0);
     static EDIT_HWND: AtomicIsize = AtomicIsize::new(0);
     static STATUS_HWND: AtomicIsize = AtomicIsize::new(0);
 
@@ -357,6 +360,29 @@ mod native {
         DefWindowProcW(hwnd, message, wparam, lparam)
     }
 
+    /// A control behind a slow UIA provider; it records its clicks.
+    unsafe extern "system" fn slow_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match message {
+            WM_GETOBJECT => {
+                std::thread::sleep(Duration::from_millis(SLOW_MS.load(Ordering::SeqCst)));
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
+            WM_LBUTTONUP => {
+                menu_event("slow-click".to_owned());
+                LRESULT(0)
+            }
+            WM_PAINT | WM_PRINTCLIENT => {
+                paint_fill(hwnd, message, wparam, COLORREF(0x00404040), (160, 30))
+            }
+            _ => DefWindowProcW(hwnd, message, wparam, lparam),
+        }
+    }
+
     pub fn run() -> i32 {
         if std::env::var_os("PI_CU_WSL_WINDOWS_LIVE").as_deref() != Some(OsStr::new("1")) {
             eprintln!("WSL_WINDOWS_FIXTURE_NOT_RUN: PI_CU_WSL_WINDOWS_LIVE=1 is required");
@@ -395,6 +421,13 @@ mod native {
                 ..Default::default()
             };
             assert_ne!(RegisterClassW(&popup_class), 0, "register popup class");
+            let slow_class = WNDCLASSW {
+                lpfnWndProc: Some(slow_proc),
+                hInstance: instance,
+                lpszClassName: w!("PiWslSlowControl"),
+                ..Default::default()
+            };
+            assert_ne!(RegisterClassW(&slow_class), 0, "register slow class");
 
             let root = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -499,6 +532,23 @@ mod native {
             )
             .expect("create noninvokable child");
 
+            // Clear of the popups, which lie over the window's lower left.
+            let _slow = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("PiWslSlowControl"),
+                w!("Slow provider control"),
+                WS_CHILD | WS_VISIBLE,
+                300,
+                190,
+                160,
+                30,
+                root,
+                HMENU(105 as *mut _),
+                instance,
+                None,
+            )
+            .expect("create slow control");
+
             let _ = ShowWindow(root, SW_SHOW);
             let _ = SetFocus(edit);
             tx.send(root.0 as isize).expect("publish root hwnd");
@@ -538,6 +588,9 @@ mod native {
                     let _ = std::io::Write::flush(&mut std::io::stdout());
                 }
                 Ok("close") => break,
+                Ok(command) if command.starts_with("slow ") => {
+                    SLOW_MS.store(command[5..].parse().unwrap_or(0), Ordering::SeqCst);
+                }
                 Ok(command) if command.starts_with("popup") => {
                     let (name, owner) = command.split_once(' ').unwrap_or((command, ""));
                     let message = if name == "popup-close" {

@@ -170,7 +170,9 @@ Cross-compiled `windows-bridge.exe`, `disposable_windows_fixture.exe`, and the o
 interop against stock Pi on single-monitor 96 DPI Windows 11 Session 1 (`WinSta0\Default`),
 covering bounded UIA discovery/reads, `setText`/`press` actions, pattern-with-coordinate HID
 fallback, minimize/restore screenshot capture, `blocked_apps` refusal, concurrent session lock
-queueing, and retained-lease preservation. Keyboard cases (`#2046`) type into the entry field through
+queueing, and retained-lease preservation. A slow-provider case (`#2096`) delays the UIA provider of one synthetic
+control past the deadline: `act` and `actBatch` reply `input_deadline_expired` before the client's timeout with
+nothing delivered, and the same helper then clicks the control. Keyboard cases (`#2046`) type into the entry field through
 the outline root ref and through current focus without a ref, before and after a click, and show that a
 refused `typeText` on a button keeps the helper and releases the lease. A menu-bar case (`#2068`) opens the `File`
 drop-down with `Alt+F`, shows from the fixture's own state that `Down` and `Escape` arrived and closed the menu without
@@ -474,9 +476,11 @@ cargo +1.97.1 run --locked --release --manifest-path native/windows/bridge-rs/Ca
 ```
 
 Native crate tests exercise real kernel input serialization and process-abandonment refusal without
-an interactive desktop. The example opens ONLY its own disposable Win32 windows. It exercises scoped
+an interactive desktop. The example opens ONLY its own disposable Win32 windows. `test:wsl-windows-smoke` runs it too, so a change that
+breaks it fails there. It exercises scoped
 assistive-client-dependent labels, pattern probing, current bounds after layout shifts, one actual
-non-invokable click through the actual sibling helper executable's NDJSON `look`/`act` route, removed-ref refusal through that same process, restore, selected-window PNG capture/read-back and refused invalid/PID identities.
+non-invokable click through the actual sibling helper executable's NDJSON `look`/`act` route, `typeText` refused
+with `target_not_editable` on a label that takes focus, removed-ref refusal through that same process, restore, selected-window PNG capture/read-back and refused invalid/PID identities.
 It prints the actual observed DPI.
 It does not exercise owner apps, credentials, browser debug servers, PowerShell runtime control or WSL
 interop. Session 0 or failed `OpenInputDesktop` returns `NATIVE_FIXTURE_FAILED` (exit `1`)
