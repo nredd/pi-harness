@@ -176,7 +176,7 @@ test.for([
 	{ failure: { code: "capture_failed" }, shown: COLLAPSED },
 	{ failure: {}, shown: COLLAPSED },
 	{ failure: { code: "reply_lost", cause: new Error("timed out") }, shown: COLLAPSED },
-	{ failure: { code: "root_stale", helperRefused: true }, shown: COLLAPSED },
+	{ failure: { code: "root_stale" }, shown: COLLAPSED },
 ])(
 	"a failed observation renders a one-line message ($failure.code)",
 	async ({ failure, shown }, { onTestFinished }) => {

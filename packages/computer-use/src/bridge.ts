@@ -3689,8 +3689,8 @@ interface StopReport {
  * The one formatter for a stopped transaction, shared by successor, terminal and aborted results: an indeterminate
  * step, a keyboard stop, or any other defined `stoppedAt`. Undefined for an unstopped transaction.
  *
- * Only a first action that stopped as `didnt` with a refusal code or `0` posted units, no uncertain delivery and no
- * unconfirmed release, establishes that nothing was posted. An errorless `didnt` does not: e.g. a scroll posts
+ * Only a first action that stopped as `didnt` with a refusal code (not from Linux, not a failure code) or `0` posted
+ * units, no uncertain delivery and no unconfirmed release, establishes that nothing was posted. An errorless `didnt` does not: e.g. a scroll posts
  * events and then sees no change. Every other stop may have delivered input and is never replayed.
  */
 function stopReport(execution: ExecutionTrace): StopReport | undefined {
@@ -3721,8 +3721,17 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 	// The wording describes the Windows helper's refusals, native or over WSL2.
 	const guidance = currentPlatformBackend.name === "windows" ? refusalGuidance(code) : undefined;
 	const hint = guidance === undefined ? "" : ` ${guidance}`;
-	// The stop step posted nothing: no count above zero or uncertainty, and a refusal code or an explicit zero.
-	const unposted = !uncertain && !stuck && (postedCount === 0 || (postedCount === undefined && code !== undefined));
+	// The stop step posted nothing: no uncertainty, and a count of zero or, with no count, a refusal code. Not a
+	// failure code's, nor a Linux refusal's: a fallback there can refuse after the AT-SPI call it replaces was sent.
+	const unposted =
+		!uncertain &&
+		!stuck &&
+		(code === "aborted" ||
+			postedCount === 0 ||
+			(postedCount === undefined &&
+				code !== undefined &&
+				!HELPER_FAILURE_CODES.has(code) &&
+				currentPlatformBackend.name !== "linux"));
 	const nothingPosted = index === 0 && execution.outcome === "didnt" && unposted;
 	if (nothingPosted)
 		return {
@@ -3731,14 +3740,13 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 			check: "it",
 		};
 	const atAction = index === undefined ? "" : ` at action ${index + 1}`;
-	// Said of a later action only, and never for a Linux refusal: a fallback can refuse after the AT-SPI call it
-	// replaces was sent. An abort is this process's own, before the send.
+	// Said of a later action only where it is guaranteed: an abort before the send, or the Windows helper, which
+	// exits without replying after a possible mutation. A macOS or Linux refusal can follow an effect of its action.
 	const notRun =
 		index &&
 		unposted &&
 		execution.steps?.[index]?.outcome === "didnt" &&
-		!HELPER_FAILURE_CODES.has(code!) &&
-		(code === "aborted" || currentPlatformBackend.name !== "linux")
+		(code === "aborted" || currentPlatformBackend.name === "windows")
 			? ` Action ${index + 1} did not run.`
 			: "";
 	const prefix = !index ? "" : ` ${ranActions(index)} before it and may have delivered input.${notRun}`;
@@ -4022,7 +4030,10 @@ async function performBrowserTransaction(
 		}
 		if (action.ref && !target) throw new Error(`Browser ${action.action} ref must be owned by ${params.stateId}.`);
 		if (action.action === "drag" && normalizeActionPath(action.path).length < 2)
-			throw new ComputerUseError("invalid_args", "CDP drag requires at least two points.");
+			throw new ComputerUseError(
+				"invalid_args",
+				`CDP drag requires at least two points, got ${normalizeActionPath(action.path).length}.`,
+			);
 		return { action, target };
 	});
 	return await withBrowserWrite(contextId, async () => {

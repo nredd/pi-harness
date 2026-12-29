@@ -349,7 +349,7 @@ test("a padded stateId resolves the same state and its refs", async ({ onTestFin
 test("a drag without a path is refused before any input or epoch change", async ({ onTestFinished }) => {
 	const { act, stateId, refs, paramsOf } = await observePage(onTestFinished);
 	await assert.rejects(() => act({ stateId, actions: [{ action: "drag" }] }), {
-		message: "CDP drag requires at least two points.",
+		message: "CDP drag requires at least two points, got 0.",
 	});
 	assert.deepEqual(paramsOf("Input.dispatchMouseEvent"), []);
 	// The state is still the live one.

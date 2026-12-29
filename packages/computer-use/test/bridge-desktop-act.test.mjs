@@ -1062,50 +1062,58 @@ test("an input_unsafe thrown before any step ran still throws: nothing was deliv
 /** A `HelperCommandError`, `HelperTransportError` or plain `Error` with the fields a client gives it. */
 const thrown = (message, fields = {}) => Object.assign(new Error(message), fields);
 
-// Every way a later action can throw: what ran is named, whatever the error's code.
+// Every way a later action can throw: what ran is named, whatever the error's code. Only the Windows helper, which
+// exits without replying after a possible mutation, proves that the refused action did not run.
 test.for([
-	{
-		exit: "a stale ref on Windows",
-		error: thrown("Element reference is stale", { code: "stale_ref" }),
-		platform: "windows",
-	},
-	{
-		exit: "a stale look on macOS",
-		error: thrown("Look is no longer available", { code: "stale_look" }),
-		platform: "macos",
-	},
-	{ exit: "an occluded target", error: thrown("Covered", { code: "occluded_target" }), platform: "macos" },
-	{
-		exit: "a daemon gone before the send",
-		error: thrown("connect ENOENT /tmp/s", { code: "helper_not_listening" }),
-		platform: "macos",
-	},
-	{ exit: "a failed stdin write", error: thrown("write EPIPE", { code: "EPIPE" }), platform: "windows" },
+	{ exit: "a stale ref on Windows", code: "stale_ref", platform: "windows", proven: true },
+	{ exit: "a failed stdin write on Windows", code: "EPIPE", platform: "windows", proven: true },
+	{ exit: "a stale look on macOS", code: "stale_look", platform: "macos" },
+	{ exit: "a daemon gone before the send", code: "helper_not_listening", platform: "macos" },
+	{ exit: "a refusal on Linux", code: "coordinate_unavailable_for_root", platform: "linux" },
+])("$exit at action 2 names action 1", async ({ code, platform, proven }, { onTestFinished }) => {
+	const { fake, act } = await observed(onTestFinished, platform === "macos" ? { platform } : windowsDesktop(platform));
+	currentPlatformBackend.act = async (request) => {
+		fake.actCalls.push(request);
+		if (fake.actCalls.length === 1) return { outcome: "worked", performed: { delivery: "pid" } };
+		throw thrown(`refused: ${code}`, { code });
+	};
+	const result = await act([press, press, press]);
+	const { execution } = result.details;
+	assert.equal(fake.actCalls.length, 2);
+	assert.equal(execution.outcome, "unknown");
+	assert.equal(execution.stoppedAt, 1);
+	assert.deepEqual(execution.error, { code, message: `refused: ${code}` });
+	assert.equal(execution.steps[1].outcome, "didnt");
+	const text = fake.text(result);
+	// A code that is not a plain identifier, like an errno, is rendered `unknown`.
+	const rendered = code === "EPIPE" ? "unknown" : code;
+	assert.ok(
+		text.startsWith(`Stopped at action 2 (${rendered}); whether the transaction was delivered is unknown.${RAN}`),
+		text,
+	);
+	assert.equal(text.includes("Action 2 did not run."), proven === true, text);
+	assert.match(text, / Do not replay the transaction:/);
+});
+
+// A batch's stop index is the helper's own, so a refusal can stop at action 1 with no thrown error.
+test.for([
+	{ platform: "windows", code: "stale_ref", safe: true },
+	{ platform: "macos", code: "stale_look", safe: true },
+	{ platform: "linux", code: "foreground_required", safe: false },
+	{ platform: "macos", code: "internal_error", safe: false },
 ])(
-	"$exit at action 2 names action 1 and says action 2 did not run",
-	async ({ error, platform }, { onTestFinished }) => {
-		const { fake, act } = await observed(onTestFinished, platform === "windows" ? windowsDesktop() : { platform });
-		currentPlatformBackend.act = async (request) => {
-			fake.actCalls.push(request);
-			if (fake.actCalls.length === 1) return { outcome: "worked", performed: { delivery: "pid" } };
-			throw error;
-		};
-		const result = await act([press, press, press]);
-		const { execution } = result.details;
-		assert.equal(fake.actCalls.length, 2);
-		assert.equal(execution.outcome, "unknown");
-		assert.equal(execution.stoppedAt, 1);
-		assert.deepEqual(execution.error, { code: error.code, message: error.message });
-		assert.equal(execution.steps[1].outcome, "didnt");
-		const text = fake.text(result);
-		assert.ok(
-			text.startsWith(
-				// A code that is not a plain identifier, like an errno, is rendered `unknown`.
-				`Stopped at action 2 (${error.code === "EPIPE" ? "unknown" : error.code}); whether the transaction was delivered is unknown.${RAN} Action 2 did not run.`,
-			),
-			text,
+	"a strict-headless $platform batch refused at action 1 with $code says whether a retry is safe",
+	async ({ platform, code, safe }, { onTestFinished }) => {
+		vi.stubEnv("PI_COMPUTER_USE_HEADLESS", "1");
+		const { fake, act } = await observed(
+			onTestFinished,
+			platform === "macos" ? { platform } : windowsDesktop(platform),
 		);
-		assert.match(text, / Do not replay the transaction:/);
+		const step = { outcome: "didnt", error: { code, message: "refused" } };
+		currentPlatformBackend.actBatch = async () => ({ ...step, stoppedAt: 0, steps: [step] });
+		const text = fake.text(await act([press, press]));
+		assert.equal(text.includes("nothing was posted, so a retry is safe"), safe, text);
+		assert.equal(text.includes("Do not replay the transaction"), !safe, text);
 	},
 );
 

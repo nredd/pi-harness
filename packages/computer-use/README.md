@@ -1266,7 +1266,8 @@ formatter opens with the stopped action and its refusal or error code (`unknown`
 whether it was delivered is unknown.` (with its code, e.g. `ax_delivery_unknown`, when that is not `timeout`). It names
 earlier actions that may have delivered input, keeps the root observation of a terminal result on its own line, and
 gives the replay decision once. Only a first action refused with a code or `0` posted units, with no uncertain delivery
-or unconfirmed release, says `nothing was posted, so a retry is safe`; an errorless `didnt` does not prove that, and
+or unconfirmed release, says `nothing was posted, so a retry is safe` (a code alone never does from the Linux helper, or
+for `input_failed` or `internal_error`); an errorless `didnt` does not prove that, and
 every other stop says not to replay the transaction (#1281). A helper's evidence reaches that text only in closed
 forms: an unconfirmed release is named only as `keycode N` or `button N` (`N` from 1 to 255), a posted count or stop
 index only as a bounded integer, a root change's words and ref only from their known sets; anything else reads
@@ -1279,9 +1280,10 @@ not to replay unless nothing was posted.
 
 Once an action ran, nothing thrown by a later one hides it, coded or not: the transaction stops there (#2111).
 A refusal code, or an abort before the send (`aborted`), records that action as `didnt`. The text adds `Action N did
-not run.` for a later action that posted nothing: after an abort, or a `didnt` with a code from the macOS or Windows
-helper, never from the Linux one, whose fallback can refuse after the AT-SPI call it replaces was sent. Any other
-failure is `unknown`, with its message as `Cause: "..."` and the code `action_failed` if it has none. The helper codes
+not run.` only where that is guaranteed: after such an abort, or for a refusal by the Windows helper, native or over
+WSL2, which exits without replying after a possible mutation. macOS and Linux refusals never claim it, since one can
+follow an effect of the same action.
+Any other failure is `unknown`, with its message as `Cause: "..."` and the code `action_failed` if it has none. The helper codes
 `input_failed` and `internal_error` are such failures, at the first action too: macOS can raise them after posting. A
 written request whose answer settles nothing (no usable reply, a step reply without an outcome, a batch reply without
 checked steps) is `reply_lost`, also at the first action. Otherwise, with no earlier action and no evidence of delivery,
@@ -3783,7 +3785,7 @@ These are the target, capture, modality, and post-action contracts the macOS pat
 
 ## Post-action outcomes
 
-Terminal `act_ui` results say the action was delivered, or say its delivery is unknown when the settled outcome is `unknown` without a stop (and not to replay it). A stopped transaction (`stoppedAt`, a keyboard stop or a timed-out or otherwise indeterminate action) is never called delivered, in a terminal or a successor result: its first line names the stopped action, its refusal or error code (`unknown` unless a plain identifier) and any actions that ran before it, the root observation follows on its own line, and the replay decision comes once. Only a first action refused with a code or `0` posted units says nothing was posted and a retry is safe; every other stop says not to replay the transaction (#1281). The result is also:
+Terminal `act_ui` results say the action was delivered, or say its delivery is unknown when the settled outcome is `unknown` without a stop (and not to replay it). A stopped transaction (`stoppedAt`, a keyboard stop or a timed-out or otherwise indeterminate action) is never called delivered, in a terminal or a successor result: its first line names the stopped action, its refusal or error code (`unknown` unless a plain identifier) and any actions that ran before it, the root observation follows on its own line, and the replay decision comes once. Only a first action refused with `0` posted units, or with a code (not from Linux, not `input_failed` or `internal_error`), says nothing was posted and a retry is safe; every other stop says not to replay the transaction (#1281). The result is also:
 
 - `target_closed`, `cause: replaced`, `successors: [...]`: source root gone and new roots of the same pid appeared. The text names each successor with its `@r` ref and asks for `observe_ui` on it.
 - `target_closed`, `cause: closed`: source root gone, nothing replaced it.
