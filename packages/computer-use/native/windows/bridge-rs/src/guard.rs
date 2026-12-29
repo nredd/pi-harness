@@ -340,6 +340,10 @@ pub const WS_POPUP_STYLE: u32 = 0x8000_0000;
 /// `WS_CAPTION`: both bits set means a title bar, as a dialog or tool window has.
 pub const WS_CAPTION_STYLE: u32 = 0x00C0_0000;
 
+/// `WS_EX_LAYERED | WS_EX_TRANSPARENT`: with both set, clicks pass through the window to
+/// what lies beneath, as through a tooltip.
+pub const WS_EX_CLICK_THROUGH: u32 = 0x0008_0020;
+
 /// Longest owner chain followed from a popup to its window: nested submenus.
 const MAX_POPUP_OWNERS: usize = 8;
 
@@ -352,6 +356,8 @@ pub struct TopLevel {
     pub pid: u32,
     /// `GWL_STYLE`.
     pub style: u32,
+    /// `GWL_EXSTYLE`.
+    pub ex_style: u32,
     /// A dialog by class (`#32770`) or `WS_EX_DLGMODALFRAME`, captioned or not.
     pub dialog: bool,
 }
@@ -428,7 +434,9 @@ pub fn popups_admitted<'a>(action: &str, drawn: &'a [DrawnPopup]) -> &'a [DrawnP
 /// `target` or to `content`, the process of the window holding keyboard focus inside
 /// `target` (a hosted app's frame is another process than its content). Any process can
 /// name another's window as its owner, so the chain alone proves nothing. An unread
-/// window is not a popup. The caller still applies the blocklist to the popup.
+/// window is not a popup. Nor is a `window` that clicks pass through (`WS_EX_CLICK_THROUGH`):
+/// it takes no pointer input, so what lies at the point decides without it. The caller
+/// still applies the blocklist to the popup.
 pub fn owned_popup(
     target: isize,
     window: isize,
@@ -449,7 +457,13 @@ pub fn owned_popup(
         };
         let transient =
             popup.style & WS_POPUP_STYLE != 0 && popup.style & WS_CAPTION_STYLE != WS_CAPTION_STYLE;
-        if !transient || popup.dialog || (popup.pid != frame.pid && Some(popup.pid) != content) {
+        let click_through =
+            current == window && popup.ex_style & WS_EX_CLICK_THROUGH == WS_EX_CLICK_THROUGH;
+        if !transient
+            || click_through
+            || popup.dialog
+            || (popup.pid != frame.pid && Some(popup.pid) != content)
+        {
             return false;
         }
         if popup.owner == target {
@@ -458,6 +472,25 @@ pub fn owned_popup(
         current = popup.owner;
     }
     false
+}
+
+/// Whether a native window met between the focused element and the window root leaves that
+/// element inside `target` for `input`. An element without a window of its own (`native` 0)
+/// does, and so does a window under `target`. For `keypress` so does a popup `target` owns
+/// (`owned_popup`), which reads keys for it; text still needs the window.
+pub fn focus_stays_within(
+    target: isize,
+    native: isize,
+    input: Keyboard,
+    root_of: impl FnOnce(isize) -> isize,
+    content: impl FnOnce() -> Option<u32>,
+    read: impl Fn(isize) -> Option<TopLevel>,
+) -> bool {
+    if native == 0 {
+        return true;
+    }
+    let root = root_of(native);
+    root == target || input == Keyboard::Keys && owned_popup(target, root, content, read)
 }
 
 /// Admit one more input unit: focus must still be in a window of the process

@@ -782,32 +782,38 @@ pub fn focused_window(hwnd: isize) -> Option<crate::guard::FocusedWindow> {
 /// (`guard::owned_popup`).
 #[cfg(windows)]
 pub fn owned_popup(target: isize, popup: isize) -> bool {
-    crate::guard::owned_popup(
-        target,
-        popup,
-        || focused_window(target).map(|focused| focused.pid),
-        |handle| {
-            let window = HWND(handle as *mut _);
-            let pid = owner_pid(handle).and_then(|pid| u32::try_from(pid).ok())?;
-            // SAFETY: plain Win32 reads of a borrowed HWND; a closed one reads as zero.
-            let (owner, style) = unsafe {
-                (
-                    GetWindow(window, GW_OWNER).map_or(0, |owner| owner.0 as isize),
-                    GetWindowLongPtrW(window, GWL_STYLE) as u32,
-                )
-            };
-            // SAFETY: as above.
-            let ex_style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
-            // SAFETY: as above.
-            let class = unsafe { get_window_class(window) };
-            Some(crate::guard::TopLevel {
-                owner,
-                pid,
-                style,
-                dialog: is_dialog(&class, ex_style),
-            })
-        },
-    )
+    crate::guard::owned_popup(target, popup, || content_pid(target), top_level)
+}
+
+/// The process of the window holding keyboard focus inside `target`.
+#[cfg(windows)]
+pub fn content_pid(target: isize) -> Option<u32> {
+    focused_window(target).map(|focused| focused.pid)
+}
+
+/// The live reads `guard::owned_popup` takes of the top-level window `handle`.
+#[cfg(windows)]
+pub fn top_level(handle: isize) -> Option<crate::guard::TopLevel> {
+    let window = HWND(handle as *mut _);
+    let pid = owner_pid(handle).and_then(|pid| u32::try_from(pid).ok())?;
+    // SAFETY: plain Win32 reads of a borrowed HWND; a closed one reads as zero.
+    let (owner, style) = unsafe {
+        (
+            GetWindow(window, GW_OWNER).map_or(0, |owner| owner.0 as isize),
+            GetWindowLongPtrW(window, GWL_STYLE) as u32,
+        )
+    };
+    // SAFETY: as above.
+    let ex_style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
+    // SAFETY: as above.
+    let class = unsafe { get_window_class(window) };
+    Some(crate::guard::TopLevel {
+        owner,
+        pid,
+        style,
+        ex_style,
+        dialog: is_dialog(&class, ex_style),
+    })
 }
 
 /// The visible transient popups of `target`, bottom-most first.

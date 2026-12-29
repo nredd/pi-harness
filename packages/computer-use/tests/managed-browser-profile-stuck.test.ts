@@ -1,6 +1,6 @@
 // A persistent managed browser that survives SIGKILL keeps its profile locked (#674).
 import assert from "node:assert/strict";
-import type { ChildProcess } from "node:child_process";
+import { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -73,6 +73,8 @@ beforeEach(({ onTestFinished }) => {
 });
 afterEach(async () => {
 	vi.useRealTimers();
+	// A test that failed or timed out may leave its browser running, with `kill` still stubbed.
+	for (const child of spawned.children.splice(0)) ChildProcess.prototype.kill.call(child, "SIGKILL");
 	await shutdownComputerUseSession();
 	vi.unstubAllEnvs();
 	vi.restoreAllMocks();

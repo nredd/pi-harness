@@ -113,16 +113,27 @@ test("store round-trips, replaces a state, and evicts past the newest limit", as
 });
 
 test("default cap keeps the newest 512 states", async () => {
-	const { saveStoredOutline, loadStoredOutline, OUTLINE_STORE_LIMIT, revocation, serializeOutline } = await modules();
+	const { saveStoredOutline, loadStoredOutline, outlineStoreDir, OUTLINE_STORE_LIMIT, revocation, serializeOutline } =
+		await modules();
 	assert.equal(OUTLINE_STORE_LIMIT, 512);
 	const outline = serializeOutline(outlineOf(0, 0));
-	for (let i = 0; i < 518; i++) {
-		const id = `s${i}`;
+	const save = (id) =>
 		assert.equal(saveStoredOutline(id, outline, revocation.currentDesktopProvenance({ pid: 1 }, id)), true);
+	save("s0");
+	save("s1");
+	// Each save fsyncs, so filling the store through saves costs tens of seconds on disk. Eviction reads only
+	// entry names, so plain files stand in for the 510 states between these two and the next.
+	const stamp = String(Date.now()).padStart(16, "0");
+	for (let i = 0; i < OUTLINE_STORE_LIMIT - 2; i++) {
+		const name = `${stamp}-${String(100 + i).padStart(6, "0")}-${i.toString(16).padStart(32, "0")}.json`;
+		fs.writeFileSync(`${outlineStoreDir()}/${name}`, "{}");
 	}
-	assert.equal(loadStoredOutline("s5"), undefined);
-	assert.ok(loadStoredOutline("s6"));
-	assert.ok(loadStoredOutline("s517"));
+	assert.ok(loadStoredOutline("s0"), "a full store has evicted nothing");
+	save("s2");
+	assert.equal(loadStoredOutline("s0"), undefined);
+	assert.ok(loadStoredOutline("s1"));
+	assert.ok(loadStoredOutline("s2"));
+	assert.equal(fs.readdirSync(outlineStoreDir()).length, OUTLINE_STORE_LIMIT);
 });
 
 test("unreadable or mismatched entries load as missing", async () => {

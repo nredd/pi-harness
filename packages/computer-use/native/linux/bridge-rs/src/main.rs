@@ -4401,8 +4401,8 @@ mod tests {
     async fn snapshot_parent_checks_respect_operation_deadline() {
         const CHILDREN: usize = 8;
         // Five times the snapshot deadline, so only a missing deadline reaches it, not a slow
-        // runner; `with_peer` bounds the whole test at 5 s. Unbounded, the edge checks alone
-        // take CHILDREN * 250 ms = 2 s, and the below-root scope a minute.
+        // runner; `with_peer`'s own bound is only a hang backstop. Unbounded, the edge checks
+        // alone take CHILDREN * 250 ms = 2 s, and the below-root scope a minute.
         const WATCHDOG: Duration = Duration::from_secs(3);
         with_peer(
             |peer| {

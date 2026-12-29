@@ -636,6 +636,17 @@ fn sync_dir(dir: &OwnedFd) -> io::Result<()> {
     fsync(dir).map_err(io::Error::from)
 }
 
+/// A journal home at mode 0700. The journal refuses a group-writable one, which a umask of 002
+/// would give a plain temporary directory.
+#[cfg(test)]
+pub(super) fn private_home() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -644,7 +655,7 @@ mod tests {
 
     #[test]
     fn publish_preserves_unexpected_destination_before_reservation_and_clear() {
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let mut journal = Journal::open(home.path()).unwrap();
         let binding = Binding {
             server_id: "server".into(),
@@ -676,7 +687,7 @@ mod tests {
     #[test]
     fn same_inode_semantically_equal_byte_change_is_refused() {
         use std::io::Write;
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let mut journal = Journal::open(home.path()).unwrap();
         let binding = Binding {
             server_id: "server".into(),
@@ -705,7 +716,7 @@ mod tests {
 
     #[test]
     fn identical_replacement_of_loaded_record_is_refused() {
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let mut journal = Journal::open(home.path()).unwrap();
         let binding = Binding {
             server_id: "server".into(),
@@ -735,7 +746,7 @@ mod tests {
 
     #[test]
     fn foreign_binding_never_overwrites_or_clears_record() {
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let owner = Binding {
             server_id: "a".into(),
             session_id: Some("s".into()),
@@ -779,7 +790,7 @@ mod tests {
 
     #[test]
     fn published_record_remains_named_after_directory_sync_failure() {
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let mut journal = Journal::open(home.path()).unwrap();
         let record = Record {
             version: 1,
@@ -803,7 +814,7 @@ mod tests {
 
     #[test]
     fn reconnect_cannot_settle_without_a_session_id() {
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let mut journal = Journal::open(home.path()).unwrap();
         let live = Binding {
             server_id: "x".into(),
@@ -838,7 +849,7 @@ mod tests {
 
     #[test]
     fn unsafe_directory_and_record_paths_fail_closed() {
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let dir = home.path().join(DIR);
         fs::create_dir(&dir).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
@@ -881,7 +892,7 @@ mod tests {
 
     #[test]
     fn open_removes_staging_files_left_by_another_pid_only() {
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         drop(Journal::open(home.path()).unwrap());
         let dir = home.path().join(DIR);
         let mine = std::process::id();
@@ -927,7 +938,7 @@ mod tests {
 
     #[test]
     fn a_closed_journal_frees_the_slot_while_a_starting_process_has_its_lock_open() {
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let journal = Journal::open(home.path()).unwrap();
         // A process that another thread is starting has this copy until it execs.
         let copy = journal._lock.0.try_clone().unwrap();
@@ -938,7 +949,7 @@ mod tests {
 
     #[test]
     fn a_contended_open_leaves_another_helpers_staging_files_alone() {
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let holder = Journal::open(home.path()).unwrap();
         let name = ".stage-1-0123456789abcdef0123456789abcdef";
         let path = home.path().join(DIR).join(name);
@@ -1003,7 +1014,7 @@ mod tests {
         assert!(!is_clean_absolute(Path::new("/tmp/../etc")));
         assert!(is_clean_absolute(Path::new("/tmp/x")));
 
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         drop(Journal::open(home.path()).unwrap());
         let dir = home.path().join(DIR);
         let path = dir.join(RECORD);

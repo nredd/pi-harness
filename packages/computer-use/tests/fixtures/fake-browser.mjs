@@ -8,6 +8,9 @@
 // `FAKE_BROWSER_IGNORE_SIGTERM=1` makes it ignore SIGTERM, like a browser that hangs on quit.
 // `FAKE_BROWSER_NO_CDP=1` holds the port with a plain TCP listener that never answers CDP, so a
 // launch waits until it is aborted.
+// It exits `$FAKE_BROWSER_ORPHAN_MS` (default 10 s) after losing its parent: a test process that is killed, or
+// torn down after a failed test, never runs the bridge's exit hook. The delay lets a test of that hook still
+// see a browser the hook failed to kill. `$FAKE_BROWSER_OWNER_PID` names the parent; see `support/setup.mjs`.
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -17,6 +20,16 @@ if (process.env.FAKE_BROWSER_IGNORE_SIGTERM === "1")
 	process.on("SIGTERM", () => {
 		if (process.env.FAKE_BROWSER_SIGTERM_LOG) fs.writeFileSync(process.env.FAKE_BROWSER_SIGTERM_LOG, "SIGTERM");
 	});
+const owner = Number(process.env.FAKE_BROWSER_OWNER_PID || process.ppid);
+const orphanMs = Number(process.env.FAKE_BROWSER_ORPHAN_MS || 10_000);
+const watch = setInterval(
+	() => {
+		if (process.ppid === owner) return;
+		clearInterval(watch);
+		setTimeout(() => process.exit(1), orphanMs);
+	},
+	Math.min(orphanMs, 1_000),
+);
 const arg = (/** @type {string} */ name) =>
 	process.argv.find((value) => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const port = Number(arg("remote-debugging-port"));

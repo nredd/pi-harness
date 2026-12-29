@@ -58,6 +58,15 @@ export function boundedInteger(value: unknown, max: number, min = 0): number | u
 }
 
 /**
+ * A helper count, index, pixel size or version as rendered: the helper chooses it, so only a number reaches the text.
+ * @param value The value as the helper sent it.
+ * @returns The value if it is a non-negative safe integer, else `unknown`.
+ */
+export function renderedCount(value: unknown): number | string {
+	return boundedInteger(value, Number.MAX_SAFE_INTEGER) ?? "unknown";
+}
+
+/**
  * A posted count and its noun as rendered.
  * @param count The count as the helper sent it.
  * @param noun The singular noun counted.
@@ -96,7 +105,7 @@ export function renderedText(text: unknown, max = MAX_TITLE_CHARS): string {
 }
 
 /**
- * An outline element field as rendered.
+ * An outline element field, or other text as long as one (app name or id, URL, error message), as rendered.
  * @param text The field as the helper or page sent it.
  * @returns The text as `renderedText` gives it, under the element bound.
  */
@@ -243,8 +252,10 @@ export function scrollReport(
 		const after = percent(position.after);
 		if (before !== undefined && after !== undefined) {
 			const name = `${axis === "x" ? "horizontal" : "vertical"} position`;
-			// A provider may queue the write, so an unchanged read-back does not show the view stayed.
-			if (step.outcome === "unknown" && before === after) still.push(`${name} ${before}%`);
+			// A provider may queue the write, so a read-back still at the start of an asked move does not show the
+			// view stayed. Raw values: the step's `unknown` can come from the other axis.
+			const unread = position.written !== position.before && position.after === position.before;
+			if (step.outcome === "unknown" && unread) still.push(`${name} ${before}%`);
 			else moved.push(`${name} ${before}% to ${after}%`);
 		}
 		const left = boundedInteger(

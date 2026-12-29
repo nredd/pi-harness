@@ -1,6 +1,6 @@
 import { type LookResponse, parseLookResponse } from "../../outline.ts";
 import { assertPlatformArchitecture } from "../architecture.ts";
-import { toBoolean, toFiniteNumber, toOptionalString } from "../coerce.ts";
+import { renderedCount, toBoolean, toFiniteNumber, toOptionalString } from "../coerce.ts";
 import type {
 	BrowserAppIdentity,
 	ComputerUsePlatformBackend,
@@ -169,7 +169,7 @@ async function ensureReady(
 	const diagnostics = await linuxHelper.command<any>("diagnostics", {}, { signal, timeoutMs: 5_000 });
 	if (diagnostics?.protocolVersion !== LINUX_HELPER_PROTOCOL_VERSION) {
 		throw new Error(
-			`Linux helper protocol mismatch: expected ${LINUX_HELPER_PROTOCOL_VERSION}, got ${diagnostics?.protocolVersion ?? "unknown"}. Restart Pi to use the installed helper.`,
+			`Linux helper protocol mismatch: expected ${LINUX_HELPER_PROTOCOL_VERSION}, got ${renderedCount(diagnostics?.protocolVersion)}. Restart Pi to use the installed helper.`,
 		);
 	}
 	assertPlatformArchitecture("Linux", diagnostics);

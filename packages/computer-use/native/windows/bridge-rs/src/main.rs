@@ -1395,9 +1395,39 @@ fn act_on_ref(
     // UIA delivery below resolves its element again and refuses it unless the window
     // is still the observed instance after that resolution; a scroll resolves once
     // and rechecks identity and instance before every step or position write.
-    live_ref_target(&element, record.instance)?;
-    #[cfg(windows)]
-    input::admit_target(element.hwnd, record.instance)?;
+    let lookup = || {
+        live_ref_target(&element, record.instance)?;
+        #[cfg(windows)]
+        input::admit_target(element.hwnd, record.instance)?;
+        Ok(())
+    };
+    if parsed.action == "scroll" {
+        let delta = |name| {
+            parsed
+                .params
+                .get(name)
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+        };
+        let scrolled = timed_scroll(
+            [delta("scrollX"), delta("scrollY")],
+            Instant::now,
+            lookup,
+            || {
+                windows_bridge::uia::scroller(
+                    element.hwnd,
+                    record.instance,
+                    &element.runtime_id,
+                    &element.automation_id,
+                )
+            },
+        )?;
+        return match scrolled {
+            Some(response) => Ok(response),
+            None => coordinate_fallback(args, parsed, &element, record.instance),
+        };
+    }
+    lookup()?;
     match parsed.action.as_str() {
         "press" | "click" => click_ref(
             parsed,
@@ -1430,45 +1460,6 @@ fn act_on_ref(
                 windows_bridge::uia::SetTextResult::NoPattern => {
                     coordinate_fallback(args, parsed, &element, record.instance)
                 }
-            }
-        }
-        "scroll" => {
-            let sx = parsed
-                .params
-                .get("scrollX")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
-            let sy = parsed
-                .params
-                .get("scrollY")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
-            if INPUT_CLOSED.load(Ordering::Acquire) {
-                return Err(cancelled());
-            }
-            let (spent, started) = (SCROLL_SPENT.get(), Instant::now());
-            let scrolled = windows_bridge::uia::scroller(
-                element.hwnd,
-                record.instance,
-                &element.runtime_id,
-                &element.automation_id,
-            )
-            .and_then(|scroller| {
-                scroller
-                    .map(|scroller| {
-                        scroll_ref(
-                            &scroller,
-                            [sx, sy],
-                            || spent + started.elapsed(),
-                            || INPUT_CLOSED.load(Ordering::Acquire),
-                        )
-                    })
-                    .transpose()
-            });
-            SCROLL_SPENT.set(spent + started.elapsed());
-            match scrolled? {
-                Some(response) => Ok(response),
-                None => coordinate_fallback(args, parsed, &element, record.instance),
             }
         }
         _ => coordinate_fallback(args, parsed, &element, record.instance),
@@ -1517,6 +1508,33 @@ const SCROLL_STEP_BUDGET: Duration = Duration::from_secs(5);
 thread_local! {
     /// Stepping time the current request has used; reset as each request starts.
     static SCROLL_SPENT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// Scroll a ref by `scroll_ref` on the request's scroll time, or return `None` when it has
+/// no `ScrollPattern`. The clock starts before `lookup`, the action's first element lookup,
+/// so a slow provider's searches count against `SCROLL_STEP_BUDGET`.
+fn timed_scroll<T: ScrollTarget>(
+    requested: [f64; 2],
+    now: impl Fn() -> Instant,
+    lookup: impl FnOnce() -> Result<(), ProtocolError>,
+    scroller: impl FnOnce() -> Result<Option<T>, ProtocolError>,
+) -> Result<Option<Value>, ProtocolError> {
+    let (spent, started) = (SCROLL_SPENT.get(), now());
+    let elapsed = || spent + now().saturating_duration_since(started);
+    let scrolled = lookup().and_then(|()| {
+        if INPUT_CLOSED.load(Ordering::Acquire) {
+            return Err(cancelled());
+        }
+        scroller()?
+            .map(|target| {
+                scroll_ref(&target, requested, elapsed, || {
+                    INPUT_CLOSED.load(Ordering::Acquire)
+                })
+            })
+            .transpose()
+    });
+    SCROLL_SPENT.set(elapsed());
+    scrolled
 }
 
 /// Whether one UIA press pattern invocation can stand for the click.
@@ -3110,6 +3128,28 @@ mod tests {
         }
     }
 
+    impl ScrollTarget for &FakeScroll {
+        fn axis(&self, vertical: bool) -> Result<Option<ScrollAxis>, ProtocolError> {
+            (**self).axis(vertical)
+        }
+
+        fn check(&self) -> Result<(), ProtocolError> {
+            (**self).check()
+        }
+
+        fn scroll(&self, x: f64, y: f64) -> Result<(), ProtocolError> {
+            (**self).scroll(x, y)
+        }
+
+        fn set_percent(&self, x: Option<f64>, y: Option<f64>) -> Result<(), ProtocolError> {
+            (**self).set_percent(x, y)
+        }
+
+        fn percent(&self, vertical: bool) -> Option<f64> {
+            (**self).percent(vertical)
+        }
+    }
+
     impl ScrollTarget for FakeScroll {
         fn axis(&self, vertical: bool) -> Result<Option<ScrollAxis>, ProtocolError> {
             self.reads.borrow_mut().push(vertical);
@@ -3338,6 +3378,96 @@ mod tests {
         assert!(stops_batch(&later));
     }
 
+    /// Run `targets` as one batch of long ref scrolls down whose every element lookup takes
+    /// `lookup`, on the request's scroll time.
+    fn scroll_batch(
+        targets: &[FakeScroll],
+        lookup: Duration,
+    ) -> Result<(Value, ()), ProtocolError> {
+        let _admission = ADMISSION_TEST_LOCK.lock().unwrap();
+        SCROLL_SPENT.set(Duration::ZERO);
+        let (epoch, clock) = (Instant::now(), Cell::new(Duration::ZERO));
+        let actions = vec![json!({}); targets.len()];
+        let mut next = targets.iter();
+        run_batch(
+            &actions,
+            |_| {
+                let target = next.next().unwrap();
+                let scrolled = timed_scroll(
+                    [0.0, 1_000.0],
+                    || epoch + clock.get(),
+                    || {
+                        clock.set(clock.get() + lookup);
+                        Ok(())
+                    },
+                    || Ok(Some(target)),
+                )?;
+                Ok(scrolled.unwrap())
+            },
+            || Ok(()),
+        )
+    }
+
+    fn moving_target() -> FakeScroll {
+        let mut target = FakeScroll::new(Ok(None), axis(10.0, 0.0));
+        target.after[1] = Some(100.0);
+        target
+    }
+
+    /// The first action's lookup alone is within the budget; both together are past it.
+    #[test]
+    fn scroll_time_from_each_lookup_carries_to_the_next_action_of_a_batch() {
+        let targets = [moving_target(), moving_target(), moving_target()];
+        let (response, ()) = scroll_batch(&targets, SCROLL_STEP_BUDGET * 3 / 5).unwrap();
+        assert_eq!(response["stoppedAt"], 1);
+        assert_eq!(response["outcome"], "unknown");
+        assert_eq!(response["steps"][0]["outcome"], "worked");
+        assert_eq!(
+            response["steps"][1]["error"]["code"],
+            "input_deadline_expired"
+        );
+        assert_eq!(response["steps"][1]["evidence"]["unmovedScrollY"], 1_000);
+        let writes: Vec<_> = targets.iter().map(|t| t.writes.borrow().len()).collect();
+        assert_eq!(writes, [1, 0, 0]);
+    }
+
+    #[test]
+    fn a_refused_position_write_stops_the_batch() {
+        for refused in [0, 1] {
+            let mut targets = [moving_target(), moving_target(), moving_target()];
+            targets[refused].refuse_after = Some(0);
+            let (response, ()) = scroll_batch(&targets, Duration::ZERO).unwrap();
+            assert_eq!(response["stoppedAt"], refused);
+            // Only a refused first step leaves the whole batch without effect.
+            let outcome = ["didnt", "unknown"][refused];
+            assert_eq!(response["outcome"], outcome);
+            assert_eq!(response["steps"][refused]["outcome"], "didnt");
+            assert_eq!(response["steps"][refused]["error"]["code"], "root_stale");
+            assert_eq!(response["performed"]["actionCount"], refused + 1);
+            let writes: Vec<_> = targets.iter().map(|t| t.writes.borrow().len()).collect();
+            assert_eq!(writes, [refused, 0, 0]);
+        }
+    }
+
+    /// A lookup that fails ends the action, and its time still counts.
+    #[test]
+    fn a_failed_lookup_keeps_its_scroll_time_and_reads_no_pattern() {
+        SCROLL_SPENT.set(Duration::ZERO);
+        let (epoch, clock) = (Instant::now(), Cell::new(Duration::ZERO));
+        let error = timed_scroll(
+            [0.0, 90.0],
+            || epoch + clock.get(),
+            || {
+                clock.set(Duration::from_secs(2));
+                Err(ProtocolError::new("gone", ErrorCode::StaleRef))
+            },
+            || -> Result<Option<&FakeScroll>, ProtocolError> { panic!("read the pattern") },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::StaleRef);
+        assert_eq!(SCROLL_SPENT.get(), Duration::from_secs(2));
+    }
+
     /// A check that fails once a step was posted makes the delivery uncertain.
     #[test]
     fn a_refusal_between_ref_scroll_steps_is_uncertain() {
@@ -3395,6 +3525,12 @@ mod tests {
         assert_eq!(
             one_axis.scroll_by(500.0, 90.0).unwrap(),
             fixture["unscrollableAxis"]["reply"]
+        );
+        let mut at_end = FakeScroll::new(Ok(None), axis(10.0, 100.0));
+        at_end.after[1] = Some(100.0);
+        assert_eq!(
+            at_end.scroll_by(500.0, 10_000.0).unwrap(),
+            fixture["unscrollableAxisAtEnd"]["reply"]
         );
     }
 

@@ -1436,14 +1436,15 @@ mod native {
                     if !native.0.is_null() && nearest.get().is_none() {
                         nearest.set(Some(native.0 as isize));
                     }
-                    // A popup of the window reads keys for it; text still needs the window.
-                    Ok(native.0.is_null()
-                        || in_window(native)
-                        || input == Keyboard::Keys && {
-                            // SAFETY: plain Win32 read of a borrowed HWND.
-                            let popup = unsafe { GetAncestor(native, GA_ROOT) };
-                            crate::window::owned_popup(hwnd, popup.0 as isize)
-                        })
+                    Ok(crate::guard::focus_stays_within(
+                        hwnd,
+                        native.0 as isize,
+                        input,
+                        // SAFETY: plain Win32 read of a borrowed HWND.
+                        |_| unsafe { GetAncestor(native, GA_ROOT) }.0 as isize,
+                        || crate::window::content_pid(hwnd),
+                        crate::window::top_level,
+                    ))
                 },
             )?;
             if !inside {

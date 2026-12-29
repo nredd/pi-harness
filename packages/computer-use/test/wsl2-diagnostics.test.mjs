@@ -952,19 +952,8 @@ test("WSL abort after send retains the lease; queue overflow cannot deliver work
 		await client.command("echo");
 		const controller = new AbortController();
 		const pending = client.command("hang", {}, { signal: controller.signal });
-		// Wait for acquisition, not an assumed host startup delay.
-		for (let attempt = 0; attempt < 100; attempt++) {
-			if (
-				await stat(config.lock).then(
-					() => true,
-					() => false,
-				)
-			)
-				break;
-			await new Promise((resolve) => setTimeout(resolve, 5));
-		}
-		// The client has acquired the lock, then resumed into its send microtask.
-		await new Promise((resolve) => setImmediate(resolve));
+		// The lease directory exists before the request is written, so wait for the frame itself.
+		await vi.waitFor(() => assert.equal(spawnFault.frames.at(-1).cmd, "hang"));
 		controller.abort();
 		await assert.rejects(pending, /retained/);
 		assert.ok((await stat(config.lock)).isDirectory());
@@ -1326,7 +1315,11 @@ test("Linux backend and find_roots explain empty windows under WSL2", async () =
 	vi.resetModules();
 	const tempDir = makeTestTempDir("pi-computer-use-wsl2-", onTestFinished);
 	const fakeHelper = path.join(tempDir, "linux-bridge");
-	process.env.PI_COMPUTER_USE_LINUX_HELPER_PATH = fakeHelper;
+	// An operator's user config or environment may enable `wsl_host`, which replaces the Linux backend under test.
+	onTestFinished(() => vi.unstubAllEnvs());
+	vi.stubEnv("PI_CODING_AGENT_DIR", path.join(tempDir, "agent"));
+	vi.stubEnv("PI_COMPUTER_USE_WSL_HOST", "");
+	vi.stubEnv("PI_COMPUTER_USE_LINUX_HELPER_PATH", fakeHelper);
 	const { LINUX_REQUIRED_HELPER_FEATURES } = await import("../src/platform/linux/helper.ts");
 	await fs.writeFile(
 		fakeHelper,

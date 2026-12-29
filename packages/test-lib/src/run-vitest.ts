@@ -95,7 +95,7 @@ export function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
 			copyFileSync(env.PI_TEST_BRIDGE, fakeExecutable);
 			chmodSync(fakeExecutable, 0o755);
 		}
-		mkdirSync(temp);
+		mkdirSync(temp, { mode: 0o700 });
 		const result = spawnSync(
 			engine === "node" ? process.execPath : "bun",
 			[

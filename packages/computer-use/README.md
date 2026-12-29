@@ -170,7 +170,8 @@ drop-down with `Alt+F`, shows from the fixture's own state that `Down` and `Esca
 running a command, and that `typeText` is refused with nothing typed. A context-menu case (`#2081`) opens a
 `TrackPopupMenu` menu by right click, reads its items on the `menu` root, chooses one with `Down` and `Enter` and one
 by ref, dismisses it with `Escape`, and refuses `typeText`. An owned-popup case clicks a popup of the fixture and is
-refused (`occluded_target`) on a second process's popup naming the fixture as owner. A XAML flyout is not built into the
+refused (`occluded_target`) on a second process's popup naming the fixture as owner. A click-through case shows that
+the window takes a click under a layered, transparent popup, its own or that second process's. A XAML flyout is not built into the
 fixture. Mixed-DPI negative-origin multi-monitor desktop
 verification remains **NOT RUN**.
 
@@ -244,7 +245,9 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   belong to the window's process or to the process of the window holding keyboard focus inside it (a frame-hosted
   app's content). All of that is read again at each check. Any process can name another's window as owner, so a
   popup of another process over the window is still `occluded_target`, and `blockedApps` applies to a popup's
-  executable as to any other. A dialog (`#32770` or `WS_EX_DLGMODALFRAME`) is not a popup, captioned or not. The
+  executable as to any other. A dialog (`#32770` or `WS_EX_DLGMODALFRAME`) is not a popup, captioned or not. Nor is
+  a popup that clicks pass through (`WS_EX_LAYERED` with `WS_EX_TRANSPARENT`, such as a tooltip): the window image
+  leaves it out, and pointer input there goes by what lies beneath it. The
   window image draws each popup, clipped to the window's frame and without its black margin. Pointer input, and
   `keypress` by ref, follow what the image of the act's look showed at the point. Where it painted a popup, the topmost
   one there must still be at the point, as the same window at the same place and size: if it closed, moved or was
@@ -390,10 +393,11 @@ over 1 or a right or middle `button`):
     position, and one delta is at least the element's width or height on that axis. It covers all of those axes and
     reads each back once; an unreadable one has no `after`. The outcome is `worked` only when every requested axis
     moved toward its request, or was at that end and still is; otherwise `unknown`.
-  - The line steps of one request's ref scrolls run for 5 s in all, counting the element lookup but not the
-    live-target check before it: a scroll cut short adds `evidence.deliveredUnits` and the error
+  - The line steps of one request's ref scrolls run for 5 s in all, counting each action's element lookups from the
+    first one, its live-target check: a scroll cut short adds `evidence.deliveredUnits` and the error
     `input_deadline_expired`, which stops the transaction. A position write due after that time is not made and stops
-    it the same way, with `deliveredUnits: 0` and the whole request left.
+    it the same way, with `deliveredUnits: 0` and the whole request left. Each action still posts its
+    first line step, so a scroll of one step is never stopped by this limit.
   - A requested axis the element cannot scroll is reported as not scrolled. When it can scroll none of them, the act
     is refused with `invalid_request` and nothing changes: target the scrolling container.
   - The element is looked up once. Its identity, enabled and offscreen state, the window and shutdown are checked
@@ -518,8 +522,10 @@ Each is built from fixed wording and these `evidence` fields; a value of another
 | `400 px down not scrolled.` | `unmovedScrollX`, `unmovedScrollY`: whole pixels, positive right and down, up to 10000 either way |
 | `scroll sent; movement not confirmed.` | `outcome` `unknown` and none of the above |
 
-Sentences that apply to one action share its line. When the outcome is `unknown`, an axis whose `before` and `after`
-read the same shows as `vertical position 0%; movement not confirmed.`, because a queued write can read back stale.
+Sentences that apply to one action share its line. When the outcome is `unknown`, an axis asked to move (`written`
+differs from `before`) whose `after` still equals `before`, on the raw values, shows as
+`vertical position 0%; movement not confirmed.`, because a queued write can read back stale. Any other read-back shows
+as `12% to 57%`, also for an axis already at its end.
 
 The last line also needs a step that did not stop, reported no error and no uncertain delivery (no `evidence.error`
 either) and whose `deliveredUnits` is not 0. Any other step needs a `deliveredUnits` count of at least 2, since 1 is
@@ -848,26 +854,41 @@ Current native bridge limits (all three remain conservative today):
 
 ## Text from apps, pages and helpers
 
-An app, a page or a helper chooses the result text listed here. It is cut to a bound and cannot start a line of its
-own (#2057, #2080, #2070, #2085):
+An app, a page or a helper chooses the result and error text listed here. It cannot start a line of its own, and each
+text has a bound, `evaluate_browser` values excepted (#2057, #2080, #2070, #2085, #2086):
 
-- Quoted text (element labels, values and identifiers, change-line fields, the `find_roots` browser-page title) is a
-  JSON string literal, so a line break reads `\n`; U+0085, U+2028, U+2029 and the other C1 controls read `\uXXXX`
-- In unquoted text (roles, subroles, actions, titles, app names, URLs, console entries) and in the note header, note
-  labels, browser result title and the titles of root-change lines, successor and modal notes (quoted after the
-  collapse), each run of control characters (U+2028 and U+2029 included) collapses to one space
+- Quoted text (element labels, values and identifiers, change-line fields, the `find_roots` browser-page title, the
+  `evaluate_browser` value) is JSON, so a line break inside a string reads `\n`; U+0085, U+2028, U+2029 and the other
+  C1 controls read `\uXXXX`
+- In unquoted text (roles, subroles, actions, titles, app names and ids, URLs, console entries, helper and CDP error
+  messages) and in the note header, note labels, browser result title and the titles of root-change lines, successor
+  and modal notes (quoted after the collapse), each run of control characters (U+2028 and U+2029 included) collapses
+  to one space
+- A count, index, pixel size or version a helper reports is shown only if it is a non-negative integer, and `unknown`
+  otherwise; `desktop_screenshot` frame coordinates are rounded to numbers, and a macOS helper protocol number is
+  truncated to an integer, `0` if it is not a number
+- A CDP page whose target id has such characters is not listed, since the id is also its identity
 
-Text without such characters and within its bound is shown as before. `details` is not rewritten, except
-`details.matches[].path` of `search_ui`, which is the rendered path, `details.renderedOutline`, which is the rendered
-outline, and `details.note.regions[].label`. An `@o` continuation page starts at a byte
-offset, so it can begin in the middle of one of these lines.
+Text without such characters and within its bound is shown as before, and messages the extension itself writes over
+several lines keep them. `details` is not rewritten, except `details.matches[].path` of `search_ui`, which is the
+rendered path, `details.renderedOutline`, which is the rendered outline, `details.note.regions[].label`, and helper
+and CDP error messages, which are rewritten as they are received.
+
+Two results are content and keep their line breaks: `read_text` of an element, and the text `desktop_input`
+`readClipboard` returns between its `<clipboard>` tags. An `@o` continuation page is the stored bytes from the
+requested offset, so it can begin in the middle of one of the lines above. A header line before the page would not
+change that, and a marker on its first line would change the bytes paging returns.
 
 | Text | Where | Bound (characters) |
 | --- | --- | --- |
 | App and window titles | `observe_ui` summary and drift error; `act_ui` summary, root-change lines, successor and modal notes; the ambiguous-window error of macOS and Linux | 240 |
 | Root app name, title, kind and native ref; browser-page title and URL | `find_roots` lines | 1048576 |
+| App name and id | `app_blocked` and browser-use refusals; `desktop_input` `activateApp` | 1048576 |
+| Linux `x11Pairing` status | `read_text` refusal | 240 |
+| Helper and CDP error messages, CDP target URL, macOS helper executable path, Linux release journal | errors of every tool, `desktop_input` and `desktop_screenshot` included | 1048576 |
+| Performed action name | `desktop_input` | 1048576 |
 | Note header title and note labels, browser result line title | `observe_ui`, `act_ui`, `search_ui` | 512 |
-| Follow-up observation's error message | `act_ui` | 1024 |
+| Follow-up observation's error message | `act_ui`, `wait_for` | 1024 |
 | Element role, subrole, actions, identifier, label and value | outline, control and diff lines of `observe_ui`, `act_ui` and `wait_for`; `search_ui`, `expand_ui`, `inspect_ui`; the unadvertised-action error | 1048576 |
 | Browser console level and text, one line per entry | `act_ui` and `observe_ui` of a desktop Chrome-family window | 240 (level), 1024 (text) |
 

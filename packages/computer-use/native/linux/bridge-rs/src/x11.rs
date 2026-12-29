@@ -2545,6 +2545,7 @@ fn capture_err(e: impl std::fmt::Display) -> ProtocolError {
 
 #[cfg(test)]
 mod tests {
+    use super::release_journal::private_home;
     use super::*;
     use crate::testing::RecordingSink;
     use std::cell::RefCell;
@@ -3606,7 +3607,7 @@ mod tests {
     }
 
     pub(super) fn journal_fixture() -> (tempfile::TempDir, Binding, Journal) {
-        let home = tempfile::tempdir().unwrap();
+        let home = private_home();
         let binding = Binding {
             server_id: "test-server".into(),
             session_id: Some("test-session".into()),
