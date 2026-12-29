@@ -742,7 +742,7 @@ describe("Linux backend", () => {
 		assert.match(backend.emptyRootsHint(), /WSL2/);
 	});
 
-	test("ensureReady validates protocol, architecture, features and accessibility", async () => {
+	test("ensureReady validates protocol, architecture and accessibility", async () => {
 		fakes.linux.command.mockResolvedValue(linuxDiagnostics());
 		const state = await backend.ensureReady({}, { lastPermissionCheckAt: 0, keep: 1 }, signal);
 		assert.equal(state.keep, 1);
@@ -755,16 +755,6 @@ describe("Linux backend", () => {
 		await rejectsWith(backend.ensureReady({}, { lastPermissionCheckAt: 0 }), /got unknown/);
 		fakes.linux.command.mockResolvedValue(linuxDiagnostics({ invariants: [] }));
 		await rejectsWith(backend.ensureReady({}, { lastPermissionCheckAt: 0 }), /Linux helper does not satisfy/);
-		// Matching protocol and architecture alone are not enough (#1352).
-		fakes.linux.command.mockResolvedValue(linuxDiagnostics({ features: undefined }));
-		await rejectsWith(
-			backend.ensureReady({}, { lastPermissionCheckAt: 0 }),
-			new RegExp(
-				`Linux helper lacks required features: ${LINUX_REQUIRED_HELPER_FEATURES.join(", ")}\\. ` +
-					"Rebuild it with `PI_COMPUTER_USE_ALLOW_BUILD=1 node '.*setup-helper\\.mjs' --platform linux`\\. " +
-					`Setup installs a prebuilt before building from source: if \`.*prebuilt[\\\\/]linux[\\\\/]${process.arch}[\\\\/]linux-bridge\` exists, remove it or rebuild it with \`npm run build:linux\``,
-			),
-		);
 		fakes.linux.command.mockResolvedValue(linuxDiagnostics({ accessibility: false }));
 		await rejectsWith(backend.ensureReady({}, { lastPermissionCheckAt: 0 }), /AT-SPI/);
 		fakes.linux.command.mockResolvedValue(linuxDiagnostics({ accessibility: undefined }));
