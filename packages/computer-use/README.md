@@ -893,8 +893,7 @@ text has a bound, `evaluate_browser` values excepted (#2057, #2080, #2070, #2085
 - In unquoted text (roles, subroles, actions, titles, app names and ids, URLs, note labels, console entries, helper and
   CDP error messages), each run of control characters (U+2028 and U+2029 included) collapses to one space
 - A count, index, pixel size or version a helper reports is shown only if it is a non-negative integer, and `unknown`
-  otherwise; `desktop_screenshot` frame coordinates are rounded to numbers, and a macOS helper protocol number is
-  truncated to an integer, `0` if it is not a number
+  otherwise; `desktop_screenshot` frame coordinates are rounded to numbers
 - A CDP page whose target id has such characters is not listed, since the id is also its identity
 
 Text without such characters and within its bound is shown as before, and messages the extension itself writes over
