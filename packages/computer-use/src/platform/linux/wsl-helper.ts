@@ -120,9 +120,14 @@ export class WslHelperClient implements WindowsHelperTransport {
 
 	constructor(private readonly config: WslHostHelperConfig) {}
 
-	/** Validate the explicit file and digest; never provision or repair the Windows host. */
+	/**
+	 * Validate the explicit file and digest before the helper starts; never provision or repair the Windows host.
+	 * A started helper is not verified again: `process` starts one per client and `dispose` is terminal, so the
+	 * file is never executed again, and hashing it over the host mount takes about a second.
+	 */
 	async ensureInstalled(signal?: AbortSignal): Promise<void> {
 		this.check(signal);
+		if (this.child) return;
 		const deadline = AbortSignal.timeout(5_000);
 		const combined = AbortSignal.any([deadline, this.lifetime.signal, ...(signal ? [signal] : [])]);
 		await bounded(this.verifyInstalled(combined), combined);

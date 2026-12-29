@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { truncateSync } from "node:fs";
-import fs, { chmod, mkdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import fs, { chmod, mkdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { makeOwnedTempDir, makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test, vi } from "vitest";
@@ -902,7 +902,84 @@ test("WSL provenance refuses changed, linked and nonexecutable helpers before sp
 		} finally {
 			invalid.dispose();
 		}
+		assert.equal(spawnFault.children.length, 0);
+		await assert.rejects(stat(config.lock), { code: "ENOENT" });
 	});
+});
+
+/** Replace the helper file the way Windows permits while it runs: rename it aside and write a different one. */
+async function swapHelper(config, source = fixture) {
+	await rename(config.path, `${config.path}.old`);
+	await writeFile(config.path, `${source}\n// swapped`, { mode: 0o700 });
+}
+
+test("WSL verifies the helper once per process and refuses a swapped one at the next start", async () => {
+	await withClient(async (client, config) => {
+		const actual = await vi.importActual("node:fs/promises");
+		let verifications = 0;
+		fsFault.realpath = (...args) => {
+			verifications++;
+			return actual.realpath(...args);
+		};
+		const next = fixtureClient(new WslHelperClient(config));
+		try {
+			const first = await client.command("echo");
+			await swapHelper(config);
+			await client.ensureInstalled();
+			assert.equal((await client.command("echo")).pid, first.pid);
+			assert.equal(verifications, 1);
+			await assert.rejects(next.command("echo"), /SHA-256 mismatch/);
+			assert.equal(spawnFault.children.length, 1);
+		} finally {
+			fsFault.realpath = undefined;
+			next.dispose();
+		}
+	});
+});
+
+test("a queued WSL request never starts a swapped helper", async () => {
+	await withClient(async (client, config) => {
+		await client.command("echo");
+		await mkdir(config.lock);
+		const actual = await vi.importActual("node:fs/promises");
+		let attempts = 0;
+		fsFault.mkdir = (...args) => {
+			attempts++;
+			return actual.mkdir(...args);
+		};
+		try {
+			const queued = client.command("echo").catch((error) => error);
+			await vi.waitFor(() => assert.ok(attempts > 0));
+			await swapHelper(config);
+			client.child.kill("SIGKILL");
+			await vi.waitFor(() => assert.equal(client.child, undefined));
+			await rm(config.lock, { recursive: true });
+			assert.match((await queued).message, /aborted|closed/);
+			assert.equal(spawnFault.children.length, 1);
+		} finally {
+			fsFault.mkdir = undefined;
+		}
+	});
+});
+
+test("a recycled WSL transport verifies the helper again", async () => {
+	const source = fixture.replace(
+		"if (r.cmd === 'wrongId') reply.id = 'foreign';",
+		"if (r.cmd === 'listRoots') reply.result = { roots: [], complete: true };\n if (r.cmd === 'wrongId') reply.id = 'foreign';",
+	);
+	await withClient(async (_client, config) => {
+		const backend = createWslWindowsBackend(config);
+		try {
+			assert.deepEqual(await backend.listRoots({}), []);
+			await swapHelper(config, source);
+			assert.deepEqual(await backend.listRoots({}), []);
+			await backend.shutdown?.();
+			await assert.rejects(backend.listRoots({}), /SHA-256 mismatch/);
+			assert.equal(spawnFault.children.length, 1);
+		} finally {
+			await backend.shutdown?.();
+		}
+	}, source);
 });
 
 test("WSL bounds requests and deadlines before execution", async () => {
