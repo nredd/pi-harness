@@ -123,13 +123,11 @@ command above and `harness-config`, or your dotfiles update), then restart Pi.
 The helper must also advertise `read-only-session-diagnostics-v1`
 and report a nonzero process and session, `WinSta0`, the `Default` input desktop and a nonzero
 integrity level before UI commands. Those sampled diagnostics are advisory and can become stale:
-they never authorize an action in place of action-time guards. Guarded host mutations (`look`,
-`screenshot`, `focusWindow`, `act`, `actBatch` and `openBrowserLocation`) require diagnostics to
-also advertise `effect-time-blocklist-v1` and forward `effectiveWindowsBlockedApps()` on every
-non-read-only command (overwriting caller-supplied `blockedApps` values). Helpers without
-`effect-time-blocklist-v1` still serve read-only commands (`diagnostics`, `listRoots`, `uiaReadText`
-and `uiaWaitFor`) and refuse mutations with `wsl_blocklist_forwarding_unavailable` without
-retaining the lease. Keep helper and lease parents owner-controlled. Hashing is not Authenticode
+they never authorize an action in place of action-time guards. Every
+[non-read-only command](#windows-native-helper-safety) requires diagnostics to also advertise
+`effect-time-blocklist-v1` and forwards `effectiveWindowsBlockedApps()` (overwriting caller-supplied
+`blockedApps` values). Helpers without `effect-time-blocklist-v1` still serve the read-only commands
+and refuse every other with `wsl_blocklist_forwarding_unavailable` without retaining the lease. Keep helper and lease parents owner-controlled. Hashing is not Authenticode
 and does not protect against same-user replacement between verification and execution. CI cannot opt in.
 
 A refused host command surfaces as `WSL host helper command failed (<code>).`. The code is shown
@@ -388,8 +386,8 @@ over 1 or a right or middle `button`):
   (`evidence.postedWheel` reports the wheel data).
 - The wheel data is posted one notch per event, vertical axis first and the remainder of an axis last, at most 100
   events per axis. The target must still own the point before each event; before each event after the first, the
-  pointer must also still be there, the helper not be shutting down and less than 2 s have passed (so that one scroll does
-  not hold the pointer and the input lease past the five seconds another session waits for it). A scroll stopped
+  pointer must also still be there, the helper not be shutting down and less than 2 s have passed: that bounds one pointer
+  scroll's wheel loop from its first event. A scroll stopped
   short reports what it posted and [what is left](#scroll-deltas), with `occluded_target`, `coordinate_blocked` (the
   pointer moved) or `input_deadline_expired`. A replaced window or a shutdown between events ends the act as
   uncertain.
@@ -421,7 +419,8 @@ uncertain, without a reply: `openBrowserLocation` cut short after typing, and a 
 its Alt hint. What this cannot cover: a UIA call or input already handed to Windows may still take effect, an abort
 stops only the client's waiting, and a request the helper reads more than 1.5 s late gets a deadline that late.
 Nothing posts or writes without a deadline: every command except the read-only ones (`diagnostics`,
-`listRoots`/`listWindows`, `uiaReadText`/`axReadText`, `uiaWaitFor`/`axWaitFor`) needs a budget. The helper refuses
+`listRoots`/`listWindows`, `uiaReadText`/`axReadText`, `uiaWaitFor`/`axWaitFor`; only the helper knows the aliases
+`listWindows`, `axReadText` and `axWaitFor`) needs a budget. The helper refuses
 any other, an unknown one too, with `invalid_request` when `budgetMs` is missing or unusable, so an older client can
 only read. It advertises `request-deadline-v1`, and both clients refuse a
 helper without it: the native one sends none of those commands (`helper_capability_missing`; rebuild with

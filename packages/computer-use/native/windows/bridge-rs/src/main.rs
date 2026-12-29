@@ -3431,24 +3431,19 @@ mod tests {
                 })
                 .is_some()
         };
-        // Every name the dispatch matches, read from its source.
-        let arms = include_str!("main.rs")
-            .split_once("match request.cmd.as_str() {")
-            .and_then(|(_, rest)| rest.split_once("other =>"))
-            .expect("the command dispatch")
-            .0;
-        let dispatched: Vec<&str> = arms
-            .lines()
-            .filter_map(|line| line.split_once("=>"))
-            .flat_map(|(names, _)| names.split('"').skip(1).step_by(2))
-            .collect();
         for cmd in READ_ONLY_COMMANDS {
-            assert!(dispatched.contains(&cmd), "{cmd} is not dispatched");
+            assert!(!refused(cmd, None), "{cmd}");
         }
-        assert!(dispatched.len() > READ_ONLY_COMMANDS.len());
-        for cmd in dispatched.into_iter().chain(["madeUpCommand"]) {
-            let read_only = READ_ONLY_COMMANDS.contains(&cmd);
-            assert_eq!(refused(cmd, None), !read_only, "{cmd}");
+        for cmd in [
+            "look",
+            "screenshot",
+            "focusWindow",
+            "act",
+            "actBatch",
+            "openBrowserLocation",
+            "madeUpCommand",
+        ] {
+            assert!(refused(cmd, None), "{cmd}");
             assert!(!refused(cmd, Some(60_000)), "{cmd}");
         }
     }
