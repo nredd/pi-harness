@@ -101,7 +101,7 @@ When any prerequisite is missing, `setup-helper.mjs` fails early with actionable
 When `PI_COMPUTER_USE_WSL_HOST=1` is set in the environment, environment variables take
 precedence; setting `PI_COMPUTER_USE_WSL_HOST=0` disables WSL host control for that session.
 User-global `wsl_host` enforces the same interactive-WSL/non-CI gate, canonical path checks,
-per-request SHA-256 verification, diagnostics capability checks, effect-time blocklist
+SHA-256 verification before each helper start, diagnostics capability checks, effect-time blocklist
 forwarding, and shared input-lease safety. `/computer-use` reports `wsl_host: enabled (<path>)`
 when active. Configuration inspection uses the transient inspector when available, Pi's editor as the TUI fallback,
 the existing host notification in RPC mode, and stderr in print and JSON modes. Configuration warnings, setup confirmations and permission notices
@@ -110,7 +110,12 @@ remain visible because they report actions or require attention. Run `node scrip
 digest, and lease directory.
 
 The executable must be an explicit canonical regular file at most 64 MiB and match the pin before
-each request. The first diagnostics response must match the Windows protocol and architecture and
+the helper process starts. It is not checked again while that process runs: Windows refuses writes to
+a running executable, and a file swapped in by renaming is never started by that session's transport.
+Only a new Pi process, or a session reset (`/new`,
+`/resume`, `/reload`) that finds the transport open and idle, starts a new helper and verifies again.
+A reset that finds it busy, or closed by a helper exit or fault, a lost reply or a failed diagnostics
+check, leaves it closed. The first diagnostics response must match the Windows protocol and architecture and
 advertise `fail-closed-live-target-v1`: an old helper is refused even if its digest is pinned.
 The helper must also advertise `read-only-session-diagnostics-v1`
 and report a nonzero process and session, `WinSta0`, the `Default` input desktop and a nonzero

@@ -13,6 +13,8 @@ import { promisify } from "node:util";
 import { runBridgeOnce, stopOwnScript } from "./wsl-windows-smoke-host.mjs";
 
 const execFileAsync = promisify(execFile);
+/** Bound for one stock Pi run; the launcher's session bound is well above it, so this one names a hung case. */
+const PI_RUN_TIMEOUT_MS = 5 * 60_000;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const packageDir = path.resolve(here, "..", "..");
 const bridgeManifest = path.join(packageDir, "native", "windows", "bridge-rs", "Cargo.toml");
@@ -299,11 +301,14 @@ try {
 			child.stderr?.on("data", (chunk) => process.stderr.write(chunk));
 			const code = await within(
 				new Promise((resolve) => (child.exitCode === null ? child.once("exit", resolve) : resolve(child.exitCode))),
-				120_000,
+				PI_RUN_TIMEOUT_MS,
 			);
 			if (code !== 0) {
 				child.kill("SIGKILL");
-				throw new Error(`stock Pi (${phase}) exited with ${code}: ${piOut}`);
+				const ended = code === "timeout" ? `timed out after ${PI_RUN_TIMEOUT_MS / 1000} s` : `exited with ${code}`;
+				// The target log holds one line per finished tool call.
+				const finished = (await fs.readFile(targetLog, "utf8")).split("\n").filter(Boolean).length;
+				throw new Error(`stock Pi (${phase}) ${ended} after ${finished} finished tool calls: ${piOut}`);
 			}
 			return /** @type {SmokeRecord[]} */ (
 				(await fs.readFile(targetLog, "utf8"))

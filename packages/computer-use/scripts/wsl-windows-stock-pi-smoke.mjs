@@ -54,7 +54,8 @@ export async function runWslWindowsStockPiSmoke(deps = {}) {
 		sessionArgs: [SESSION],
 		sessionLabel: "WSL Windows stock-Pi smoke session",
 		bannerPrefix: "WSL Windows Stock Pi",
-		// One Pi run per desktop case, each starting over WSL interop: past five minutes on a loaded host.
-		sessionTimeoutMs: 10 * 60_000,
+		// Many Pi runs, each starting over WSL interop and bounded at five minutes by the session: this bound stays
+		// well above one run, so the per-run error, which names the hung case, fires first.
+		sessionTimeoutMs: 30 * 60_000,
 	});
 }
