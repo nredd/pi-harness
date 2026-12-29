@@ -22,17 +22,17 @@ A repo's tooling is one deep module. The Makefile, or the task runner the repo a
 - Define each check once. OS and version matrices live in the CI workflow, and every cell runs the same target
 - Tooling for one package lives in that package
 - A script that only wraps or checks another script fails the deletion test
-- Get the owner's explicit approval before adding a repository-level script, workflow, action, setup module or other entry point. Say what you tried to extend and why it doesn't fit. A request or approved plan that names it is approval. Make targets and edits to existing files need none. A delegated worker asks its parent. Until the answer comes, finish the rest without it. Quote the approval in the PR
+- Get the owner's explicit approval before adding a repository-level script, workflow, action, setup module or other entry point, meaning one outside any package. Say what you tried to extend and why it doesn't fit. The owner's own request, or a plan the owner approved, is approval if it names the addition. Make targets and edits to existing files need none. A delegated worker asks its parent. Until the answer comes, finish the rest without it. Quote the approval in the PR
 
 ## Deep modules
 
-Design **deep modules**: a lot of behaviour behind a small interface, placed at a clean seam, testable through that interface.
+Design **deep modules**: a lot of behaviour behind a small interface, at a clean seam, testable through that interface.
 
 ### Glossary
 
 Use these terms exactly: don't substitute "component", "service", "API", or "boundary".
 
-**Module**: anything with an interface and an implementation. Deliberately scale-agnostic: a function, class, package, or tier-spanning slice. _Avoid_: unit.
+**Module**: anything with an interface and an implementation. Scale-agnostic: a function, class, package, or tier-spanning slice. _Avoid_: unit.
 
 **Interface**: everything a caller must know to use the module correctly: the type signature, but also invariants, ordering constraints, error modes, required configuration, and performance characteristics. A module has exactly one. _Avoid_: signature, or a TypeScript `interface` (too narrow).
 
@@ -65,4 +65,4 @@ Use these terms exactly: don't substitute "component", "service", "API", or "bou
 
 - **Deepening a cluster given its dependencies**, see [DEEPENING.md](DEEPENING.md): dependency categories, seam discipline, and replace-don't-layer testing.
 - **Exploring alternative interfaces**, see [DESIGN-IT-TWICE.md](DESIGN-IT-TWICE.md): only when explicitly requested, because it fans out parallel sub-agents.
-- Project domain language: read `GLOSSARY.md` when the repo has one, so module names match it. Its absence is not a gap to fill.
+- Project domain language: read `GLOSSARY.md` when the repo has one, so module names match it.

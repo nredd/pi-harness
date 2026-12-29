@@ -93,7 +93,7 @@ Source: [mattpocock/skills](https://github.com/mattpocock/skills), MIT, "Copyrig
   - `diagnosing-bugs`: shorter Phase 1 menu, `tdd` skill link, a public-repository confidentiality line
   - `codebase-design`: `DESIGN-IT-TWICE.md` runs only on explicit request, `GLOSSARY.md` only when present; own
     `Smallest change` and `Repo tooling` sections and description, with the diagrams, `Relationships` and
-    `Rejected framings` sections folded into a shorter glossary
+    `Rejected framings` sections folded into a shorter glossary and the testability examples condensed
   - `research`: reduced to a dispatch note that routes to one sub-agent (Pi: `researcher`) or several in
     parallel, or inline without sub-agents, keeping the primary-source and cited-file rules
 - Derived: `skills/code-review/` descends from `skills/engineering/code-review` at

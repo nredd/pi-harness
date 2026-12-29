@@ -83,7 +83,7 @@ description: Redd's Python, Rust and TypeScript coding standards -- tooling (uv/
 ### Required Project Files
 1. **pyproject.toml** -- comprehensive, including `[tool.ruff]`, `[tool.ty]`, `[tool.coverage]`
 2. **README.md** -- kept current with installation, usage, examples
-3. **Makefile** -- developer convenience commands (template below)
+3. **Makefile** -- template below
 4. **tests/** -- unit tests with real coverage
 
 `src/` layout is right for a distributable library. A flat package layout is fine for
@@ -158,7 +158,7 @@ all: lint type test  ## Run the full gate (what CI runs)
 ### Required Project Files
 1. **Cargo.toml** -- complete project configuration
 2. **README.md** -- kept current
-3. **Makefile** -- developer convenience commands (template below)
+3. **Makefile** -- template below
 4. **rustfmt.toml** -- formatting configuration
 5. **tests/** -- integration tests
 6. **examples/** -- usage examples
@@ -167,7 +167,7 @@ all: lint type test  ## Run the full gate (what CI runs)
 ### Coverage (Rust)
 - `cargo llvm-cov nextest --all-features --no-report`, then `cargo llvm-cov report` with the `--fail-uncovered-*` flags of the template below. They fail on a single uncovered line, function or region, so no percentage can hide one
 - Test modules inside source files count. Files with only tests (`tests/`, `tests.rs`, `*_tests.rs`) don't
-- Run `make coverage` in the gate and in CI; upload the reports as an artifact
+- Upload the reports as a CI artifact
 
 ### Makefile Template for Rust
 ```makefile
@@ -225,7 +225,7 @@ Derived from the `nredd/pi-harness` monorepo's own tooling. Match a repo's exist
 - ESM only (`"type": "module"`), `.ts` extensions in relative imports, `import type` for types
 - Every export carries a TSDoc comment; no `any`, and no `@ts-ignore`, `@ts-expect-error` or `// biome-ignore` waivers: fix the source or change the config and say so
 - `unknown` plus a narrowing guard at boundaries; validate external data before use. Throw `Error` subclasses with a message naming the operation and the offending value, and keep the original as `cause`
-- Use `node:` prefixed built-ins, `node:assert/strict` for assertions in plain scripts, and prefer the standard library over a dependency
+- Use `node:` prefixed built-ins, and `node:assert/strict` for assertions in plain scripts
 
 ### Coverage (TypeScript)
 - 100% of owned `src/` lines, functions, branches AND statements. `nredd/pi-harness` (`docs/coverage.md`) enforces it from `lcov` plus `json-summary` reports against an accounting policy with a zero-uncovered cap per signal, so a regression fails CI

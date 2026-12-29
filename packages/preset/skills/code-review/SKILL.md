@@ -42,7 +42,7 @@ Look for the originating spec, in this order:
 
 Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list.
 
-The `codebase-design` skill is always on the list too. Its file is `../codebase-design/SKILL.md` from this skill's folder; give reviewers the absolute path. List every repository-level script, workflow, action, setup module or other entry point the change adds, each with the owner's approval, quoted with its source, or `no approval found`.
+The `codebase-design` skill is always on the list too. Resolve its folder like the role texts in step 4, `cd -P <this skill's folder>/../codebase-design`, and give reviewers the absolute path of its `SKILL.md`; if it is not there, the slots that need it stay `PENDING`. List every addition that needs the owner's approval under its `Repo tooling` section, each with that approval, quoted with who gave it and where, or `no approval found`.
 
 On top of whatever the repo documents, the `review-standards` role text carries the built-in 12-item Fowler **smell baseline** (_Refactoring_, ch.3, including unused config knobs and fallback branches under `Speculative Generality`). Two rules bind it:
 
@@ -66,7 +66,7 @@ The `Parent design critic` gets the strongest model your harness lets you choose
 
 Pi: call `Agent` with that name as `subagent_type`, `run_in_background: true` (blocking calls in Plan mode) and no `model` override, so `agentModels` picks the reviewer. Only the `Parent design critic` slot passes `model: "@frontier"`.
 
-The role texts are `agents/<name>.md`, beside the `skills/` folder this file really lives in. This skill's folder may be a link, so follow it: `cd -P <this skill's folder>/../../agents`. If the role text is not there, the slot stays `PENDING`. Tell the reviewer that the tool names in it are Pi's, and that this replaces its ban on a shell: use your own read tools, and a shell only to read (e.g. `git diff`, `gh issue view`).
+The role texts are `agents/<name>.md`, beside the `skills/` folder this file really lives in. This skill's folder may be a link, so follow it: `cd -P <this skill's folder>/../../agents`. If the role text is not there, the slot stays `PENDING`. Pass the body without its frontmatter, which describes Pi's agent; the body says how to read in another harness.
 
 Start both axes in one message, in the background if their completion wakes you, also in a delegated session. Otherwise use blocking calls. Wait for both reports without polling before you return: end the turn to wait only if you will be woken. Reviewers still running when your run ends are cancelled. To hand slots to your parent, return once your own reviewers are done, with their reports and every open slot by name with its pins. The parent runs all of them and resumes you with their reports, or starts a new worker on your branch with the whole round; that worker adjudicates it.
 
@@ -74,7 +74,7 @@ For every invocation, record axis, mode, original base, review base, HEAD, ident
 
 Both axis prompts include the repository path, the selected mode, the full `Original base`, `Review base`, and `Reviewed HEAD` SHAs, and the selected mode's diff command and commit list from step 1.
 
-- **Standards prompt** (`Axis: Standards`): include the standards file paths/excerpts, the `codebase-design` path, the list of new entry points and any repo overrides, all from step 3.
+- **Standards prompt** (`Axis: Standards`): include the standards file paths/excerpts, the `codebase-design` path, the list of additions and any repo overrides, all from step 3.
 - **Design critic prompt** (`review-coherence`): include the `codebase-design` path and the same list.
 - **Spec prompt** (`Axis: Spec`): include the spec text or issue details with clear line/section references.
 
