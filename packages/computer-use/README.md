@@ -434,8 +434,9 @@ again, then restart Pi). Before anything is sent, the native client refuses a ti
 the WSL one refuses a non-finite one or one below 1 ms (it caps the rest at 120 s).
 The search for a target element also has its own 1.5 s bound after the tree walk, whatever the request.
 A `look` whose deadline passed before its tree walk produced any element is refused with `input_deadline_expired`,
-scoped or not. One cut short later returns what it walked, marked truncated (rendered `[truncated]`), and so does one
-that already posted the Alt hint, even with nothing walked. A provider call that outlasts UIA's 500 ms timeout fails on
+scoped or not. One cut short later returns what it walked, marked truncated (rendered `[truncated]`). After a posted Alt
+hint a walk that comes up empty is returned the same way (a foreground transition the deadline cuts short still ends
+uncertain). A provider call that outlasts UIA's 500 ms timeout fails on
 its own, e.g. as a plain `internal_error`, also when the deadline has passed by then.
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and

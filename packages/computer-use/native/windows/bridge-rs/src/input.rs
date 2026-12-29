@@ -81,11 +81,12 @@ pub fn with_blocklist<T>(
 /// Whether this request already posted physical input, so that any error it ends with is
 /// uncertain.
 pub fn has_posted() -> bool {
-    INPUT_POLICY.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .is_some_and(|p| p.posted_at.is_some())
-    })
+    posted_at().is_some()
+}
+
+/// The step that first posted physical input for this request.
+fn posted_at() -> Option<&'static Location<'static>> {
+    INPUT_POLICY.with(|slot| slot.borrow().as_ref().and_then(|p| p.posted_at))
 }
 
 /// Preserve uncertainty when a later batch step refuses after an earlier physical post.
@@ -95,8 +96,7 @@ pub fn uncertain_if_posted(error: ProtocolError) -> ProtocolError {
     if error.code == ErrorCode::InputDeadlineExpired {
         return error;
     }
-    let posted_at = INPUT_POLICY.with(|slot| slot.borrow().as_ref().and_then(|p| p.posted_at));
-    after_post(error, posted_at)
+    after_post(error, posted_at())
 }
 
 /// Mark `error` uncertain when input was already posted, at the step that posted it.
