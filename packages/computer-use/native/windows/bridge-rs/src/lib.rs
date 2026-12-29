@@ -4,6 +4,7 @@
 //! between the TypeScript host and the Rust helper binary.
 
 pub mod capture;
+pub mod deadline;
 pub mod desktop;
 pub mod error;
 pub mod freshness;
@@ -64,7 +65,7 @@ Root deltas are baselined at act time. The helper polls a cheap top-level HWND s
 
 ## Protocol
 
-Request envelope:
+Request envelope (`budgetMs`, on requests that can post or write, is the time left until the helper's deadline; see the package README):
 
 ```json
 { "protocolVersion": 7, "id": "req_1", "cmd": "listRoots", "args": {} }

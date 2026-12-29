@@ -1063,6 +1063,16 @@ fn check(is_admitted: &mut dyn FnMut() -> bool) -> Result<(), ProtocolError> {
     }
 }
 
+/// Admit one restore or raise: the instance is still live and the request deadline not passed.
+#[cfg(any(windows, test))]
+// Only exercised under #[cfg(test)] on non-Windows targets.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[track_caller]
+fn admit_raise(is_admitted: &mut dyn FnMut() -> bool) -> Result<(), ProtocolError> {
+    check(is_admitted)?;
+    crate::deadline::check()
+}
+
 /// Run the restore, foreground transfer, input hint, and verification retries while verifying the
 /// admitted instance before and after every step that can alter focus state.
 ///
@@ -1079,15 +1089,19 @@ fn foreground_transition(
     let was_minimized = (ops.is_minimized)();
     check(ops.is_admitted)?;
     if was_minimized {
+        crate::deadline::check()?;
         (ops.restore)();
         check(ops.is_admitted)?;
     }
     if !(ops.is_foreground)() {
-        check(ops.is_admitted)?;
+        admit_raise(ops.is_admitted)?;
         (ops.set_foreground)();
         check(ops.is_admitted)?;
-        if !(ops.is_foreground)() && (ops.attach_transfer)() {
-            check(ops.is_admitted)?;
+        if !(ops.is_foreground)() {
+            crate::deadline::check()?;
+            if (ops.attach_transfer)() {
+                check(ops.is_admitted)?;
+            }
         }
         if allow_input_hint && !(ops.is_foreground)() {
             check(ops.is_admitted)?;
@@ -1095,7 +1109,7 @@ fn foreground_transition(
                 check(ops.is_admitted)?;
                 return Err(error);
             }
-            check(ops.is_admitted)?;
+            admit_raise(ops.is_admitted)?;
             if (ops.bring_to_top)().is_err() {
                 check(ops.is_admitted)?;
                 return Err(ProtocolError::new(
@@ -1112,6 +1126,7 @@ fn foreground_transition(
             check(ops.is_admitted)?;
             return Ok(());
         }
+        crate::deadline::check()?;
         (ops.set_foreground)();
         check(ops.is_admitted)?;
         (ops.sleep)(std::time::Duration::from_millis(20));
@@ -1156,6 +1171,13 @@ pub fn focus_window(
         foreground_impl(native.raw(), instance, true)?;
         Ok(json!({ "focused": true, "alreadyFocused": already_focused }))
     }
+}
+
+/// Admit one UIA write: the window is still `instance` and the request deadline not passed.
+#[track_caller]
+pub fn admit_write(hwnd: isize, instance: WindowInstance) -> Result<(), ProtocolError> {
+    crate::deadline::check()?;
+    ensure_instance(hwnd, instance, Ok(()))
 }
 
 /// Read physical bounds for `hwnd` and refuse unless `hwnd` still belongs to `instance`.
@@ -1820,6 +1842,67 @@ mod unit_tests {
                     "window ref must start with @w, got {wref}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_passed_deadline_admits_no_uia_write() {
+        let instance = WindowInstance {
+            pid: 1,
+            process_started: 2,
+            token: 3,
+        };
+        let late = crate::deadline::within(|| true, || admit_write(1, instance));
+        assert_eq!(late.unwrap_err().code, ErrorCode::InputDeadlineExpired);
+        // Off Windows no instance can be read.
+        let stale = admit_write(1, instance).unwrap_err();
+        assert_eq!(stale.code, ErrorCode::RootStale);
+    }
+
+    #[test]
+    fn a_passed_deadline_stops_the_foreground_transition_before_its_next_mutation() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        // Restore, raise, thread transfer, Alt hint, raise to top, then the retries.
+        for allowed in 0..7 {
+            let mutations = Rc::new(Cell::new(0));
+            let mutate = || mutations.set(mutations.get() + 1);
+            let seen = mutations.clone();
+            let error = crate::deadline::within(
+                move || seen.get() >= allowed,
+                || {
+                    foreground_transition(
+                        true,
+                        ForegroundOps {
+                            pre_check: &mut || Ok(()),
+                            is_admitted: &mut || true,
+                            is_minimized: &mut || true,
+                            restore: &mut || mutate(),
+                            is_foreground: &mut || false,
+                            set_foreground: &mut || mutate(),
+                            attach_transfer: &mut || {
+                                mutate();
+                                true
+                            },
+                            // Posts through the same gate as every input unit.
+                            send_input_hint: &mut || {
+                                crate::deadline::check()?;
+                                mutate();
+                                Ok(())
+                            },
+                            bring_to_top: &mut || {
+                                mutate();
+                                Ok(())
+                            },
+                            sleep: &mut |_| {},
+                        },
+                    )
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.code, ErrorCode::InputDeadlineExpired);
+            assert!(!error.outcome_uncertain());
+            assert_eq!(mutations.get(), allowed);
         }
     }
 

@@ -17,6 +17,7 @@ import { replyLost } from "../reply-lost.ts";
 import type { ComputerUsePlatformBackend } from "../types.ts";
 import { createWindowsBackend, type WindowsHelperTransport } from "../windows/backend.ts";
 import { watchUncertainExit } from "../windows/exit-report.ts";
+import { windowsRequestBudgetMs } from "../windows/helper.ts";
 import { isWsl, wslProbe } from "./wsl.ts";
 
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
@@ -246,9 +247,14 @@ export class WslHelperClient implements WindowsHelperTransport {
 		if (this.queued >= MAX_PENDING) throw new Error("WSL host helper queue is full.");
 		const id = randomUUID();
 		const requestArgs = readOnly ? args : { ...args, blockedApps: effectiveWindowsBlockedApps() };
-		const frame = `${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id, cmd, args: requestArgs })}\n`;
-		if (Buffer.byteLength(frame) > MAX_REQUEST_BYTES)
+		// The budget is what is left when the frame is written, after queueing, admission and the lease wait.
+		const frameWith = (budgetMs: number | undefined) =>
+			`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id, cmd, args: requestArgs, budgetMs })}\n`;
+		const budgetFrom = (remainingMs: number) => (readOnly ? undefined : windowsRequestBudgetMs(remainingMs));
+		// The whole timeout gives the longest frame this request can have.
+		if (Buffer.byteLength(frameWith(budgetFrom(timeoutMs))) > MAX_REQUEST_BYTES)
 			throw new Error("WSL host helper request exceeded the frame limit.");
+		const startedAt = performance.now();
 		const deadline = AbortSignal.timeout(timeoutMs);
 		const signal = AbortSignal.any([deadline, this.lifetime.signal, ...(options?.signal ? [options.signal] : [])]);
 		let acquired = false;
@@ -335,6 +341,7 @@ export class WslHelperClient implements WindowsHelperTransport {
 			this.check(signal);
 			// Only a `look` that captures an image restores or raises its window. A menu is never captured, but the
 			// request does not carry the root kind, so it is treated like a window.
+			const frame = frameWith(budgetFrom(timeoutMs - (performance.now() - startedAt)));
 			return (await send(id, cmd === "look" && args.includeImage !== false, frame)) as T;
 		} catch (error) {
 			if (checkingCompatibility) this.compatibilityRefused = true;

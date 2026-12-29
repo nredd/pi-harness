@@ -28,6 +28,9 @@ struct InputPolicy {
     target: Option<TargetBinding>,
     #[cfg(any(windows, test))]
     receiver: Option<ReceiverCheck>,
+    /// Input events posted so far, each press counted with its owed release.
+    #[cfg(any(windows, test))]
+    events: u64,
 }
 
 thread_local! { static INPUT_POLICY: RefCell<Option<InputPolicy>> = const { RefCell::new(None) }; }
@@ -63,6 +66,8 @@ pub fn with_blocklist<T>(
             target: None,
             #[cfg(any(windows, test))]
             receiver: None,
+            #[cfg(any(windows, test))]
+            events: 0,
         })
     });
     let result = work();
@@ -74,7 +79,12 @@ pub fn with_blocklist<T>(
 }
 
 /// Preserve uncertainty when a later batch step refuses after an earlier physical post.
+/// A deadline refusal is left plain: it precedes its action's first post (a later one is
+/// a reply), so the batch can still report the steps that ran.
 pub fn uncertain_if_posted(error: ProtocolError) -> ProtocolError {
+    if error.code == ErrorCode::InputDeadlineExpired {
+        return error;
+    }
     let posted_at = INPUT_POLICY.with(|slot| slot.borrow().as_ref().and_then(|p| p.posted_at));
     after_post(error, posted_at)
 }
@@ -266,6 +276,9 @@ fn post_input_on_sink<S: delivery::RawInputSink, T>(
     // Resample the admitted WindowInstance directly before posting so a replacement
     // arriving during owner, foreground, or pointer checks cannot receive raw input.
     check_instance()?;
+    // The one deadline check of every posted unit. Left unmarked: this unit was not
+    // posted, and the caller reports what was. Releases bypass it.
+    crate::deadline::check()?;
     // A failing OS post may have partially delivered; preserve that uncertainty.
     INPUT_POLICY.with(|slot| {
         if let Some(policy) = slot.borrow_mut().as_mut() {
@@ -676,6 +689,14 @@ mod delivery {
     }
 
     impl RawUnit {
+        /// Input events this unit stands for: a press with the release it owes.
+        fn events(self) -> u64 {
+            match self {
+                Self::MouseDown(_) | Self::KeyDown(_) | Self::UnicodeDown(_) => 2,
+                _ => 1,
+            }
+        }
+
         pub fn is_mouse(self) -> bool {
             matches!(
                 self,
@@ -751,6 +772,7 @@ mod delivery {
         post_input_on_sink(sink, Some((x, y)), false, false, |sink| {
             sink.move_cursor_raw(x, y)
         })?;
+        count_events(1);
         // `SendInput` reports success for input that another process's integrity
         // level swallows, so only the pointer itself shows the move happened.
         if sink.cursor_pos().map_err(uncertain_if_posted)? == (x, y) {
@@ -787,6 +809,7 @@ mod delivery {
         "The scroll reached its time limit",
     );
     const STRAY_SCROLL: Short = ("coordinate_blocked", "The pointer left the scroll point");
+    const PAST_DEADLINE: Short = ("input_deadline_expired", crate::deadline::MESSAGE);
     const LOST_POINT: Short = (
         "occluded_target",
         "The point no longer belongs to the foreground target window",
@@ -855,7 +878,30 @@ mod delivery {
         post_input_on_sink(sink, point, point.is_some(), allow_no_foreground, |sink| {
             attempted();
             sink.send_raw(units)
+        })?;
+        count_events(units.iter().map(|unit| unit.events()).sum());
+        Ok(())
+    }
+
+    fn count_events(events: u64) {
+        INPUT_POLICY.with(|slot| {
+            if let Some(policy) = slot.borrow_mut().as_mut() {
+                policy.events += events;
+            }
         })
+    }
+
+    fn posted_events() -> u64 {
+        INPUT_POLICY.with(|slot| slot.borrow().as_ref().map_or(0, |policy| policy.events))
+    }
+
+    /// Whether the request deadline refused this post; any other failure ends the delivery.
+    fn past_deadline(posted: Result<(), ProtocolError>) -> Result<bool, ProtocolError> {
+        match posted {
+            Ok(()) => Ok(false),
+            Err(error) if error.code == ErrorCode::InputDeadlineExpired => Ok(true),
+            Err(error) => Err(error),
+        }
     }
 
     fn send(sink: &impl RawInputSink, units: &[RawUnit]) -> Result<(), ProtocolError> {
@@ -873,6 +919,7 @@ mod delivery {
     /// One click, for an action that goes on to type: a refused press ends it.
     fn click(sink: &impl RawInputSink, x: i32, y: i32, button: &str) -> Result<(), ProtocolError> {
         match click_times(sink, x, y, button, 1)? {
+            (0, Some(PAST_DEADLINE)) => crate::deadline::check(),
             (0, _) => Err(uncertain_if_posted(ProtocolError::new(
                 LOST_POINT.1,
                 ErrorCode::OccludedTarget,
@@ -925,7 +972,7 @@ mod delivery {
             }
             let attempted = Cell::new(false);
             let mut late = false;
-            with_input_cleanup(
+            let pressed = with_input_cleanup(
                 || {
                     send_mark(sink, &[RawUnit::MouseDown(button)], || {
                         attempted.set(true);
@@ -943,7 +990,10 @@ mod delivery {
                         Ok(())
                     }
                 },
-            )?;
+            );
+            if past_deadline(pressed)? {
+                return Ok((posted, Some(PAST_DEADLINE)));
+            }
             if late {
                 return Ok((posted + 1, Some(LATE_CLICK)));
             }
@@ -973,9 +1023,13 @@ mod delivery {
         let attempted = Cell::new(false);
         with_input_cleanup(
             || {
-                send_mark(sink, &[RawUnit::MouseDown(MouseButton::Left)], || {
-                    attempted.set(true)
-                })?;
+                if past_deadline(send_mark(
+                    sink,
+                    &[RawUnit::MouseDown(MouseButton::Left)],
+                    || attempted.set(true),
+                ))? {
+                    return Ok((0, Some(PAST_DEADLINE)));
+                }
                 let started = sink.ticks_ms();
                 let mut paused = 0;
                 for (index, &(x, y)) in points.iter().enumerate().skip(1) {
@@ -992,7 +1046,9 @@ mod delivery {
                     if let Some(lost) = lost_vertex(sink, (x, y))? {
                         return Ok((index, Some(lost)));
                     }
-                    move_cursor(sink, x, y)?;
+                    if past_deadline(move_cursor(sink, x, y))? {
+                        return Ok((index, Some(PAST_DEADLINE)));
+                    }
                 }
                 Ok((points.len(), None))
             },
@@ -1070,7 +1126,10 @@ mod delivery {
             } else {
                 (RawUnit::HWheel(data as u32), &mut done.posted.0)
             };
-            send(sink, &[unit])?;
+            if past_deadline(send(sink, &[unit]))? {
+                done.short = Some(PAST_DEADLINE);
+                break;
+            }
             *posted += data;
             done.events += 1;
         }
@@ -1209,7 +1268,32 @@ mod delivery {
         Ok(response)
     }
 
+    /// Deliver one action. A request deadline that passes after input was posted is
+    /// reported with the events posted; before any, it is a plain refusal.
     pub fn act_with_sink(
+        sink: &impl RawInputSink,
+        request: &ParsedActRequest,
+        args: &Value,
+        grounding: &str,
+    ) -> Result<Value, ProtocolError> {
+        let before = posted_events();
+        match deliver_action(sink, request, args, grounding) {
+            Err(error) if error.code == ErrorCode::InputDeadlineExpired => {
+                match posted_events() - before {
+                    0 => Err(error),
+                    posted => Ok(stopped_early(
+                        ok_posted(grounding, json!({}))?,
+                        posted,
+                        PAST_DEADLINE.0,
+                        PAST_DEADLINE.1,
+                    )),
+                }
+            }
+            result => result,
+        }
+    }
+
+    fn deliver_action(
         sink: &impl RawInputSink,
         request: &ParsedActRequest,
         args: &Value,
@@ -1698,7 +1782,7 @@ pub(crate) mod tests {
         instances: RefCell<VecDeque<Option<WindowInstance>>>,
         owners_list: RefCell<VecDeque<Vec<Option<String>>>>,
         cursor: RefCell<(i32, i32)>,
-        events: RefCell<Vec<RecordedEvent>>,
+        events: std::rc::Rc<RefCell<Vec<RecordedEvent>>>,
         pauses: RefCell<Vec<u64>>,
         /// Successive clock reads; 0 once exhausted.
         ticks: RefCell<VecDeque<u64>>,
@@ -1736,7 +1820,7 @@ pub(crate) mod tests {
                 instances: RefCell::new(instances.into_iter().collect()),
                 owners_list: RefCell::new(owners_list.into_iter().collect()),
                 cursor: RefCell::new((0, 0)),
-                events: RefCell::new(Vec::new()),
+                events: Default::default(),
                 pauses: RefCell::new(Vec::new()),
                 ticks: RefCell::new(VecDeque::new()),
                 pointer_after_send: std::cell::Cell::new(None),
@@ -2698,6 +2782,173 @@ pub(crate) mod tests {
         assert_eq!(error.code, ErrorCode::RootStale);
         assert!(error.outcome_uncertain());
         assert_eq!(sink.events(), press_events(MouseButton::Left, 1));
+    }
+
+    /// `run_act` with a request deadline that passes once `posts` events were recorded.
+    fn run_until(sink: &ScriptedSink, args: &Value, posts: usize) -> Result<Value, ProtocolError> {
+        let events = sink.events.clone();
+        crate::deadline::within(
+            move || events.borrow().len() >= posts,
+            || run_act(sink, args, "coordinates"),
+        )
+    }
+
+    fn key_events(units: &[(RawUnit, RawUnit)]) -> Vec<RecordedEvent> {
+        units
+            .iter()
+            .flat_map(|(down, up)| [*down, *up])
+            .map(|unit| RecordedEvent::Send(vec![unit]))
+            .collect()
+    }
+
+    #[test]
+    fn a_deadline_before_the_first_post_is_a_plain_refusal_that_posts_nothing() {
+        let mut drag = pointer_args("drag", json!({}));
+        drag["resolvedPath"] = json!([{"x":10,"y":20},{"x":30,"y":40}]);
+        for args in [
+            pointer_args("typeText", json!({"text":"abc"})),
+            pointer_args("keypress", json!({"keys":["ctrl","a"]})),
+            pointer_args("setText", json!({"text":"abc"})),
+            pointer_args("click", json!({})),
+            pointer_args("moveMouse", json!({})),
+            pointer_args("scroll", json!({"scrollY":300})),
+            drag,
+        ] {
+            let sink = steady_sink();
+            let error = run_until(&sink, &args, 0).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InputDeadlineExpired, "{args}");
+            assert!(!error.outcome_uncertain(), "{args}");
+            assert!(sink.events().is_empty(), "{args}");
+        }
+    }
+
+    #[test]
+    fn a_deadline_mid_typing_releases_and_reports_the_events_posted() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/windows-deadline-replies.json"
+        ))
+        .unwrap();
+        let args = pointer_args("typeText", fixture["typeTextPartial"]["request"].clone());
+        let sink = steady_sink();
+        let reply = run_until(&sink, &args, 4).unwrap();
+        assert_eq!(reply, fixture["typeTextPartial"]["reply"]);
+        let unit = |unit| (RawUnit::UnicodeDown(unit), RawUnit::UnicodeUp(unit));
+        assert_eq!(sink.events(), key_events(&[unit(97), unit(98)]));
+
+        // A chord cut short releases the key it pressed.
+        let sink = steady_sink();
+        let reply = run_until(
+            &sink,
+            &pointer_args("keypress", json!({"keys":["ctrl","a"]})),
+            1,
+        )
+        .unwrap();
+        assert_eq!(reply["evidence"], json!({ "deliveredUnits": 2 }));
+        assert_eq!(reply["error"]["code"], "input_deadline_expired");
+        assert_eq!(
+            sink.events(),
+            key_events(&[(
+                RawUnit::KeyDown(VK_CONTROL_CODE),
+                RawUnit::KeyUp(VK_CONTROL_CODE)
+            )])
+        );
+
+        // `setText`: refused at its click's press, then after the whole click.
+        for (posts, delivered) in [(1, 1), (3, 3)] {
+            let sink = steady_sink();
+            let reply =
+                run_until(&sink, &pointer_args("setText", json!({"text":"a"})), posts).unwrap();
+            assert_eq!(reply["evidence"], json!({ "deliveredUnits": delivered }));
+            assert_eq!(
+                sink.events(),
+                press_events(MouseButton::Left, (posts - 1) / 2)
+            );
+        }
+    }
+
+    #[test]
+    fn a_deadline_mid_pointer_action_keeps_that_actions_partial_evidence() {
+        for (posts, presses) in [(1, 0), (3, 1)] {
+            let sink = steady_sink();
+            let args = pointer_args("click", json!({"clickCount":2}));
+            let reply = run_until(&sink, &args, posts).unwrap();
+            assert_eq!(
+                reply["evidence"],
+                json!({ "postedClicks": presses, "deliveredUnits": 1 + 2 * presses })
+            );
+            assert_eq!(reply["error"]["code"], "input_deadline_expired");
+            assert_eq!(sink.events(), press_events(MouseButton::Left, presses));
+        }
+
+        let mut drag = pointer_args("drag", json!({}));
+        drag["resolvedPath"] = json!([{"x":10,"y":20},{"x":30,"y":40},{"x":50,"y":20}]);
+        for (posts, vertices, delivered, events) in [(1, 0, 1, 1), (2, 1, 3, 3), (3, 2, 4, 4)] {
+            let sink = steady_sink();
+            let reply = run_until(&sink, &drag, posts).unwrap();
+            assert_eq!(
+                reply["evidence"],
+                json!({ "postedVertices": vertices, "deliveredUnits": delivered })
+            );
+            assert_eq!(reply["error"]["code"], "input_deadline_expired");
+            // A pressed button is released although the deadline passed.
+            assert_eq!(sink.events().len(), events);
+        }
+
+        let sink = steady_sink();
+        let args = pointer_args("scroll", json!({"scrollX":-200,"scrollY":450}));
+        let reply = run_until(&sink, &args, 3).unwrap();
+        assert_eq!(reply["error"]["code"], "input_deadline_expired");
+        assert_eq!(
+            reply["evidence"],
+            json!({
+                "postedWheel": { "x": 0, "y": -240 },
+                "deliveredUnits": 3,
+                "unmovedScrollX": -200,
+                "unmovedScrollY": 250,
+            })
+        );
+        assert_eq!(wheel_sent(&sink), (vec![-120, -120], vec![]));
+    }
+
+    #[test]
+    fn a_deadline_refusal_stays_plain_after_an_earlier_actions_post() {
+        let instance = admitted();
+        let sink = steady_sink();
+        let parsed = parse_act_request(&pointer_args("typeText", json!({"text":"a"}))).unwrap();
+        let args = json!({});
+        with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+            post_once().unwrap();
+            let error = crate::deadline::within(
+                || true,
+                || with_target(1, instance, || act_with_sink(&sink, &parsed, &args, "ax")),
+            )
+            .unwrap_err();
+            let error = uncertain_if_posted(error);
+            assert_eq!(error.code, ErrorCode::InputDeadlineExpired);
+            assert!(!error.outcome_uncertain());
+            assert!(sink.events().is_empty());
+            Ok(())
+        })
+        .unwrap();
+
+        // A command with no partial reply ends uncertain, as for any refusal mid-input.
+        let sink = steady_sink();
+        let events = sink.events.clone();
+        let error = crate::deadline::within(
+            // Ctrl+L is three events: its two releases are one.
+            move || events.borrow().len() >= 3,
+            || {
+                with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+                    with_target(1, instance, || {
+                        open_browser_location_with(&sink, "https://example.com")
+                    })
+                })
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InputDeadlineExpired);
+        assert!(error.outcome_uncertain());
+        assert_eq!(sink.events().len(), 3);
     }
 
     /// The wheel data of each sent event, vertical then horizontal.

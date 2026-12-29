@@ -404,6 +404,15 @@ over 1 or a right or middle `button`):
   - The element is looked up once. Its identity, enabled and offscreen state, the window and shutdown are checked
     directly before every write; a write that fails is uncertain and nothing follows it.
 
+A request that can post or write carries `budgetMs`, the client's timeout less 1 s, which the helper counts on its
+own monotonic clock from reading the request. Past it the helper starts no element lookup, restore or raise, UIA write,
+scroll step or input unit, and releases of what it pressed still go out. It replies `input_deadline_expired`: plain
+when the action posted nothing, otherwise with what it posted (`evidence.deliveredUnits`, `unmovedScrollX`/`Y`). A
+batch keeps the steps that ran (`stoppedAt`); only `openBrowserLocation` cut short after typing ends as uncertain.
+What this cannot cover: a UIA call or input already handed to Windows may still take effect, an abort stops only the
+client's waiting, and a request the helper reads more than 1 s late gets a deadline that late. A helper built before
+`budgetMs` ignores it, and an older client sends none: both behave as before, with no deadline.
+
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
 Before sending `look`, `screenshot`, `focusWindow`, `act`, `actBatch`, or `openBrowserLocation`, a client
@@ -3836,7 +3845,7 @@ Root deltas are baselined at act time. The helper polls a cheap top-level HWND s
 
 ## Protocol
 
-Request envelope:
+Request envelope (`budgetMs`, on requests that can post or write, is the time left until the helper's deadline; see the package README):
 
 ```json
 { "protocolVersion": 7, "id": "req_1", "cmd": "listRoots", "args": {} }

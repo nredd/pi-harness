@@ -20,6 +20,12 @@ const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 const SETUP_HELPER_SCRIPT = path.join(PACKAGE_ROOT, "scripts", "setup-helper.mjs");
 const HELPER_SETUP_TIMEOUT_MS = 60_000;
 const COMMAND_TIMEOUT_MS = 15_000;
+/**
+ * How far ahead of the client's own timeout the helper's request deadline sits. Past it the helper posts and writes
+ * nothing further; the margin covers a UIA call already in flight (500 ms), the closing root observation (300 ms)
+ * and the reply's way back.
+ */
+export const WINDOWS_REQUEST_DEADLINE_MARGIN_MS = 1_000;
 /** Commands that invoke effect-time blocklist checks and require Windows input capabilities. */
 export const WINDOWS_INPUT_COMMANDS = new Set([
 	"look",
@@ -36,6 +42,14 @@ export {
 	WINDOWS_LIVE_TARGET_CAPABILITY,
 	WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
 };
+
+/**
+ * The `budgetMs` of a request whose caller waits `remainingMs` more. A duration, which the helper counts on its own
+ * monotonic clock from receipt: a WSL2 guest and its Windows host do not share a wall clock.
+ */
+export function windowsRequestBudgetMs(remainingMs: number): number {
+	return Math.max(0, Math.floor(remainingMs - WINDOWS_REQUEST_DEADLINE_MARGIN_MS));
+}
 
 /** Advisory session identity; never authorize actions from this potentially stale sample. */
 export interface WindowsSessionDiagnostics {
@@ -287,6 +301,7 @@ export class WindowsHelperClient {
 			? { ...args, blockedApps: effectiveWindowsBlockedApps() }
 			: args;
 		const timeoutMs = options?.timeoutMs ?? COMMAND_TIMEOUT_MS;
+		const budgetMs = WINDOWS_INPUT_COMMANDS.has(cmd) ? windowsRequestBudgetMs(timeoutMs) : undefined;
 		return await new Promise<T>((resolve, reject) => {
 			// Every completion path owns the same cleanup, including abort and failed writes.
 			const cleanup = () => {
@@ -320,7 +335,7 @@ export class WindowsHelperClient {
 			signal?.addEventListener("abort", onAbort, { once: true });
 			try {
 				child.stdin.write(
-					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id, cmd, args: requestArgs })}\n`,
+					`${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id, cmd, args: requestArgs, budgetMs })}\n`,
 					(error) => {
 						if (error) fail(error);
 					},
