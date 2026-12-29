@@ -212,7 +212,10 @@ export function refusalGuidance(code: string | undefined, mayHaveRaised = false)
 export const MAX_SCROLL_PIXELS = 10_000;
 /** The `postedWheel` units of one wheel notch (Windows `WHEEL_DELTA`). */
 const WHEEL_UNITS_PER_NOTCH = 120;
-/** The pixels of one notch, as the Windows and Linux helpers post them; a shared fixture per helper pins it. */
+/**
+ * The pixels of one notch, as the Windows and Linux helpers post them. The Windows helper builds its reply fixture;
+ * the Linux one is held to the constants in the helper's source.
+ */
 const PIXELS_PER_NOTCH = 100;
 /** The wheel data of `MAX_SCROLL_PIXELS`. */
 const MAX_WHEEL_DATA = (MAX_SCROLL_PIXELS * WHEEL_UNITS_PER_NOTCH) / PIXELS_PER_NOTCH;

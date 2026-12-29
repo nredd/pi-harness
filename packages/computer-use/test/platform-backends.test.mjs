@@ -22,7 +22,6 @@ vi.mock("../src/platform/macos/helper.ts", () => ({
 	runProcess: vi.fn(),
 }));
 vi.mock("../src/platform/linux/helper.ts", async (importOriginal) => ({
-	assertLinuxHelperFeatures: (await importOriginal()).assertLinuxHelperFeatures,
 	LINUX_REQUIRED_HELPER_FEATURES: (await importOriginal()).LINUX_REQUIRED_HELPER_FEATURES,
 	LINUX_HELPER_PROTOCOL_VERSION: 11,
 	linuxHelper: fakes.linux,

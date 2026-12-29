@@ -2,7 +2,13 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { AgentToolResult, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { scrollDelta, ZERO_SCROLL_MESSAGE } from "./actions.ts";
 import { effectiveBlockedBundleIds, getComputerUseConfig } from "./config.ts";
-import { renderedCount, renderedElementText, renderedErrorCode, renderedPosted } from "./platform/coerce.ts";
+import {
+	boundedInteger,
+	renderedCount,
+	renderedElementText,
+	renderedErrorCode,
+	renderedPosted,
+} from "./platform/coerce.ts";
 import { HelperCommandError, macosHelper } from "./platform/macos/helper.ts";
 
 /** Global-desktop tools: whole-screen capture and physical input in global point coordinates (macOS). */
@@ -243,8 +249,9 @@ const KEYBOARD_STOP_REASONS: Readonly<Record<string, string>> = {
  * @returns A `HelperCommandError` keeping code and evidence, or the same error when it is not a coded keyboard stop.
  */
 function desktopInputFailure(error: unknown): unknown {
-	const units = renderedCount(error instanceof HelperCommandError ? error.evidence?.postedUnits : undefined);
-	if (!(error instanceof HelperCommandError) || error.code === undefined || typeof units !== "number") return error;
+	const posting = error instanceof HelperCommandError ? error.evidence?.postedUnits : undefined;
+	const units = boundedInteger(posting, Number.MAX_SAFE_INTEGER);
+	if (!(error instanceof HelperCommandError) || error.code === undefined || units === undefined) return error;
 	const reason = Object.hasOwn(KEYBOARD_STOP_REASONS, error.code)
 		? KEYBOARD_STOP_REASONS[error.code]
 		: "keyboard delivery stopped";
