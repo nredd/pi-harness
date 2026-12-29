@@ -919,7 +919,10 @@ mod delivery {
     /// One click, for an action that goes on to type: a refused press ends it.
     fn click(sink: &impl RawInputSink, x: i32, y: i32, button: &str) -> Result<(), ProtocolError> {
         match click_times(sink, x, y, button, 1)? {
-            (0, Some(PAST_DEADLINE)) => crate::deadline::check(),
+            (0, Some(PAST_DEADLINE)) => Err(ProtocolError::new(
+                PAST_DEADLINE.1,
+                ErrorCode::InputDeadlineExpired,
+            )),
             (0, _) => Err(uncertain_if_posted(ProtocolError::new(
                 LOST_POINT.1,
                 ErrorCode::OccludedTarget,
