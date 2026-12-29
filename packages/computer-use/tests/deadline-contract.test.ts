@@ -9,6 +9,9 @@ test.for([false, true])("typing cut short by the deadline says what was posted (
 	vi.stubEnv("PI_COMPUTER_USE_HEADLESS", batch ? "1" : "0");
 	context.onTestFinished(() => void vi.unstubAllEnvs());
 	const fake = await installFakeDesktop(context.onTestFinished);
+	// A Mac host refuses to type in strict headless mode before the helper is asked.
+	const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+	context.onTestFinished(() => platform.mockRestore());
 	fake.tree = [wireButton("b1", "Go")];
 	const { stateId } = await fake.observe();
 	const step = replies.typeTextPartial.reply as unknown as HelperActResult;

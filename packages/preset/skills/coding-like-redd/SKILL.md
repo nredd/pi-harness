@@ -5,9 +5,9 @@ description: Redd's Python, Rust and TypeScript coding standards -- tooling (uv/
 
 ## Cross-language
 
-- Design: use the `codebase-design` skill for module, interface and seam vocabulary and the `tdd` skill for the red -> green loop and where tests go
+- Design and repo tooling: follow the `codebase-design` skill, also for what goes into a Makefile, script or workflow. Use the `tdd` skill for the red -> green loop and where tests go
 - Docs, three rules: one home per fact (link to it, never restate it), examples checked against the source they describe, and every export documented
-- Coverage: every owned source line, function and branch is covered, 100%, enforced in the gate. Matrix testing (OS, interpreter versions) lives in the `.github` workflows and actions, not in local tooling. Never waive a gap (`# pragma: no cover` and its equivalents); write the test or delete the dead code. Worked example: `docs/coverage.md` in `nredd/pi-harness`
+- Coverage: every owned source line, function, branch and region (Rust) is covered, 100%, enforced in the gate. Never waive a gap (`# pragma: no cover` and its equivalents); write the test or delete the dead code. Worked example: `docs/coverage.md` in `nredd/pi-harness`
 
 ## Python Development
 
@@ -83,7 +83,7 @@ description: Redd's Python, Rust and TypeScript coding standards -- tooling (uv/
 ### Required Project Files
 1. **pyproject.toml** -- comprehensive, including `[tool.ruff]`, `[tool.ty]`, `[tool.coverage]`
 2. **README.md** -- kept current with installation, usage, examples
-3. **Makefile** -- developer convenience commands (template below)
+3. **Makefile** -- template below
 4. **tests/** -- unit tests with real coverage
 
 `src/` layout is right for a distributable library. A flat package layout is fine for
@@ -158,16 +158,16 @@ all: lint type test  ## Run the full gate (what CI runs)
 ### Required Project Files
 1. **Cargo.toml** -- complete project configuration
 2. **README.md** -- kept current
-3. **Makefile** -- developer convenience commands (template below)
+3. **Makefile** -- template below
 4. **rustfmt.toml** -- formatting configuration
 5. **tests/** -- integration tests
 6. **examples/** -- usage examples
 7. **benches/** -- benchmarks for performance-critical code
 
 ### Coverage (Rust)
-- `cargo llvm-cov nextest --all-features --no-report`, then export JSON with `cargo llvm-cov report --no-default-ignore-filename-regex --json` so test modules inside `src/` are counted too
-- A small script (`scripts/coverage-check.sh`, `jq` over the JSON) fails unless every file under `src/` has covered == count for lines, functions and regions. Exact per-file counts, not an aggregate percentage a big file can hide behind
-- Run `make coverage` in the gate and in CI; upload the reports as an artifact
+- `cargo llvm-cov nextest --all-features --no-report`, then `cargo llvm-cov report` with the `--fail-uncovered-*` flags of the template below. They fail on a single uncovered line, function or region, so no percentage can hide one
+- Test modules inside source files count. Files with only tests (`tests/`, `tests.rs`, `*_tests.rs`) don't
+- Upload the reports as a CI artifact
 
 ### Makefile Template for Rust
 ```makefile
@@ -202,8 +202,8 @@ coverage:  ## Enforce 100% line, function and region coverage of src/ (needs car
 	cargo llvm-cov clean --workspace
 	cargo llvm-cov nextest --all-features --no-report
 	mkdir -p coverage
-	cargo llvm-cov report --no-default-ignore-filename-regex --json --output-path coverage/coverage.json
-	scripts/coverage-check.sh coverage/coverage.json src
+	cargo llvm-cov report --json --output-path coverage/coverage.json --show-missing-lines \
+		--fail-uncovered-lines 0 --fail-uncovered-functions 0 --fail-uncovered-regions 0
 
 clean:  ## Clean artifacts
 	cargo clean
@@ -225,7 +225,7 @@ Derived from the `nredd/pi-harness` monorepo's own tooling. Match a repo's exist
 - ESM only (`"type": "module"`), `.ts` extensions in relative imports, `import type` for types
 - Every export carries a TSDoc comment; no `any`, and no `@ts-ignore`, `@ts-expect-error` or `// biome-ignore` waivers: fix the source or change the config and say so
 - `unknown` plus a narrowing guard at boundaries; validate external data before use. Throw `Error` subclasses with a message naming the operation and the offending value, and keep the original as `cause`
-- Use `node:` prefixed built-ins, `node:assert/strict` for assertions in plain scripts, and prefer the standard library over a dependency
+- Use `node:` prefixed built-ins, and `node:assert/strict` for assertions in plain scripts
 
 ### Coverage (TypeScript)
 - 100% of owned `src/` lines, functions, branches AND statements. `nredd/pi-harness` (`docs/coverage.md`) enforces it from `lcov` plus `json-summary` reports against an accounting policy with a zero-uncovered cap per signal, so a regression fails CI
