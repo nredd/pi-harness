@@ -1,8 +1,9 @@
 // Host-side reads shared by the WSL2 -> Windows smoke session and its stock-Pi extension:
-// one-shot helper requests, whether the smoke still holds the foreground, and stopping only the
+// helper requests, whether the smoke still holds the foreground, and stopping only the
 // processes this run started.
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { createInterface } from "node:readline";
 
 /**
  * @typedef {{ pid: number; isFocused: boolean; processName: string }} HostRoot
@@ -10,47 +11,61 @@ import path from "node:path";
  */
 
 /**
+ * One helper process answering requests in turn, so a later `act` can name an earlier look.
+ *
+ * @param {string} bridgeExe Staged bridge executable.
+ * @param {NodeJS.ProcessEnv} env Child environment.
+ * @returns {{ request: (request: Record<string, unknown>) => Promise<BridgeReply>; close: () => void }} The client.
+ */
+export function openBridge(bridgeExe, env) {
+	const child = spawn(bridgeExe, [], { cwd: path.dirname(bridgeExe), env, stdio: ["pipe", "pipe", "pipe"] });
+	const reader = createInterface({ input: child.stdout });
+	const lines = reader[Symbol.asyncIterator]();
+	let err = "";
+	let sent = 0;
+	child.stderr?.on("data", (chunk) => {
+		err += String(chunk);
+	});
+	// The pending request reports a failed start. Bun leaves stdout open after one.
+	child.on("error", (error) => {
+		err += error.message;
+		reader.close();
+	});
+	child.stdin.on("error", (error) => {
+		err += error.message;
+	});
+	return {
+		request: async (request) => {
+			sent += 1;
+			child.stdin.write(`${JSON.stringify({ protocolVersion: 7, id: `probe-${sent}`, ...request })}\n`);
+			const timer = setTimeout(() => child.kill("SIGKILL"), 10_000);
+			try {
+				const line = await lines.next();
+				if (line.done) throw new Error(`windows-bridge gave no reply (timed out or exited): ${err}`);
+				return JSON.parse(line.value);
+			} finally {
+				clearTimeout(timer);
+			}
+		},
+		close: () => {
+			child.stdin.end();
+		},
+	};
+}
+
+/**
  * @param {string} bridgeExe Staged bridge executable.
  * @param {Record<string, unknown>} request Wire request.
  * @param {NodeJS.ProcessEnv} env Child environment.
  * @returns {Promise<BridgeReply>} The parsed reply line.
  */
-export function runBridgeOnce(bridgeExe, request, env) {
-	return new Promise((resolve, reject) => {
-		const child = spawn(bridgeExe, [], { cwd: path.dirname(bridgeExe), env, stdio: ["pipe", "pipe", "pipe"] });
-		let out = "";
-		let err = "";
-		const timer = setTimeout(() => {
-			child.kill("SIGKILL");
-			reject(new Error(`windows-bridge probe timed out: ${err}`));
-		}, 10_000);
-		child.stdout.on("data", (chunk) => {
-			out += String(chunk);
-			const nl = out.indexOf("\n");
-			if (nl >= 0) {
-				clearTimeout(timer);
-				const line = out.slice(0, nl);
-				child.stdin.end();
-				try {
-					resolve(JSON.parse(line));
-				} catch (error) {
-					reject(error);
-				}
-			}
-		});
-		child.stderr?.on("data", (chunk) => {
-			err += String(chunk);
-		});
-		child.on("error", (error) => {
-			clearTimeout(timer);
-			reject(error);
-		});
-		child.on("exit", (code) => {
-			clearTimeout(timer);
-			if (!out.includes("\n")) reject(new Error(`windows-bridge exited (${code}): ${err}`));
-		});
-		child.stdin.write(`${JSON.stringify({ protocolVersion: 7, id: "probe-1", ...request })}\n`);
-	});
+export async function runBridgeOnce(bridgeExe, request, env) {
+	const bridge = openBridge(bridgeExe, env);
+	try {
+		return await bridge.request(request);
+	} finally {
+		bridge.close();
+	}
 }
 
 /**
@@ -126,7 +141,7 @@ export function stopOwnScript(windowsStageDir) {
 	const prefix = `${windowsStageDir.replace(/\\+$/, "")}\\`.replaceAll("'", "''");
 	return [
 		`$dir = '${prefix}'`,
-		"function Own { Get-Process -Name windows-bridge, wsl_windows_synthetic_app -ErrorAction SilentlyContinue | " +
+		"function Own { Get-Process -Name windows-bridge, wsl_windows_synthetic_app, disposable_windows_fixture -ErrorAction SilentlyContinue | " +
 			"Where-Object { $_.Path -and $_.Path.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) } }",
 		"Own | ForEach-Object { $_.Id; Stop-Process -InputObject $_ -Force -ErrorAction SilentlyContinue; " +
 			"$null = $_.WaitForExit(5000) }",
