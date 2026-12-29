@@ -4010,6 +4010,8 @@ async function performBrowserTransaction(
 			throw new Error(`Browser ${action.action} requires an actionable @e ref owned by ${params.stateId}.`);
 		}
 		if (action.ref && !target) throw new Error(`Browser ${action.action} ref must be owned by ${params.stateId}.`);
+		if (action.action === "drag" && normalizeActionPath(action.path).length < 2)
+			throw new ComputerUseError("invalid_args", "CDP drag requires at least two points.");
 		return { action, target };
 	});
 	return await withBrowserWrite(contextId, async () => {
@@ -4023,8 +4025,8 @@ async function performBrowserTransaction(
 				throw new StateRevokedError();
 			}
 		};
-		for (const { action, target } of prepared) {
-			ensureActive();
+		const steps: ExecutionTrace[] = [];
+		const dispatch = async ({ action, target }: (typeof prepared)[number]) => {
 			let worked = false;
 			if (action.action === "press" || (action.action === "click" && action.ref)) {
 				worked = true;
@@ -4068,41 +4070,82 @@ async function performBrowserTransaction(
 			else worked = await cdpMouseForContext(contextId, action.x!, action.y!, "mouseMoved"); // `moveMouse`, the only action left
 			if (!worked)
 				throw new Error("The browser root became unavailable during the action transaction. Observe it again.");
+		};
+		for (const entry of prepared) {
+			// An abort sends nothing further; with no earlier action nothing was sent at all, so it is a plain one.
+			if (signal?.aborted && steps.length > 0)
+				throw browserStop([...steps, thrownStep(new Error("Operation aborted."), signal)]);
+			throwIfAborted(signal);
+			ensureActive();
+			try {
+				await dispatch(entry);
+			} catch (error) {
+				if (error instanceof StateRevokedError) throw error;
+				// The page may have received it: a CDP timeout or close can follow delivery.
+				throw browserStop([...steps, failedStep(error)]);
+			}
+			steps.push(executionTraceFromAct({ outcome: "worked" }, "foreground"));
 		}
-		if (condition) {
-			const deadline = Date.now() + condition.timeoutMs;
-			let satisfied = false;
-			do {
-				const { browser: snapshot, recorded } = await readAndRecordBrowserSnapshot(
-					contextId,
-					resourceKey,
-					browserPriorProvenances(expectedWatermark, baseProvenance, baseRevokedByPoll),
-					`Browser root '${contextId}' is no longer available. Observe it again.`,
-				);
-				if (recorded.revoked) {
-					baseRevokedByPoll = true;
-					expectedWatermark = revocation.browserProvenance(
+		try {
+			if (condition) {
+				const deadline = Date.now() + condition.timeoutMs;
+				let satisfied = false;
+				do {
+					const { browser: snapshot, recorded } = await readAndRecordBrowserSnapshot(
+						contextId,
 						resourceKey,
-						undefined,
-						recorded.generation,
-						recorded.ledgerId,
+						browserPriorProvenances(expectedWatermark, baseProvenance, baseRevokedByPoll),
+						`Browser root '${contextId}' is no longer available. Observe it again.`,
 					);
-				}
-				if (condition.gone) {
-					satisfied = !recorded.protected && !outlineConditionPresent(restoreOutline(snapshot.outline), condition);
-				} else {
-					satisfied =
-						!snapshot.outlineIncomplete && outlineConditionPresent(restoreOutline(snapshot.outline), condition);
-				}
-				if (!satisfied) await sleep(100, signal);
-			} while (!satisfied && Date.now() < deadline);
-			if (!satisfied)
-				throw new Error(
-					`The browser action was delivered but its postcondition was not satisfied within ${condition.timeoutMs}ms.`,
-				);
+					if (recorded.revoked) {
+						baseRevokedByPoll = true;
+						expectedWatermark = revocation.browserProvenance(
+							resourceKey,
+							undefined,
+							recorded.generation,
+							recorded.ledgerId,
+						);
+					}
+					if (condition.gone) {
+						satisfied = !recorded.protected && !outlineConditionPresent(restoreOutline(snapshot.outline), condition);
+					} else {
+						satisfied =
+							!snapshot.outlineIncomplete && outlineConditionPresent(restoreOutline(snapshot.outline), condition);
+					}
+					if (!satisfied) await sleep(100, signal);
+				} while (!satisfied && Date.now() < deadline);
+				if (!satisfied)
+					throw new Error(
+						`The browser action was delivered but its postcondition was not satisfied within ${condition.timeoutMs}ms.`,
+					);
+			}
+			return (await refreshBrowserSnapshot(contextId, "act_ui", baseView, { expectedWatermark, baseRevokedByPoll }))
+				.result;
+		} catch (error) {
+			if (error instanceof StateRevokedError) throw error;
+			// Every action ran: only what was to be seen afterwards is missing.
+			const ran = `${ranActions(steps.length)}.`;
+			const again = observeAgainGuidance(REPLAY_UNSAFE);
+			const message = signal?.aborted
+				? `${ran} The follow-up observation was aborted. ${again}`
+				: `${ran} ${again}\n${renderedText((error as Error).message, MAX_MESSAGE_CHARS)}`;
+			throw Object.assign(
+				new ComputerUseError(signal?.aborted ? "aborted" : "post_action_observation_failed", message),
+				{
+					execution: aggregateExecutions(steps),
+					cause: error,
+				},
+			);
 		}
-		return (await refreshBrowserSnapshot(contextId, "act_ui", baseView, { expectedWatermark, baseRevokedByPoll }))
-			.result;
+	});
+}
+
+/** The error of a browser transaction stopped at its last step, worded like a desktop stop. */
+function browserStop(steps: ExecutionTrace[]): Error {
+	const execution = stoppedTransaction(steps);
+	const stop = stopReport(execution)!;
+	return Object.assign(new ComputerUseError(execution.error!.code!, `${stop.opening} ${observeAgainGuidance(stop)}`), {
+		execution,
 	});
 }
 
