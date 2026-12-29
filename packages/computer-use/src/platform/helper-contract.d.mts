@@ -15,6 +15,8 @@ export const REQUIRED_PLATFORM_INVARIANTS: readonly [
 
 /** Required protocol version spoken by the Windows native helper. */
 export const WINDOWS_HELPER_PROTOCOL_VERSION: 7;
+/** The longest helper command timeout: Node's timers cannot wait longer. */
+export const MAX_TIMER_MS: number;
 /** Capability confirming fail-closed target validation before input or UIA reads. */
 export const WINDOWS_LIVE_TARGET_CAPABILITY: "fail-closed-live-target-v1";
 /** Advertised by a helper that refuses a post or write command without a request deadline. */

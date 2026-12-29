@@ -20,6 +20,8 @@ export const REQUIRED_PLATFORM_INVARIANTS = Object.freeze([
 
 /** Required protocol version spoken by the Windows native helper. */
 export const WINDOWS_HELPER_PROTOCOL_VERSION = 7;
+/** The longest helper command timeout: Node's timers cannot wait longer. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
 /** Capability confirming fail-closed target validation before input or UIA reads. */
 export const WINDOWS_LIVE_TARGET_CAPABILITY = "fail-closed-live-target-v1";
 /** The helper refuses a command that can post, raise or write when it carries no `budgetMs` (#2099). */
@@ -531,7 +533,8 @@ export function assertWslHostDiagnostics(rawDiagnostics, options = {}) {
 	if (!capabilities.includes(WINDOWS_REQUEST_DEADLINE_CAPABILITY)) {
 		throw new WslHelperContractError(
 			"WSL host helper requires diagnostics capability request-deadline-v1; provision a compatible helper " +
-				"(update it with `setup-helper.mjs --platform wsl-windows`, then restart Pi).",
+				"(update it with `setup-helper.mjs --platform wsl-windows` and `harness-config`, or your dotfiles " +
+				"update, then restart Pi).",
 		);
 	}
 	if (

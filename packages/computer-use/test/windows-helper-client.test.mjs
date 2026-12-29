@@ -159,10 +159,10 @@ describe("Windows request deadline (#2094)", () => {
 });
 
 describe("Windows command timeout (#2099)", () => {
-	for (const timeoutMs of [Number.NaN, Number.POSITIVE_INFINITY, 0, -1]) {
+	for (const timeoutMs of [Number.NaN, Number.POSITIVE_INFINITY, 0, -1, 0.5, 2 ** 31]) {
 		test(`refuses a timeout of ${timeoutMs} before the helper starts`, async () => {
 			const { client, spawn } = await clientFor({ act: ok() });
-			await assert.rejects(client.command("act", {}, { timeoutMs }), /timeout must be a positive finite number/);
+			await assert.rejects(client.command("act", {}, { timeoutMs }), /timeout .*ms is outside 1 to 2147483647ms/);
 			assert.equal(spawn.calls.length, 0);
 		});
 	}

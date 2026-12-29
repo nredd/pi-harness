@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertPlatformArchitecture } from "../architecture.ts";
 import { renderedCount, renderedElementText } from "../coerce.ts";
+import { MAX_TIMER_MS } from "../helper-contract.mjs";
 import { REPLY_LOST, replyLost } from "../reply-lost.ts";
 import type { PlatformDiagnostics } from "../types.ts";
 
@@ -58,7 +59,7 @@ export const LINUX_REQUIRED_HELPER_FEATURES = ["snapshot-deadline", "release-jou
  */
 export const LINUX_REQUEST_DEADLINE_MARGIN_MS = 250;
 /** The longest helper command timeout: Node's timers cannot wait longer. */
-export const LINUX_MAX_TIMEOUT_MS = 2 ** 31 - 1;
+export const LINUX_MAX_TIMEOUT_MS = MAX_TIMER_MS;
 export const LINUX_HELPER_PATH =
 	process.env.PI_COMPUTER_USE_LINUX_HELPER_PATH ||
 	path.join(os.homedir(), ".pi", "agent", "helpers", "pi-computer-use", "linux-bridge");

@@ -418,6 +418,7 @@ mod native {
             diagnostics["capabilities"],
             json!([
                 "fail-closed-live-target-v1",
+                "request-deadline-v1",
                 "read-only-session-diagnostics-v1",
                 "effect-time-blocklist-v1"
             ])

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { effectiveWindowsBlockedApps } from "../../config.ts";
 import { renderedCount, renderedElementText } from "../coerce.ts";
 import {
+	MAX_TIMER_MS,
 	WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
 	WINDOWS_HELPER_PROTOCOL_VERSION,
 	WINDOWS_LIVE_TARGET_CAPABILITY,
@@ -292,9 +293,11 @@ export class WindowsHelperClient {
 	): Promise<T> {
 		const signal = options?.signal;
 		const timeoutMs = options?.timeoutMs ?? COMMAND_TIMEOUT_MS;
-		// The helper's request deadline is counted from this: `NaN` would be sent as `null`.
-		if (!Number.isFinite(timeoutMs) || timeoutMs < 1)
-			throw new Error("Windows helper command timeout must be a positive finite number.");
+		// The helper's request deadline is counted from this: `NaN` would be sent as `null`, and past `MAX_TIMER_MS`
+		// Node's timer fires at once while the helper still has its budget.
+		if (!Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMER_MS) {
+			throw new RangeError(`Windows helper command '${cmd}' timeout ${timeoutMs}ms is outside 1 to ${MAX_TIMER_MS}ms.`);
+		}
 		// A signal that is already aborted never fires again: refuse before installing, spawning or sending.
 		throwIfAborted(signal);
 		const child = await this.process(signal);

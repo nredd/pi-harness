@@ -114,10 +114,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
 /// The refusal of a failed element walk of the window being captured.
 #[cfg(any(windows, test))]
 fn walk_refusal(error: crate::uia::OwnedWalkError) -> ProtocolError {
-    match error.into_message() {
-        Ok(message) if message == crate::window::STALE_INSTANCE => {
-            crate::window::unverified_instance(true)
-        }
+    match error.message_or_refusal() {
         Ok(message) => ProtocolError::new(message, ErrorCode::InternalError),
         Err(refusal) => refusal,
     }

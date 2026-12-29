@@ -2084,13 +2084,11 @@ fn read_text_error_from_uia(message: String) -> ProtocolError {
 }
 
 fn stale_ref_from_uia(error: impl Into<OwnedWalkError>) -> ProtocolError {
-    let message = match error.into().into_message() {
+    let message = match error.into().message_or_refusal() {
         Ok(message) => message,
         Err(refusal) => return refusal,
     };
-    if message == window::STALE_INSTANCE {
-        window::unverified_instance(true)
-    } else if message.contains("stale") || message.contains("Element reference") {
+    if message.contains("stale") || message.contains("Element reference") {
         ProtocolError::new("Element reference is stale", ErrorCode::StaleRef)
     } else {
         ProtocolError::new(message, ErrorCode::InternalError)
@@ -4528,8 +4526,8 @@ mod tests {
 
     #[test]
     fn uia_refusals_across_a_replacement_report_root_stale() {
-        // UIA resolution returns the instance refusal as a string; never a stale element.
-        let error = stale_ref_from_uia(window::STALE_INSTANCE.to_owned());
+        // A replaced window is never a stale element.
+        let error = stale_ref_from_uia(OwnedWalkError::RootStale);
         assert_eq!(error.code, ErrorCode::RootStale);
         assert_eq!(error.message, window::STALE_INSTANCE);
         let element = stale_ref_from_uia("Element reference is stale".to_owned());

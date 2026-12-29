@@ -504,11 +504,11 @@ impl From<crate::ProtocolError> for OwnedWalkError {
 }
 
 impl OwnedWalkError {
-    /// The text a caller maps to its own code (owner loss reads as
-    /// [`crate::window::STALE_INSTANCE`]), or the refusal the caller passes on.
-    pub fn into_message(self) -> Result<String, crate::ProtocolError> {
+    /// The failure text a caller maps to its own code, or the refusal it passes on; owner
+    /// loss is already `root_stale`.
+    pub fn message_or_refusal(self) -> Result<String, crate::ProtocolError> {
         match self {
-            Self::RootStale => Ok(crate::window::STALE_INSTANCE.to_owned()),
+            Self::RootStale => Err(crate::window::unverified_instance(true)),
             Self::Uia(message) => Ok(message),
             Self::Refused(refusal) => Err(refusal),
         }
@@ -1229,14 +1229,12 @@ mod native {
     /// Pass it to `map_err` in a closure: by name, `track_caller` reports a `core` line.
     #[track_caller]
     fn before_delivery(error: impl Into<OwnedWalkError>) -> ProtocolError {
-        let message = match error.into().into_message() {
+        let message = match error.into().message_or_refusal() {
             Ok(message) => message,
             Err(refusal) => return refusal,
         };
         let code = if message == "Element reference is stale" {
             ErrorCode::StaleRef
-        } else if message == crate::window::STALE_INSTANCE {
-            ErrorCode::RootStale
         } else {
             ErrorCode::InternalError
         };
@@ -2190,7 +2188,7 @@ pub fn occlusion_ok(
 #[cfg(test)]
 mod unit_tests {
     fn assert_deadline<T: std::fmt::Debug>(result: Result<T, OwnedWalkError>) {
-        let refusal = result.unwrap_err().into_message().unwrap_err();
+        let refusal = result.unwrap_err().message_or_refusal().unwrap_err();
         assert_eq!(refusal.code, crate::ErrorCode::InputDeadlineExpired);
     }
 
