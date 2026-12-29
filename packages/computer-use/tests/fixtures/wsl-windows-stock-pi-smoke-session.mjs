@@ -431,13 +431,12 @@ try {
 			[false, false, false, false, false],
 			replacedText(),
 		);
-		const replaced = /** @type {{ cause?: string; successors?: { ref?: string; title?: string }[] }} */ (
-			replacedRecords[3].details
-		);
+		const replaced = /** @type {{ cause?: string }} */ (replacedRecords[3].details);
 		assert.equal(replaced.cause, "replaced", replacedText());
-		assert.match(replacedRecords[3].text, /It was replaced by window "Pi CU Successor"/, replacedText());
-		const successorRef = replaced.successors?.[0]?.ref ?? "";
+		const successorRef =
+			/It was replaced by window "Pi CU Successor" \((@r\d+)\)\./.exec(replacedRecords[3].text)?.[1] ?? "";
 		assert.match(successorRef, /^@r\d+$/, replacedText());
+		assert.ok(replacedRecords[3].text.includes(`Call observe_ui on ${successorRef} to continue.`), replacedText());
 		assert.match(replacedRecords[4].text, /Pi CU Successor/, replacedText());
 		pass(
 			"replaced root",

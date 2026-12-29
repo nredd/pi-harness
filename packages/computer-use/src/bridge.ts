@@ -3644,8 +3644,10 @@ export async function terminalDesktopActionResult(
 	};
 	const successorText =
 		successors.length > 0
-			? ` It was replaced by ${successors.map((item) => `${item.kind} ${quotedTitle(item.title)}${item.isModal ? " (modal)" : ""}`).join(", ")}.`
+			? ` It was replaced by ${successors.map((item) => `${item.kind} ${quotedTitle(item.title)}${item.isModal ? " (modal)" : ""} (${item.ref})`).join(", ")}.`
 			: "";
+	// Every successor has a ref, which `observe_ui` takes without another discovery.
+	const successorRef = successors.length > 1 ? "one of those refs" : successors[0]?.ref;
 	const root = targetLabel(target);
 	const rootFate = targetClosed
 		? `closed before a successor observation could be captured.${successorText}`
@@ -3655,10 +3657,10 @@ export async function terminalDesktopActionResult(
 	const stop = stopReport(execution);
 	const rootLine = `source root ${root} ${rootFate}`;
 	const result = stop
-		? `${stop.opening}\nIts ${rootLine}\nNo successor state was created. ${observeAgainGuidance(stop)}`
+		? `${stop.opening}\nIts ${rootLine}\nNo successor state was created. ${observeAgainGuidance(stop, successorRef)}`
 		: execution.outcome === "unknown"
-			? `Delivery of the action is unknown, and its ${rootLine}\nNo successor state was created. ${observeAgainGuidance({ retrySafe: false, check: "it" })}`
-			: `The action was delivered, ${targetClosed ? "and" : "but"} its ${rootLine}\nNo successor state was created. Call find_roots, then observe_ui to continue.`;
+			? `Delivery of the action is unknown, and its ${rootLine}\nNo successor state was created. ${observeAgainGuidance({ retrySafe: false, check: "it" }, successorRef)}`
+			: `The action was delivered, ${targetClosed ? "and" : "but"} its ${rootLine}\nNo successor state was created. ${observeAgainGuidance({ retrySafe: true, check: "it" }, successorRef)}`;
 	return { content: [{ type: "text", text: `${result}${scrollText}` }], details };
 }
 
@@ -3745,11 +3747,15 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 	};
 }
 
-/** Next step of a result without a successor state: observe again, and never replay unless nothing was posted. */
-function observeAgainGuidance(stop: Pick<StopReport, "retrySafe" | "check">): string {
+/**
+ * Next step of a result without a successor state: observe again, `successorRef` directly when a successor root
+ * is named, and never replay unless nothing was posted.
+ */
+function observeAgainGuidance(stop: Pick<StopReport, "retrySafe" | "check">, successorRef?: string): string {
+	const observe = successorRef === undefined ? "find_roots, then observe_ui" : `observe_ui on ${successorRef}`;
 	return stop.retrySafe
-		? "Call find_roots, then observe_ui to continue."
-		: `Do not replay the transaction: call find_roots, then observe_ui to check whether ${stop.check} took effect.`;
+		? `Call ${observe} to continue.`
+		: `Do not replay the transaction: call ${observe} to check whether ${stop.check} took effect.`;
 }
 
 /** Next step of a successor result: check the returned state, and never replay unless nothing was posted. */

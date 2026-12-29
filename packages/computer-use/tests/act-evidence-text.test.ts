@@ -162,7 +162,7 @@ test("a closed root's terminal result cannot be given lines by titles", async ({
 	const result = await fake.call(fake.bridge.executeAct, { stateId, actions: [{ action: "press", ref: "@e2" }] });
 	const text = fake.text(result);
 	assert.ok(text.includes(`\u2014 ${COLLAPSED} closed before`), text);
-	assert.ok(text.includes(`It was replaced by dialog ${QUOTED}.`), text);
+	assert.ok(text.includes(`It was replaced by dialog ${QUOTED} (@r2).`), text);
 	assert.deepEqual(forgedLines(text), []);
 });
 

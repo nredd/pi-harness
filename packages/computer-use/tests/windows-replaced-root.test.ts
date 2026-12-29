@@ -1,10 +1,9 @@
 /** Root changes of the Windows helper, which names roots by `@wN` refs, as `act_ui` reports them. */
-import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, test, vi } from "vitest";
 import { executeAct, executeFind, executeObserve } from "../src/bridge.ts";
-import { currentPlatformBackend, platformBackendForRuntime } from "../src/platform/index.ts";
 import { windowsHelper } from "../src/platform/windows/helper.ts";
 import { desktopDetails, terminalDetails } from "./support/tool-details.ts";
+import { setupWindowsTestContext } from "./support/windows-context.ts";
 
 // `listRoots` and `rootDelta` name a root by one ref, numbered from the helper's per-lifetime nonce.
 const source = {
@@ -37,19 +36,7 @@ const foreground = { change: "focused", kind: "app", title: "Foreground app", pi
  * @returns The act result, its text, and an `observe_ui` of a ref it reported.
  */
 async function actOnce(onTestFinished: (fn: () => void) => void, appeared: typeof next, closes: boolean) {
-	const original = { ...currentPlatformBackend };
-	const cwd = makeTestTempDir("cu-windows-replaced-", onTestFinished);
-	onTestFinished(() => {
-		Object.assign(currentPlatformBackend, original);
-		vi.restoreAllMocks();
-		vi.unstubAllEnvs();
-	});
-	vi.stubEnv("PI_CODING_AGENT_DIR", cwd);
-	vi.stubEnv("PI_COMPUTER_USE_BLOCKED_APPS", undefined);
-	vi.stubEnv("PI_COMPUTER_USE_CDP_PORT", undefined);
-	Object.assign(currentPlatformBackend, platformBackendForRuntime("win32"), {
-		ensureReady: async (_ctx: unknown, state: unknown) => state,
-	});
+	const ctx = setupWindowsTestContext(onTestFinished, "cu-windows-replaced-");
 	let listed = [source];
 	vi.spyOn(windowsHelper, "command").mockImplementation(async (name, args) => {
 		switch (name) {
@@ -80,12 +67,6 @@ async function actOnce(onTestFinished: (fn: () => void) => void, appeared: typeo
 				throw new Error(`Unexpected helper command ${name}`);
 		}
 	});
-	const ctx = {
-		cwd,
-		hasUI: false,
-		ui: { notify() {} },
-		sessionManager: { getBranch: () => [] },
-	} as unknown as Parameters<typeof executeFind>[4];
 	const observe = async (root: string) =>
 		await executeObserve("t", { root, mode: "semantic" }, undefined, undefined, ctx);
 	const found = await executeFind("t", {}, undefined, undefined, ctx);
@@ -110,11 +91,11 @@ for (const kind of ["dialog", "window"]) {
 		const details = terminalDetails(result);
 		expect(details.cause).toBe("replaced");
 		expect(details.successors).toEqual([{ ref: expect.stringMatching(/^@r\d+$/), kind, title: "Save", isModal: true }]);
-		expect(text).toContain(
-			`closed before a successor observation could be captured. It was replaced by ${kind} "Save"`,
+		const ref = details.successors?.[0]?.ref ?? "";
+		expect(text).toBe(
+			`The action was delivered, and its source root notes.exe \u2014 Notes closed before a successor observation could be captured. It was replaced by ${kind} "Save" (modal) (${ref}).\nNo successor state was created. Call observe_ui on ${ref} to continue.`,
 		);
 		// Both root changes name extension refs, so the identity probe adds no second `closed` one.
-		const ref = details.successors?.[0]?.ref ?? "";
 		expect(details.execution.rootDelta?.map((item) => [item.change, item.ref])).toEqual([
 			["appeared", ref],
 			["closed", rootRef],
@@ -132,10 +113,13 @@ for (const [name, appeared] of [
 	["a dialog of another process", { ...next, kind: "dialog", pid: 202 }],
 ] as const) {
 	test(`${name} does not replace a closed Windows root`, async ({ onTestFinished }) => {
-		const { result } = await actOnce(onTestFinished, appeared, true);
+		const { result, text } = await actOnce(onTestFinished, appeared, true);
 		const details = terminalDetails(result);
 		expect(details.cause).toBe("closed");
 		expect(details.successors).toEqual([]);
+		expect(text).toMatch(
+			/captured\.\nNo successor state was created\. Call find_roots, then observe_ui to continue\.$/,
+		);
 	});
 }
 

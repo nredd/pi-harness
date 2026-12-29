@@ -720,7 +720,16 @@ test("a closed root with a replacement dialog names its successor, and a failed 
 		"only appeared window, dialog and sheet roots that are still listed replace the target",
 	);
 	assert.ok(result.details.successors.every((successor) => /^@r\d+$/.test(successor.ref)));
-	assert.match(fake.text(result), /It was replaced by dialog "Replace" \(modal\), window "", window "".$/m);
+	const [dialogRef, bareRef, windowRef] = result.details.successors.map((successor) => successor.ref);
+	assert.ok(
+		fake
+			.text(result)
+			.includes(
+				`It was replaced by dialog "Replace" (modal) (${dialogRef}), window "" (${bareRef}), window "" (${windowRef}).`,
+			),
+		fake.text(result),
+	);
+	assert.match(fake.text(result), /call observe_ui on one of those refs to /i);
 	assert.equal(
 		result.details.execution.verification.status,
 		"failed",

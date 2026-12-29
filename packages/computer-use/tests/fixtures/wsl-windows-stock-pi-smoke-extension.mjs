@@ -181,8 +181,8 @@ function nextCall(results) {
 	}
 	// A button that closes its own window and opens another one of the same process.
 	if (PHASE === "replaced") {
-		const successor = () =>
-			/** @type {{ successors?: { ref?: string }[] } | undefined} */ (detailsOf(results[3]))?.successors?.[0]?.ref;
+		// The successor the act's result text named.
+		const successor = () => /It was replaced by [^\n]*\((@r\d+)\)\./.exec(textOf(results[3]))?.[1];
 		switch (results.length) {
 			case 0:
 				return call("find_roots", { text: "Pi WSL Windows Synthetic App" });

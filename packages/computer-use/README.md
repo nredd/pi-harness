@@ -179,8 +179,8 @@ drop-down with `Alt+F`, shows from the fixture's own state that `Down` and `Esca
 running a command, and that `typeText` is refused with nothing typed. A context-menu case (`#2081`) opens a
 `TrackPopupMenu` menu by right click, reads its items on the `menu` root, chooses one with `Down` and `Enter` and one
 by ref, dismisses it with `Escape`, and refuses `typeText`. Root-change cases (`#2106`) observe that menu by the `@r`
-ref its `New root` line named, and press a button that replaces its own window: the result says `cause: replaced` and
-`observe_ui` accepts the successor's ref. An owned-popup case clicks a popup of the fixture and is
+ref its `New root` line named, and press a button that replaces its own window: the result says `cause: replaced`, and
+`observe_ui` accepts the successor ref its text names. An owned-popup case clicks a popup of the fixture and is
 refused (`occluded_target`) on a second process's popup naming the fixture as owner. A click-through case shows that
 the window takes a click under a layered, transparent popup, its own or that second process's. A XAML flyout is not built into the
 fixture. Mixed-DPI negative-origin multi-monitor desktop
@@ -1274,7 +1274,8 @@ text with its `execution` trace. Root-change lines and `successors` name roots a
 describes. The result is also:
 
 - `target_closed`, `cause: replaced`, `successors: [...]`: source root gone and new window, dialog or sheet
-  roots of the same pid appeared and are still live (menus and popovers do not count). Observe a successor via `find_roots`.
+  roots of the same pid appeared and are still live (menus and popovers do not count). The text names each
+  successor with its `@r` ref and asks for `observe_ui` on it.
 - `target_closed`, `cause: closed`: source root gone, nothing replaced it.
 - `post_action_observation_failed` with code `root_stale`: the root is still listed but the helper answers
   `root_not_found` for its ref (matched on the error code, not the message). A failed probe stays generic. Rediscover with `find_roots`.
@@ -1338,7 +1339,7 @@ Measured, not assumed:
   with `find_roots`. Refs from earlier sessions, pids and state ids are stale.
 - Root deltas in `act_ui` results carry helper-native refs until `normalizeRootDeltaRefs()` maps them, once per
   transaction, to the extension's `@rN` for the same root (registered from `listRoots` under the identity
-  `find_roots` uses), so root-change lines and the `successors` of a replaced root show refs `observe_ui` accepts.
+  `find_roots` uses), so root-change lines and the successors a replaced-root result names show refs `observe_ui` accepts.
   The Windows helper numbers its delta refs (`@wN`) from the same store as `listRoots`. An earlier mapper registered a placeholder record under a different identity, so
   a dialog got `@r2` in the action result and `@r3` from `find_roots`; `test/unpaired-act.test.mjs` guards this and fails
   on the old code. Verified live on Bambu's Open panel (delta `@r2` == `find_roots` `@r2`). A delta whose root is
@@ -3762,7 +3763,7 @@ These are the target, capture, modality, and post-action contracts the macOS pat
 
 Terminal `act_ui` results say the action was delivered, or say its delivery is unknown when the settled outcome is `unknown` without a stop (and not to replay it). A stopped transaction (`stoppedAt`, a keyboard stop or a timed-out or otherwise indeterminate action) is never called delivered, in a terminal or a successor result: its first line names the stopped action, its refusal or error code (`unknown` unless a plain identifier) and any actions that ran before it, the root observation follows on its own line, and the replay decision comes once. Only a first action refused with a code or `0` posted units says nothing was posted and a retry is safe; every other stop says not to replay the transaction (#1281). The result is also:
 
-- `target_closed`, `cause: replaced`, `successors: [...]`: source root gone and new roots of the same pid appeared. Observe a successor via `find_roots`.
+- `target_closed`, `cause: replaced`, `successors: [...]`: source root gone and new roots of the same pid appeared. The text names each successor with its `@r` ref and asks for `observe_ui` on it.
 - `target_closed`, `cause: closed`: source root gone, nothing replaced it.
 - `post_action_observation_failed` with code `root_stale`: root still listed or unknown but the ref no longer resolves. Rediscover with `find_roots`.
 - The identity probe proves `target_closed` only from a complete listing: it asks for an authoritative

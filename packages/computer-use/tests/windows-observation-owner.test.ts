@@ -13,6 +13,7 @@ import {
 import { currentPlatformBackend, platformBackendForRuntime } from "../src/platform/index.ts";
 import { windowsHelper } from "../src/platform/windows/helper.ts";
 import { desktopDetails, terminalDetails } from "./support/tool-details.ts";
+import { setupWindowsTestContext } from "./support/windows-context.ts";
 
 const root = {
 	kind: "window",
@@ -284,28 +285,6 @@ test("Windows root identity is the instance native ref, never the HWND", async (
 	listed = [{ ...root, rootRef: "@w1" }];
 	expect((await terminal()).details.status).not.toBe("target_closed");
 });
-
-function setupWindowsTestContext(onTestFinished: (fn: () => void) => void, prefix: string) {
-	const original = { ...currentPlatformBackend };
-	const cwd = makeTestTempDir(prefix, onTestFinished);
-	onTestFinished(() => {
-		Object.assign(currentPlatformBackend, original);
-		vi.restoreAllMocks();
-		vi.unstubAllEnvs();
-	});
-	vi.stubEnv("PI_CODING_AGENT_DIR", cwd);
-	vi.stubEnv("PI_COMPUTER_USE_BLOCKED_APPS", undefined);
-	vi.stubEnv("PI_COMPUTER_USE_CDP_PORT", undefined);
-	Object.assign(currentPlatformBackend, platformBackendForRuntime("win32"), {
-		ensureReady: async (_ctx: unknown, state: unknown) => state,
-	});
-	return {
-		cwd,
-		hasUI: false,
-		ui: { notify() {} },
-		sessionManager: { getBranch: () => [] },
-	} as unknown as Parameters<typeof executeFind>[4];
-}
 
 test("Windows password edits redact through observe_ui, search_ui, expand_ui, inspect_ui, and graft while non-password edits stay available", async ({
 	onTestFinished,
