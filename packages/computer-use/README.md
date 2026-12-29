@@ -386,10 +386,10 @@ over 1 or a right or middle `button`):
   (`evidence.postedWheel` reports the wheel data).
 - The wheel data is posted one notch per event, vertical axis first and the remainder of an axis last, at most 100
   events per axis. The target must still own the point before each event; before each event after the first, the
-  pointer must also still be there, the helper not be shutting down and less than 2 s have passed: that bounds one pointer
-  scroll's wheel loop from its first event. A scroll stopped
-  short reports what it posted and [what is left](#scroll-deltas), with `occluded_target`, `coordinate_blocked` (the
-  pointer moved) or `input_deadline_expired`. A replaced window or a shutdown between events ends the act as
+  pointer must also still be there and the helper not be shutting down. The loop has no time limit of its own: only the
+  [request deadline](#windows-native-helper-safety) bounds it. A scroll stopped short reports what it posted and
+  [what is left](#scroll-deltas), with `occluded_target`, `coordinate_blocked` (the pointer moved) or
+  `input_deadline_expired`. A replaced window or a shutdown between events ends the act as
   uncertain.
 - A click, drag or scroll act that stops because of those checks on a press, the drag start, a later drag vertex or a
   wheel event replies with `evidence.deliveredUnits`, the input events already posted: the move alone counts as 1.
