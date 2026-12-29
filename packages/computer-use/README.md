@@ -170,7 +170,9 @@ Cross-compiled `windows-bridge.exe`, `disposable_windows_fixture.exe`, and the o
 interop against stock Pi on single-monitor 96 DPI Windows 11 Session 1 (`WinSta0\Default`),
 covering bounded UIA discovery/reads, `setText`/`press` actions, pattern-with-coordinate HID
 fallback, minimize/restore screenshot capture, `blocked_apps` refusal, concurrent session lock
-queueing, and retained-lease preservation. Keyboard cases (`#2046`) type into the entry field through
+queueing, and retained-lease preservation. A slow-provider case (`#2096`) delays the UIA provider of one synthetic
+control past the deadline: `act` and `actBatch` reply `input_deadline_expired` before the client's timeout with
+nothing delivered, and the same helper then clicks the control. Keyboard cases (`#2046`) type into the entry field through
 the outline root ref and through current focus without a ref, before and after a click, and show that a
 refused `typeText` on a button keeps the helper and releases the lease. A menu-bar case (`#2068`) opens the `File`
 drop-down with `Alt+F`, shows from the fixture's own state that `Down` and `Escape` arrived and closed the menu without
@@ -386,10 +388,10 @@ over 1 or a right or middle `button`):
   (`evidence.postedWheel` reports the wheel data).
 - The wheel data is posted one notch per event, vertical axis first and the remainder of an axis last, at most 100
   events per axis. The target must still own the point before each event; before each event after the first, the
-  pointer must also still be there, the helper not be shutting down and less than 2 s have passed: that bounds one pointer
-  scroll's wheel loop from its first event. A scroll stopped
-  short reports what it posted and [what is left](#scroll-deltas), with `occluded_target`, `coordinate_blocked` (the
-  pointer moved) or `input_deadline_expired`. A replaced window or a shutdown between events ends the act as
+  pointer must also still be there and the helper not be shutting down. The loop has no time limit of its own: only the
+  [request deadline](#windows-native-helper-safety) bounds it. A scroll stopped short reports what it posted and
+  [what is left](#scroll-deltas), with `occluded_target`, `coordinate_blocked` (the pointer moved) or
+  `input_deadline_expired`. A replaced window or a shutdown between events ends the act as
   uncertain.
 - A click, drag or scroll act that stops because of those checks on a press, the drag start, a later drag vertex or a
   wheel event replies with `evidence.deliveredUnits`, the input events already posted: the move alone counts as 1.
@@ -418,6 +420,8 @@ or raise, UIA write, scroll step or input unit, and releases of what it pressed 
 uncertain, without a reply: `openBrowserLocation` cut short after typing, and a foreground transition cut short after
 its Alt hint. What this cannot cover: a UIA call or input already handed to Windows may still take effect, an abort
 stops only the client's waiting, and a request the helper reads more than 1.5 s late gets a deadline that late.
+The focus and hit-test ancestry walks check it before each level, so a slow provider there is refused too once the
+call in flight returns.
 Nothing posts or writes without a deadline: every command except the read-only ones (`diagnostics`,
 `listRoots`/`listWindows`, `uiaReadText`/`axReadText`, `uiaWaitFor`/`axWaitFor`; only the helper knows the aliases
 `listWindows`, `axReadText` and `axWaitFor`) needs a budget. The helper refuses
@@ -429,8 +433,11 @@ stale one must be rebuilt or removed), the WSL one sends nothing but `diagnostic
 again, then restart Pi). Before anything is sent, the native client refuses a timeout outside 1 to 2147483647 ms, and
 the WSL one refuses a non-finite one or one below 1 ms (it caps the rest at 120 s).
 The search for a target element also has its own 1.5 s bound after the tree walk, whatever the request.
-A `look` whose deadline has passed by the time it walks the tree can return an outline with no children and its root
-marked truncated (rendered `[truncated]`), while a scoped look in that state is refused with `input_deadline_expired`.
+A `look` whose deadline passed before its tree walk produced any element is refused with `input_deadline_expired`,
+scoped or not. One cut short later returns what it walked, marked truncated (rendered `[truncated]`). After a posted Alt
+hint a walk that comes up empty is returned the same way (a foreground transition the deadline cuts short still ends
+uncertain). A provider call that outlasts UIA's 500 ms timeout fails on
+its own, e.g. as a plain `internal_error`, also when the deadline has passed by then.
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
@@ -472,9 +479,11 @@ cargo +1.97.1 run --locked --release --manifest-path native/windows/bridge-rs/Ca
 ```
 
 Native crate tests exercise real kernel input serialization and process-abandonment refusal without
-an interactive desktop. The example opens ONLY its own disposable Win32 windows. It exercises scoped
+an interactive desktop. The example opens ONLY its own disposable Win32 windows. `test:wsl-windows-smoke` runs it too, so a change that
+breaks it fails there. It exercises scoped
 assistive-client-dependent labels, pattern probing, current bounds after layout shifts, one actual
-non-invokable click through the actual sibling helper executable's NDJSON `look`/`act` route, removed-ref refusal through that same process, restore, selected-window PNG capture/read-back and refused invalid/PID identities.
+non-invokable click through the actual sibling helper executable's NDJSON `look`/`act` route, `typeText` refused
+with `target_not_editable` on a label that takes focus, removed-ref refusal through that same process, restore, selected-window PNG capture/read-back and refused invalid/PID identities.
 It prints the actual observed DPI.
 It does not exercise owner apps, credentials, browser debug servers, PowerShell runtime control or WSL
 interop. Session 0 or failed `OpenInputDesktop` returns `NATIVE_FIXTURE_FAILED` (exit `1`)
@@ -984,6 +993,9 @@ creation time. Each root ref names one instance:
 - Discovery issues the native root ref (`@w`) per HWND and tag, and `find_roots` issues the `@r` per
   native ref, so a same-HWND replacement is listed under a NEW `@r`. A root ref denotes the instance it
   was issued for; rediscovery never moves an old ref onto the replacement
+- A `rootDelta` item of an `act` or `actBatch` reply that comes from the before and after window listings carries
+  the same native ref, from the same helper store, so it matches the root `listRoots` listed or will list. An item
+  known only from a window event, and the foreground-app item, carry none
 - Native root refs are namespaced per helper lifetime: each helper process numbers them from a random
   nonzero 32-bit nonce in the high half of the ref number. After a helper restart an old `@r` stays
   `root_stale` even when the same HWND and PID now host an untagged replacement that the new helper

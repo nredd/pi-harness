@@ -10,7 +10,8 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { runBridgeOnce, stopOwnScript } from "./wsl-windows-smoke-host.mjs";
+import { windowsRequestBudgetMs } from "../../src/platform/windows/helper.ts";
+import { openBridge, runBridgeOnce, stopOwnScript } from "./wsl-windows-smoke-host.mjs";
 
 const execFileAsync = promisify(execFile);
 /** Bound for one stock Pi run; the launcher's session bound is well above it, so this one names a hung case. */
@@ -67,7 +68,13 @@ async function findWindowsTempRoot() {
 
 /**
  * @typedef {import("../../src/platform/windows/helper.ts").WindowsSessionDiagnostics} BridgeDiagnostics
- * @typedef {{ windowId?: number; isMinimized?: boolean }} BridgeRoot
+ * @typedef {{ windowId?: number; isMinimized?: boolean; rootRef?: string; kind?: string }} BridgeRoot
+ * @typedef {{ title?: string; ref?: string; children: OutlineNode[] }} OutlineNode
+ * @typedef {{ change?: string; kind?: string; ref?: string }} DeltaItem
+ * @typedef {object} DirectReply A helper reply to one of the smoke's direct requests.
+ * @property {boolean} [ok]
+ * @property {{ code?: string }} [error]
+ * @property {{ roots?: BridgeRoot[]; lookId?: string; outline?: OutlineNode; steps?: { error?: { code?: string }; evidence?: unknown }[]; rootDelta?: DeltaItem[] }} [result]
  */
 
 /**
@@ -124,6 +131,8 @@ await fs.mkdir(home, { recursive: true, mode: 0o700 });
 const winStageDir = await fs.mkdtemp(path.join(winTempRoot, "pi-cu-wsl-win-"));
 const bridgeExe = path.join(winStageDir, "windows-bridge.exe");
 const fixtureExe = path.join(winStageDir, "wsl_windows_synthetic_app.exe");
+// Runs the helper one directory up.
+const acceptanceExe = path.join(winStageDir, "examples", "disposable_windows_fixture.exe");
 const lockDir = path.join(winStageDir, "shared-input-lease");
 /**
  * @typedef {{ windowTitle?: string; windowId: number; blocked?: boolean }} SmokeWindow
@@ -155,6 +164,8 @@ try {
 			"windows-bridge",
 			"--example",
 			"wsl_windows_synthetic_app",
+			"--example",
+			"disposable_windows_fixture",
 			"--manifest-path",
 			bridgeManifest,
 		],
@@ -164,6 +175,9 @@ try {
 	await fs.copyFile(path.join(targetReleaseDir, "examples", "wsl_windows_synthetic_app.exe"), fixtureExe);
 	await fs.chmod(bridgeExe, 0o700);
 	await fs.chmod(fixtureExe, 0o700);
+	await fs.mkdir(path.dirname(acceptanceExe));
+	await fs.copyFile(path.join(targetReleaseDir, "examples", "disposable_windows_fixture.exe"), acceptanceExe);
+	await fs.chmod(acceptanceExe, 0o700);
 
 	const resolved = await resolveWorkingInterop(bridgeExe);
 	if (!resolved) {
@@ -192,6 +206,14 @@ try {
 		assert.equal(unapproved.code, 77, "synthetic Windows fixture must refuse launch without PI_CU_WSL_WINDOWS_LIVE=1");
 		assert.match(unapproved.stderr, /PI_CU_WSL_WINDOWS_LIVE=1 is required/);
 		pass("fixture refuses unapproved launch", "exited 77 before creating any HWND");
+
+		// The helper's Windows-only acceptance example, which neither Linux nor CI can run.
+		const acceptance = await execFileAsync(acceptanceExe, [], {
+			env: { ...rustEnv, WSL_INTEROP: interop },
+			timeout: 120_000,
+		});
+		assert.match(acceptance.stdout, /NATIVE_FIXTURE_PASS/);
+		pass("disposable fixture example", "native helper acceptance on its own windows");
 
 		const helperSha256 = createHash("sha256")
 			.update(await fs.readFile(bridgeExe))
@@ -498,6 +520,98 @@ try {
 		);
 		assert.match(afterClickRec.details?.renderedOutline ?? "", /Clicked: 1/);
 		pass("pattern-with-coordinate HID fallback", "non-invokable control delivered via hid -> Clicked: 1");
+
+		// A provider slower than the request deadline, driven over the wire so the client's timeout is the smoke's
+		// own: the helper refuses at the `budgetMs` the client derives from it. The delay is past that budget and
+		// short of UIA's 500 ms call timeout.
+		const clientMs = 1_700;
+		const budgetMs = windowsRequestBudgetMs(clientMs);
+		const delayMs = 300;
+		const bridge = openBridge(bridgeExe, { ...process.env, WSL_INTEROP: interop });
+		try {
+			const ask = async (
+				/** @type {string} */ cmd,
+				/** @type {Record<string, unknown>} */ args,
+				/** @type {number} */ budget = 8_000,
+			) => {
+				const started = Date.now();
+				const reply = /** @type {DirectReply} */ (
+					await bridge.request({ cmd, args: { ...args, blockedApps: ["blocked-fixture.exe"] }, budgetMs: budget })
+				);
+				return { reply, ms: Date.now() - started };
+			};
+			const appRoots = async () => (await ask("listRoots", { pid: app.pid })).reply.result?.roots ?? [];
+			const rootRef = (await appRoots()).find((root) => root.windowId === app.hwnd)?.rootRef;
+			const clickSlow = async () => {
+				const { reply } = await ask("look", { rootRef, windowId: app.hwnd });
+				assert.equal(reply.ok, true, JSON.stringify(reply.error));
+				/** @type {(node: OutlineNode) => string | undefined} */
+				const find = (node) =>
+					node.title === "Slow provider control" ? node.ref : node.children.map(find).find(Boolean);
+				const outline = reply.result?.outline;
+				const ref = outline && find(outline);
+				assert(ref, "the slow control must be in the outline");
+				return {
+					lookId: reply.result?.lookId,
+					pid: app.pid,
+					action: "click",
+					policy: "foreground",
+					target: { ref },
+					params: {},
+				};
+			};
+			const slowClicks = async () => (await app.state()).menu.filter((event) => event === "slow-click").length;
+
+			const act = await clickSlow();
+			app.child.stdin.write(`slow ${delayMs}\n`);
+			// The fixture answers in order, so the delay holds from here.
+			await app.state();
+			const refused = await ask("act", act, budgetMs);
+			assert.equal(refused.reply.error?.code, "input_deadline_expired", JSON.stringify(refused.reply));
+			assert(refused.ms >= delayMs && refused.ms < clientMs, `act replied after ${refused.ms} ms`);
+			const batch = await ask("actBatch", { actions: [act] }, budgetMs);
+			const step = batch.reply.result?.steps?.[0];
+			assert.equal(step?.error?.code, "input_deadline_expired", JSON.stringify(batch.reply));
+			assert.equal(step.evidence, undefined, JSON.stringify(step));
+			assert(batch.ms < clientMs, `actBatch replied after ${batch.ms} ms`);
+			app.child.stdin.write("slow 0\n");
+			await app.state();
+			// A look already past its deadline is refused, not answered with an empty outline.
+			const late = await ask("look", { rootRef, windowId: app.hwnd, includeImage: false }, 0);
+			assert.equal(late.reply.error?.code, "input_deadline_expired", JSON.stringify(late.reply));
+			assert.equal(await slowClicks(), 0, "a refused act must deliver nothing");
+			// The same helper keeps serving: it looks again and the click lands.
+			const served = await ask("act", await clickSlow());
+			assert.equal(served.reply.ok, true, JSON.stringify(served.reply.error));
+			assert.equal(await slowClicks(), 1, JSON.stringify(served.reply));
+			pass(
+				"slow provider deadline",
+				`act refused in ${refused.ms} ms, actBatch in ${batch.ms} ms, of a ${clientMs} ms client timeout; nothing delivered`,
+			);
+
+			// A right click opens the context menu as a new root, and `Escape` closes it.
+			const delta = (/** @type {DirectReply} */ reply, /** @type {string} */ change) =>
+				reply.result?.rootDelta?.find((item) => item.change === change && item.kind === "menu");
+			const opened = await ask("act", { ...(await clickSlow()), params: { button: "right" } });
+			const appeared = delta(opened.reply, "appeared");
+			assert(appeared, JSON.stringify(opened.reply));
+			const menu = (await appRoots()).find((root) => root.kind === "menu");
+			assert.equal(appeared.ref, menu?.rootRef, JSON.stringify(opened.reply));
+			// The keys go to the window's current focus, which the open menu takes.
+			const { lookId, pid } = await clickSlow();
+			const escaped = await ask("act", {
+				lookId,
+				pid,
+				action: "keypress",
+				policy: "foreground",
+				target: { x: 0, y: 0 },
+				params: { keys: ["Escape"], preserveFocus: true },
+			});
+			assert.equal(delta(escaped.reply, "closed")?.ref, appeared.ref, JSON.stringify(escaped.reply));
+			pass("root delta refs", `menu ${appeared.ref} appeared and closed under its listRoots ref`);
+		} finally {
+			bridge.close();
+		}
 
 		// 5: minimize + restore capture freshness via stock Pi observe_ui.
 		app.child.stdin.write("minimize\n");
