@@ -2528,10 +2528,10 @@ test("codebase-design is the only home of the design and repo tooling rules (#21
 	]) {
 		assert.ok(rule?.includes(clause), clause);
 	}
-	assert.match(contract, /^- \*\*Implementer\*\*[^\n]*each owner approval, quoted/m);
+	assert.match(contract, /^- \*\*Implementer\*\*[^\n]*each owner approval, quoted with who gave it and where/m);
 	const ship = readText("skills/ship-issue/SKILL.md");
 	assert.ok(section(ship, "3. Read the repo's rules").includes("`codebase-design`"));
-	assert.ok(section(ship, "8. Open the PR").includes("Quote the owner's approval"));
+	assert.ok(section(ship, "8. Open the PR").includes("Quote the owner's approval, with who gave it and where"));
 	// Copies that moved here must not come back.
 	const coding = readText("skills/coding-like-redd/SKILL.md");
 	assert.ok(!/coverage-check\.sh|Matrix testing/.test(coding));

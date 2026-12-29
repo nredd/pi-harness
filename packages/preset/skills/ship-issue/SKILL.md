@@ -152,7 +152,7 @@ Body, in order:
 
 - `Closes #<N>.` when complete under repo policy, otherwise `Refs #<N>.` In a batch one line per merged issue, none for a held lane's issues
 - `Changes:` plus bullets -- one concrete change each, backtick every identifier, path, and
-  dotted module path. Quote the owner's approval on the bullet of an addition that needed it
+  dotted module path. Quote the owner's approval, with who gave it and where, on the bullet of an addition that needed it
 - `Verification:` plus prose bullets carrying REAL command output. Fence it when long. Test
   counts, coverage numbers, and actual failure transcripts, not "tests pass"
 - Review status, one line per slot from `code-review` step 4:
