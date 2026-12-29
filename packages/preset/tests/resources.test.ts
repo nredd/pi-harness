@@ -2498,6 +2498,9 @@ test("codebase-design is the only home of the design and repo tooling rules (#21
 	assert.match(skill, /^## Smallest change$/m);
 	const approval = "Get the owner's explicit approval before adding a repository-level script, workflow, action";
 	assert.ok(section(skill, "Repo tooling").includes(approval));
+	// A repo that is itself one package gets no exemption.
+	const scope = "Everything is repository-level except the inside of one package in a multi-package repo";
+	assert.ok(section(skill, "Repo tooling").includes(scope));
 	// Reviewers get the file by path, because only Pi can preload a skill into a named agent.
 	const review = readText("skills/code-review/SKILL.md");
 	const sources = subsection(review, "3. Identify the standards sources");
@@ -2515,7 +2518,14 @@ test("codebase-design is the only home of the design and repo tooling rules (#21
 	assert.ok(readText("agents/review-standards.md").includes("is always `hard` with `no approval found`"));
 	const contract = readText("skills/shipping-contract/SKILL.md");
 	const rule = contract.split("\n").find((line) => line.startsWith("- **Owner approval:**"));
-	assert.ok(rule?.includes("holds no lane") && rule.includes("`codebase-design`"));
+	for (const clause of [
+		"under `codebase-design`",
+		"The worker asks its parent",
+		"then asks the owner",
+		"Only a lane that has nothing to ship without it is held",
+	]) {
+		assert.ok(rule?.includes(clause), clause);
+	}
 	assert.ok(section(readText("skills/ship-issue/SKILL.md"), "3. Read the repo's rules").includes("`codebase-design`"));
 	// Copies that moved here must not come back.
 	const coding = readText("skills/coding-like-redd/SKILL.md");
