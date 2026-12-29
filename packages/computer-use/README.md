@@ -1257,7 +1257,8 @@ index only as a bounded integer, a root change's words and ref only from their k
 [rendered on one line](#text-from-apps-pages-and-helpers) (#2057). On Windows, native or over WSL2, a stop also adds the
 [fixed guidance](#windows-host-control-from-wsl2) of a refusal code that has one. A successor result of an unstopped transaction reads
 `Executed N checked UI actions`. An abort during the follow-up observation of a stopped transaction throws the same stop
-text with its `execution` trace. The result is also:
+text with its `execution` trace. On every platform, root-change lines and `successors` name roots by the `@r` refs
+`observe_ui` accepts; a root with no issued ref that no listing names any longer has none. The result is also:
 
 - `target_closed`, `cause: replaced`, `successors: [...]`: source root gone and new window, dialog or sheet
   roots of the same pid appeared and are still live (menus and popovers do not count). Observe a successor via `find_roots`.

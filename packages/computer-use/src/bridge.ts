@@ -3435,7 +3435,7 @@ function extensionRefForNative(pid: number, nativeRef: string): string | undefin
 }
 
 /**
- * Helper root deltas name roots by helper-native refs (`r2`), a different namespace from the `@rN` refs
+ * Helper root deltas name roots by helper-native refs (`r2`, `@w2`), a different namespace from the `@rN` refs
  * the tools accept. Rewrite every delta ref to the extension ref (registering live roots), or drop it.
  */
 export async function normalizeRootDeltaRefs(
@@ -3450,9 +3450,9 @@ export async function normalizeRootDeltaRefs(
 			normalized.push({ ...delta, ref: undefined });
 			continue;
 		}
-		// Only an extension `@rN` or Windows helper `@wN` ref passes through: other text after `@` would be rendered.
-		if (delta.ref.startsWith("@")) {
-			normalized.push({ ...delta, ref: /^@[rw]\d{1,20}$/.test(delta.ref) ? delta.ref : undefined });
+		// Only an extension `@rN` ref is already mapped; any other ref, a Windows `@wN` included, is the helper's own.
+		if (/^@r\d{1,20}$/.test(delta.ref)) {
+			normalized.push(delta);
 			continue;
 		}
 		let ext = extensionRefForNative(delta.pid, delta.ref);
@@ -3548,10 +3548,7 @@ export async function terminalDesktopActionResult(
 	if (
 		targetClosed &&
 		!(execution.rootDelta ?? []).some(
-			(delta) =>
-				delta.change === "closed" &&
-				delta.pid === target.pid &&
-				(delta.ref === target.windowRef || delta.ref === target.nativeWindowRef),
+			(delta) => delta.change === "closed" && delta.pid === target.pid && delta.ref === target.windowRef,
 		)
 	) {
 		execution.rootDelta = [
