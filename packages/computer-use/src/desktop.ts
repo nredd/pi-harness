@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { AgentToolResult, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { scrollDelta } from "./actions.ts";
+import { scrollDelta, ZERO_SCROLL_MESSAGE } from "./actions.ts";
 import { effectiveBlockedBundleIds, getComputerUseConfig } from "./config.ts";
 import { renderedCount, renderedElementText, renderedErrorCode } from "./platform/coerce.ts";
 import { HelperCommandError, macosHelper } from "./platform/macos/helper.ts";
@@ -124,8 +124,8 @@ export function validateDesktopInput(params: DesktopInputParams): void {
 			) {
 				throw new Error("clickCount must be an integer from 1 to 3.");
 			}
-			if (params.action === "scroll" && !(Math.trunc(params.scrollX ?? 0) || Math.trunc(params.scrollY ?? 0)))
-				throw new Error("scroll requires a whole-number scrollX or scrollY of at least 1 in magnitude.");
+			if (params.action === "scroll" && !(scrollDelta(params.scrollX) || scrollDelta(params.scrollY)))
+				throw new Error(ZERO_SCROLL_MESSAGE);
 			return;
 		case "drag":
 			if (

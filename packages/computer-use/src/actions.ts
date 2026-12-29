@@ -109,6 +109,9 @@ function clickCount(value: unknown, fallback = 1): number {
 	return Math.max(1, Math.min(3, Math.round(toFiniteNumber(value, fallback))));
 }
 
+/** The refusal of a `scroll` whose two deltas both round to zero. */
+export const ZERO_SCROLL_MESSAGE = "scroll requires a non-zero scrollX or scrollY delta.";
+
 /**
  * One requested scroll axis in whole pixels, positive right and down.
  *

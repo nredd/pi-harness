@@ -343,12 +343,20 @@ test("`desktop_input` sends at most 10000 per axis", async ({ onTestFinished }) 
 	await run({ action: "scroll", x: 1, y: 2, scrollX: 50_000, scrollY: -50_000 });
 	await run({ action: "scroll", x: 1, y: 2, scrollY: -3 });
 	await run({ action: "scroll", x: 1, y: 2, scrollX: 4 });
+	// Off-schema fractions go by the `act_ui` rule: rounded, not truncated.
+	await run({ action: "scroll", x: 1, y: 2, scrollY: 0.6 });
+	await run({ action: "scroll", x: 1, y: 2, scrollY: 1.5 });
+	await assert.rejects(run({ action: "scroll", x: 1, y: 2, scrollX: -0.4, scrollY: 0.4 }), {
+		message: "scroll requires a non-zero scrollX or scrollY delta.",
+	});
 	assert.deepEqual(
 		sent.map(({ scrollX, scrollY }) => [scrollX, scrollY]),
 		[
 			[10_000, -10_000],
 			[undefined, -3],
 			[4, undefined],
+			[undefined, 1],
+			[undefined, 2],
 		],
 	);
 });

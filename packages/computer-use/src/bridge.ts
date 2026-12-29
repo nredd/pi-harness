@@ -17,6 +17,7 @@ import {
 	scrollDelta,
 	strictHeadlessRejection,
 	unsupportedActionRejection,
+	ZERO_SCROLL_MESSAGE,
 } from "./actions.ts";
 import {
 	type CdpConsoleEntry,
@@ -4108,7 +4109,7 @@ function validateActionTarget(action: UiAction): void {
 	}
 	if (action.action === "press" && !hasRef) throw new Error("press requires an actionable ref.");
 	if (action.action === "scroll" && scrollDelta(action.scrollX) === 0 && scrollDelta(action.scrollY) === 0)
-		throw new Error("scroll requires a non-zero scrollX or scrollY delta.");
+		throw new Error(ZERO_SCROLL_MESSAGE);
 	if (
 		action.clickCount !== undefined &&
 		(!Number.isInteger(action.clickCount) || action.clickCount < 1 || action.clickCount > 3)

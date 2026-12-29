@@ -74,7 +74,10 @@ test("desktop tool validation, locking and off-macOS refusal", async () => {
 		{ action: "writeClipboard", text: "x" },
 	])
 		assert.doesNotThrow(() => validateDesktopInput(good));
-	assert.throws(() => validateDesktopInput({ action: "scroll", x: 1, y: 1, scrollY: 0.5 }), /whole-number/);
+	assert.throws(
+		() => validateDesktopInput({ action: "scroll", x: 1, y: 1, scrollY: 0.4 }),
+		/non-zero scrollX or scrollY delta/,
+	);
 
 	if (process.platform !== "darwin") {
 		// Execution is darwin-only by design; the wire mapping and gating test below is skipped here.

@@ -536,9 +536,9 @@ the observation epoch advances. Desktop ref movement is unchanged.
 `scrollX`/`scrollY` are screen pixels (points on macOS, CSS pixels in a browser), not screenshot pixels; positive is
 right and down, at most 10000 per action. Outside a browser the distance is approximate: check the returned state.
 
-A larger delta is cut to 10000, and `act_ui` refuses a `scroll` that rounds to zero on both axes. `act_ui` `scroll`
-takes a `ref`, or `x`/`y` as a screenshot-pixel point. A browser page ignores `x`/`y` and scrolls its window without a
-`ref`; a browser ref that is not a scroll container does not scroll.
+A larger delta is cut to 10000, and `act_ui` and `desktop_input` refuse a `scroll` that rounds to zero on both axes.
+`act_ui` `scroll` takes a `ref`, or `x`/`y` as a screenshot-pixel point. A browser page ignores `x`/`y` and scrolls its
+window without a `ref`; a browser ref that is not a scroll container does not scroll.
 
 After its summary, the `act_ui` result of a desktop root, or the error of a stopped one whose follow-up observation
 was aborted, has one line per `scroll` action with something to report.
