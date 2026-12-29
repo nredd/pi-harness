@@ -552,8 +552,8 @@ pub fn focus_may_reach_edit(role: &str) -> bool {
 #[cfg(windows)]
 mod native {
     use super::{
-        build_element_json, collect_elements_with, walk_bounded_elements, ElementAnnotationSignals,
-        ElementRead, ElementSource, UiaExtraction,
+        admit_lookup, build_element_json, collect_elements_with, walk_bounded_elements,
+        ElementAnnotationSignals, ElementRead, ElementSource, UiaExtraction,
     };
     use super::{ScrollAxis, ScrollTarget};
     use crate::guard::{Keyboard, Receiver};
@@ -1192,6 +1192,7 @@ mod native {
         pattern_id: UIA_PATTERN_ID,
         availability: UIA_PROPERTY_ID,
     ) -> Result<Option<T>, ProtocolError> {
+        admit_lookup().map_err(|message| before_delivery(message))?;
         // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
         let value = unsafe { element.GetCurrentPropertyValue(availability) }
             .map_err(|error| before_delivery(format!("Pattern availability: {error}")))?;
@@ -1232,6 +1233,7 @@ mod native {
     }
 
     fn ensure_actionable(element: &IUIAutomationElement) -> Result<(), String> {
+        admit_lookup()?;
         if !unsafe { element.CurrentIsEnabled() }
             .map_err(|e| format!("CurrentIsEnabled: {e}"))?
             .as_bool()

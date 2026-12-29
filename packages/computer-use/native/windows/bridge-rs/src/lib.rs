@@ -65,7 +65,7 @@ Root deltas are baselined at act time. The helper polls a cheap top-level HWND s
 
 ## Protocol
 
-Request envelope (`budgetMs`, on requests that can post or write, is the time left until the helper's deadline; see the package README):
+Request envelope (`budgetMs`, on requests that can post or write, is the time left until the helper's deadline; see "Windows native helper safety"):
 
 ```json
 { "protocolVersion": 7, "id": "req_1", "cmd": "listRoots", "args": {} }

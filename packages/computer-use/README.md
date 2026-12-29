@@ -398,7 +398,7 @@ over 1 or a right or middle `button`):
     check: any ref scroll that begins after earlier ones used them up, also on an element without `ScrollPattern` or
     with a stale ref, looks nothing up, posts nothing and stops the transaction with `input_deadline_expired`,
     `deliveredUnits: 0` and the whole request left, while any other makes its position write or first line step
-    however long its own lookups take, and line steps cut short by the limit stop it too, with
+    however long its own lookups take unless the request deadline passes first, and line steps cut short by the limit stop it too, with
     `evidence.deliveredUnits`.
   - A requested axis the element cannot scroll is reported as not scrolled. When it can scroll none of them, the act
     is refused with `invalid_request` and nothing changes: target the scrolling container.
@@ -3848,7 +3848,7 @@ Root deltas are baselined at act time. The helper polls a cheap top-level HWND s
 
 ## Protocol
 
-Request envelope (`budgetMs`, on requests that can post or write, is the time left until the helper's deadline; see the package README):
+Request envelope (`budgetMs`, on requests that can post or write, is the time left until the helper's deadline; see "Windows native helper safety"):
 
 ```json
 { "protocolVersion": 7, "id": "req_1", "cmd": "listRoots", "args": {} }

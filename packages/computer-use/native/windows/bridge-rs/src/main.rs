@@ -1522,8 +1522,8 @@ thread_local! {
 /// Scroll a ref by `scroll_ref` on the request's scroll time, or return `None` when it has
 /// no `ScrollPattern`. An action that begins after earlier ones spent `SCROLL_STEP_BUDGET`
 /// looks nothing up and posts nothing. Any other makes its position write or first line
-/// step however long its own lookups take; its time, from `lookup` on, limits its further
-/// line steps and the request's later actions.
+/// step however long its own lookups take, unless the request deadline passes first; its
+/// time, from `lookup` on, limits its further line steps and the request's later actions.
 fn timed_scroll<T: ScrollTarget>(
     requested: [f64; 2],
     now: impl Fn() -> Instant,
@@ -1581,6 +1581,7 @@ fn scroll_ref(
     let mut axes = [None; 2];
     for (index, axis) in axes.iter_mut().enumerate() {
         if requested[index] != 0.0 {
+            deadline::check()?;
             *axis = target.axis(index == 1)?;
         }
     }
@@ -3437,7 +3438,8 @@ mod tests {
             assert!(target.writes.borrow().is_empty());
         }
         let target = FakeScroll::new(Ok(None), axis(10.0, 0.0));
-        let reply = deadline_after(2, || target.scroll_by(0.0, 90.0)).unwrap();
+        // The axis read is admitted too, then two line steps.
+        let reply = deadline_after(3, || target.scroll_by(0.0, 90.0)).unwrap();
         assert_eq!(*target.writes.borrow(), [Write::Step(0.0, 90.0); 2]);
         assert_eq!(reply["error"]["code"], "input_deadline_expired");
         assert_eq!(reply["evidence"]["deliveredUnits"], 2);
