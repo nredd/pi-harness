@@ -40,6 +40,7 @@ async function rendered(params: DesktopInputParams, failure: Error): Promise<Err
 test.for([
 	{ units: 1, posted: "1 key pair posted" },
 	{ units: 3, posted: "3 key pairs posted" },
+	{ units: 1_000_000_000, posted: "Unknown number of key pairs posted" },
 ])("a keyboard stop names its code and $posted, with a do-not-replay warning", async ({ units, posted }) => {
 	const failure = new HelperCommandError("app_blocked: 'Vault' is blocked", "app_blocked", { postedUnits: units });
 	const error = await rendered({ action: "keypress", keys: ["cmd+s", "tab"] }, failure);

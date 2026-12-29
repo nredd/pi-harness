@@ -6,7 +6,14 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { renderedElementText, toBoolean, toFiniteNumber, toOptionalString } from "../coerce.ts";
+import {
+	boundedInteger,
+	renderedCount,
+	renderedElementText,
+	toBoolean,
+	toFiniteNumber,
+	toOptionalString,
+} from "../coerce.ts";
 import { REPLY_LOST, replyLost } from "../reply-lost.ts";
 import type { PlatformDiagnostics } from "../types.ts";
 import { MACOS_HELPER_BUILD_PATTERN, macosHelperBuild } from "./helper-build.mjs";
@@ -266,6 +273,11 @@ async function installedExecutableMismatch(reportedId: string | undefined): Prom
 	return undefined;
 }
 
+/** A helper's protocol number; anything but a count is `NaN`, which matches no version and renders as `unknown`. */
+function protocolNumber(value: unknown): number {
+	return boundedInteger(value, Number.MAX_SAFE_INTEGER) ?? Number.NaN;
+}
+
 /**
  * Why a managed daemon whose build already matched is still not the installed helper, or `undefined` when it is.
  * Missing evidence is a mismatch, never a match: protocol, executable path and the mapped executable's `dev:ino`
@@ -275,7 +287,7 @@ async function residentMismatch(
 	diagnostics: Pick<PlatformDiagnostics, "protocolVersion" | "executablePath" | "executableId">,
 ): Promise<string | undefined> {
 	if (diagnostics.protocolVersion !== HELPER_PROTOCOL_VERSION) {
-		return `reports protocol ${diagnostics.protocolVersion} (expected ${HELPER_PROTOCOL_VERSION})`;
+		return `reports protocol ${renderedCount(diagnostics.protocolVersion)} (expected ${HELPER_PROTOCOL_VERSION})`;
 	}
 	if (!diagnostics.executablePath) return `reports no executable path (expected ${HELPER_APP_EXECUTABLE_PATH})`;
 	if (!(await isResolvedHelperExecutable(diagnostics.executablePath))) {
@@ -403,10 +415,10 @@ export class MacosHelperClient {
 		this.staleBuild = undefined;
 		this.helperBuild = displayBuild(result?.buildIdentity);
 		if (!managed) {
-			const protocol = Math.trunc(toFiniteNumber(result?.protocolVersion, 0));
+			const protocol = protocolNumber(result?.protocolVersion);
 			if (protocol === HELPER_PROTOCOL_VERSION) return;
 			throw new HelperCommandError(
-				`External helper at ${HELPER_SOCKET_PATH} reports protocol ${protocol}; expected ${HELPER_PROTOCOL_VERSION}. Its operator must update and restart it.`,
+				`External helper at ${HELPER_SOCKET_PATH} reports protocol ${renderedCount(protocol)}; expected ${HELPER_PROTOCOL_VERSION}. Its operator must update and restart it.`,
 				"helper_protocol",
 			);
 		}
@@ -426,7 +438,7 @@ export class MacosHelperClient {
 		this.verifyBuild(result, managed);
 		if (!managed) return;
 		await this.requireInstalledResident({
-			protocolVersion: Math.trunc(toFiniteNumber(result?.protocolVersion, 0)),
+			protocolVersion: protocolNumber(result?.protocolVersion),
 			executablePath: toOptionalString(result?.executablePath),
 			executableId: parseExecutableId(result?.executableId),
 		});
@@ -791,7 +803,7 @@ export class MacosHelperClient {
 		const result = await this.command<any>("diagnostics", {}, { signal, connection });
 		const executableId = parseExecutableId(result?.executableId);
 		const diagnostics: PlatformDiagnostics = {
-			protocolVersion: Math.trunc(toFiniteNumber(result?.protocolVersion, 0)),
+			protocolVersion: protocolNumber(result?.protocolVersion),
 			architectureVersion: Math.trunc(toFiniteNumber(result?.architectureVersion, 0)),
 			invariants: Array.isArray(result?.invariants)
 				? result.invariants.filter((value: unknown): value is string => typeof value === "string")

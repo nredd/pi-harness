@@ -8,7 +8,7 @@ import {
 	PROTECTED_LABEL,
 	REDACTED_LABEL,
 } from "./outline.ts";
-import { renderedText } from "./platform/coerce.ts";
+import { MAX_LABEL_CHARS, quotedTitle, renderedText } from "./platform/coerce.ts";
 
 interface NoteRegion {
 	key: string;
@@ -256,13 +256,11 @@ export function renderNote(note: WindowNote | undefined): string {
 	const looked = note.lastLookId ? "looked just now" : "not looked";
 	// The pairing comes from helper metadata; anything but a known one reads as the fallback for a missing one.
 	const pairing = note.pairing === "exact" || note.pairing === "high" ? note.pairing : "low";
-	const lines = [
-		`note ${note.windowRef} ${JSON.stringify(renderedText(note.title, 512))} (pairing ${pairing}, ${looked})`,
-	];
+	const lines = [`note ${note.windowRef} ${quotedTitle(note.title, MAX_LABEL_CHARS)} (pairing ${pairing}, ${looked})`];
 	const visible = note.regions.slice(0, 64);
 	for (const region of visible) {
 		const detail = region.detail ? `   (${region.detail.slice(0, 256)})` : "";
-		lines.push(`  ${renderedText(region.label, 512).padEnd(14, " ")} ${region.status}${detail}`);
+		lines.push(`  ${renderedText(region.label, MAX_LABEL_CHARS).padEnd(14, " ")} ${region.status}${detail}`);
 	}
 	if (note.regions.length > visible.length)
 		lines.push(`  … ${note.regions.length - visible.length} more note regions; use search_ui or expand_ui`);

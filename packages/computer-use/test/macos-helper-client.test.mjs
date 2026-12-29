@@ -551,7 +551,7 @@ describe("diagnostics", () => {
 	test("normalises the helper's diagnostics and caches them", async () => {
 		const fake = await fakeOn({
 			diagnostics: {
-				protocolVersion: 8.9,
+				protocolVersion: 8,
 				architectureVersion: "3",
 				invariants: ["a", 1, "b"],
 				pid: 42.5,
@@ -596,7 +596,10 @@ describe("diagnostics", () => {
 		});
 		const { MacosHelperClient } = await load({ external: true, fake });
 		const client = new MacosHelperClient();
-		await assert.rejects(client.diagnosticsCommand(), { code: "helper_protocol", message: /reports protocol 0;/ });
+		await assert.rejects(client.diagnosticsCommand(), {
+			code: "helper_protocol",
+			message: /reports protocol unknown;/,
+		});
 		const diagnostics = await client.diagnosticsCommand();
 		assert.equal(diagnostics.architectureVersion, 0);
 		assert.deepEqual(diagnostics.invariants, []);
@@ -615,6 +618,18 @@ describe("diagnostics", () => {
 		},
 	);
 });
+
+test.each([-1, 8.5, "8", 1e300])(
+	"a protocol number %j is not converted: it matches nothing and reads unknown",
+	async (protocol) => {
+		const fake = await fakeOn({ handlers: { diagnostics: [ok({ protocolVersion: protocol })] } });
+		const { MacosHelperClient } = await load({ external: true, fake });
+		await assert.rejects(new MacosHelperClient().diagnosticsCommand(), {
+			code: "helper_protocol",
+			message: /reports protocol unknown;/,
+		});
+	},
+);
 
 test.each([8, 6])("external daemon from another executable with protocol %s is never restarted", async (protocol) => {
 	const fake = await fakeOn({ protocol, diagnostics: { executablePath: path.join(tmp, "other", "bridge") } });

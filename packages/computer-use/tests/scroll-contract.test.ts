@@ -1,5 +1,6 @@
 // The scroll contract: one meaning for `scrollX`/`scrollY` and closed-form result lines (nredd/pi-harness#2082).
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test, vi } from "vitest";
 import { scrollDelta } from "../src/actions.ts";
 import { executeDesktopInput } from "../src/desktop.ts";
@@ -7,6 +8,7 @@ import register, { DESKTOP_TOOLS } from "../src/index.ts";
 import { scrollReport } from "../src/platform/coerce.ts";
 import { macosHelper } from "../src/platform/macos/helper.ts";
 import type { HelperActResult } from "../src/platform/types.ts";
+import linuxReplies from "./fixtures/linux-scroll-replies.json" with { type: "json" };
 import windowsReplies from "./fixtures/windows-scroll-replies.json" with { type: "json" };
 import { installFakeDesktop, wireButton } from "./support/fake-desktop.mjs";
 
@@ -255,6 +257,20 @@ test("an unconfirmed position that reads unchanged is not shown as a move", () =
 	assert.equal(report({ before: 5, written: 9, after: 5 }, "worked"), `${shown} 5% to 5%.`);
 });
 
+// The Linux helper does not build this fixture, so its wheel data is held to the helper's constants in the source.
+test("the Linux wheel reply renders the pixels that were asked for", () => {
+	const source = readFileSync(new URL("../native/linux/bridge-rs/src/x11.rs", import.meta.url), "utf8");
+	const constant = (name: string) => {
+		const value = new RegExp(`^const ${name}: \\w+ = ([\\d_.]+);$`, "m").exec(source)?.[1];
+		assert.ok(value, name);
+		return Number(value.replaceAll("_", ""));
+	};
+	const units = (pixels: number) => (pixels / constant("PIXELS_PER_WHEEL_CLICK")) * constant("WHEEL_DATA_PER_CLICK");
+	const { request, reply, line } = linuxReplies.wheel;
+	assert.deepEqual(reply.evidence.postedWheel, { x: units(request.scrollX), y: -units(request.scrollY) });
+	assert.equal(scrollReport({ x: request.scrollX, y: request.scrollY }, reply, false), line);
+});
+
 test("only a delivery known to have happened is said to be sent", () => {
 	const report = (reply: HelperActResult, stopped = false) => scrollReport({ x: 0, y: 1 }, reply, stopped);
 	const sent = "scroll sent; movement not confirmed.";
@@ -343,12 +359,20 @@ test("`desktop_input` sends at most 10000 per axis", async ({ onTestFinished }) 
 	await run({ action: "scroll", x: 1, y: 2, scrollX: 50_000, scrollY: -50_000 });
 	await run({ action: "scroll", x: 1, y: 2, scrollY: -3 });
 	await run({ action: "scroll", x: 1, y: 2, scrollX: 4 });
+	// Off-schema fractions go by the `act_ui` rule: rounded, not truncated.
+	await run({ action: "scroll", x: 1, y: 2, scrollY: 0.6 });
+	await run({ action: "scroll", x: 1, y: 2, scrollY: 1.5 });
+	await assert.rejects(run({ action: "scroll", x: 1, y: 2, scrollX: -0.4, scrollY: 0.4 }), {
+		message: "scroll requires a non-zero scrollX or scrollY delta.",
+	});
 	assert.deepEqual(
 		sent.map(({ scrollX, scrollY }) => [scrollX, scrollY]),
 		[
 			[10_000, -10_000],
 			[undefined, -3],
 			[4, undefined],
+			[undefined, 1],
+			[undefined, 2],
 		],
 	);
 });
