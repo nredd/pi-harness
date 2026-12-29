@@ -43,6 +43,9 @@ pub enum ErrorCode {
     TargetNotEditable,
     #[serde(rename = "secure_text_unreadable")]
     SecureTextUnreadable,
+    /// The request deadline passed before this effect.
+    #[serde(rename = "input_deadline_expired")]
+    InputDeadlineExpired,
 }
 
 impl fmt::Display for ErrorCode {
@@ -66,6 +69,7 @@ impl fmt::Display for ErrorCode {
             ErrorCode::FocusNotAcquired => "focus_not_acquired",
             ErrorCode::TargetNotEditable => "target_not_editable",
             ErrorCode::SecureTextUnreadable => "secure_text_unreadable",
+            ErrorCode::InputDeadlineExpired => "input_deadline_expired",
         };
         write!(f, "{s}")
     }

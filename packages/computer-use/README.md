@@ -128,7 +128,8 @@ A refused host command surfaces as `WSL host helper command failed (<code>).`. T
 only when it is a plain identifier (lowercase letters, digits and `_`, at most 64 characters),
 otherwise as `unknown`; `app_blocked`, `foreground_required`, `root_stale`, `focus_not_acquired`, `target_not_editable` and
 `coordinate_blocked` add fixed guidance,
-as does a `look` for an image that fails with `capture_failed`, `internal_error` or `target_not_found` (its window may have been restored or raised; a menu never is, but gets the same text).
+as does a `look` for an image that fails with `capture_failed`, `internal_error`, `target_not_found` or
+`input_deadline_expired` (its window may have been restored or raised; a menu never is, but gets the same text).
 Neither the refusal's message nor the helper's stderr is surfaced, with one exception: when the helper exits because an
 input outcome is uncertain, the lost-reply error names the command, the error code, the helper source position
 where the error was raised and the step that made the outcome uncertain (e.g. where input was posted), from a
@@ -397,12 +398,25 @@ over 1 or a right or middle `button`):
     check: any ref scroll that begins after earlier ones used them up, also on an element without `ScrollPattern` or
     with a stale ref, looks nothing up, posts nothing and stops the transaction with `input_deadline_expired`,
     `deliveredUnits: 0` and the whole request left, while any other makes its position write or first line step
-    however long its own lookups take, and line steps cut short by the limit stop it too, with
+    however long its own lookups take unless the request deadline passes first, and line steps cut short by the limit stop it too, with
     `evidence.deliveredUnits`.
   - A requested axis the element cannot scroll is reported as not scrolled. When it can scroll none of them, the act
     is refused with `invalid_request` and nothing changes: target the scrolling container.
   - The element is looked up once. Its identity, enabled and offscreen state, the window and shutdown are checked
     directly before every write; a write that fails is uncertain and nothing follows it.
+
+A request that can post or write carries `budgetMs`, the client's timeout less 1.5 s, which the helper counts on
+its own monotonic clock from reading the request. Past it the helper starts no search for a target element, restore
+or raise, UIA write, scroll step or input unit, and releases of what it pressed still go out. It replies
+`input_deadline_expired`: plain when the action posted nothing, otherwise with what it posted
+(`evidence.deliveredUnits`, `unmovedScrollX`/`Y`). A batch keeps the steps that ran (`stoppedAt`). Two cases end as
+uncertain, without a reply: `openBrowserLocation` cut short after typing, and a foreground transition cut short after
+its Alt hint. What this cannot cover: a UIA call or input already handed to Windows may still take effect, an abort
+stops only the client's waiting, and a request the helper reads more than 1.5 s late gets a deadline that late. A
+helper built before `budgetMs` ignores it, and an older client sends none: both behave as before, with no deadline.
+The search for a target element also has its own 1.5 s bound after the tree walk, whatever the request.
+A `look` whose deadline has passed by the time it walks the tree can return an outline with no children and its root
+marked truncated (rendered `[truncated]`), while a scoped look in that state is refused with `input_deadline_expired`.
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
@@ -413,8 +427,9 @@ refuse physical input. Immediately before each cursor move, key-down or mouse in
 selected target and foreground owners and, for pointer input, the owner at the point; unreadable or blocked
 owners refuse with `app_blocked` without posting the unit. Matching is case-insensitive and exact on the
 basename; no path stripping or suffix synthesis is done to list entries. Cleanup releases owed after an
-attempted press bypass admission. A refusal after a previous physical post is uncertain: the helper stops
-without acknowledgement and must not be replayed. Windows can change focus or point ownership between the
+attempted press bypass admission. Except for the request deadline (see the `budgetMs` paragraph above), a refusal
+after a previous physical post is uncertain: the helper stops without acknowledgement and must not be replayed.
+Windows can change focus or point ownership between the
 query and the OS input call, including the point check before each press, drag start and wheel event; this is not atomic and does not guard against nonparticipating processes.
 
 Coordinate acts with `preserveFocus` require the target to already be foreground; the option never authorizes input into a background window.
@@ -3836,7 +3851,7 @@ Root deltas are baselined at act time. The helper polls a cheap top-level HWND s
 
 ## Protocol
 
-Request envelope:
+Request envelope (`budgetMs`, on requests that can post or write, is the time left until the helper's deadline; see "Windows native helper safety"):
 
 ```json
 { "protocolVersion": 7, "id": "req_1", "cmd": "listRoots", "args": {} }

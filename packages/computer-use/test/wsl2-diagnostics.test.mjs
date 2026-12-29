@@ -270,6 +270,24 @@ test("WSL refuses mutations without effect-time-blocklist-v1 and preserves read-
 	}, source);
 });
 
+test("WSL sends mutations the time left after queueing and admission as `budgetMs`", async () => {
+	await withClient(async (_client, config, actual) => {
+		await actual.command("listRoots");
+		// Another session holds the lease for 200 ms: that wait comes out of the budget.
+		await mkdir(config.lock);
+		const queued = actual.command("act", {}, { timeoutMs: 20_000 });
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		await rm(config.lock, { recursive: true });
+		await queued;
+		await actual.command("actBatch", {}, { timeoutMs: 1_500 });
+		const budget = (cmd) => spawnFault.wireFrames.find((frame) => frame.cmd === cmd).budgetMs;
+		assert.ok(budget("act") > 9_000 && budget("act") <= 18_350, `act budget ${budget("act")}`);
+		assert.equal(budget("actBatch"), 0);
+		for (const frame of spawnFault.wireFrames.filter((frame) => !["act", "actBatch"].includes(frame.cmd)))
+			assert.equal("budgetMs" in frame, false, frame.cmd);
+	});
+});
+
 test("WSL forwards effectiveWindowsBlockedApps on mutations when effect-time-blocklist-v1 is advertised", async () => {
 	const savedEnv = { ...wslProbe };
 	Object.assign(wslProbe, { env: () => ({}), procVersion: () => "Linux", hasInteropEntry: () => false });
@@ -621,6 +639,7 @@ for (const [code, guidance] of [
 	["capture_failed", LOOK_GUIDANCE],
 	["internal_error", LOOK_GUIDANCE],
 	["target_not_found", LOOK_GUIDANCE],
+	["input_deadline_expired", LOOK_GUIDANCE],
 	["root_stale", GUIDANCE.root_stale],
 	["stale_look", undefined],
 ]) {

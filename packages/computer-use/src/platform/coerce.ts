@@ -173,7 +173,12 @@ const REFUSAL_GUIDANCE = new Map<string | undefined, string>([
 ]);
 
 /** Codes a capturing `look` can fail with after it raised or restored the window, which the code alone does not tell. */
-const LOOK_FAILURE_CODES = new Set<string | undefined>(["capture_failed", "internal_error", "target_not_found"]);
+const LOOK_FAILURE_CODES = new Set<string | undefined>([
+	"capture_failed",
+	"internal_error",
+	"target_not_found",
+	"input_deadline_expired",
+]);
 
 /**
  * What to tell the model about a Windows helper refusal, for both a thrown refusal and a stopped transaction.

@@ -11,7 +11,7 @@ use windows_bridge::uia::{Focus, ScrollAxis, ScrollTarget};
 
 use serde_json::{json, Value};
 use windows_bridge::{
-    capture, input,
+    capture, deadline, input,
     protocol::PROTOCOL_VERSION,
     refs::{NativeHandle, RefStore},
     window,
@@ -273,7 +273,7 @@ fn main() {
     window::start_root_event_journal();
 
     let stdin = io::stdin();
-    let (sender, receiver) = mpsc::channel::<Request>();
+    let (sender, receiver) = mpsc::channel::<(Request, Instant)>();
     let receiver = Arc::new(Mutex::new(receiver));
     let workers = (0..REQUEST_WORKERS)
         .map(|_| {
@@ -284,7 +284,7 @@ fn main() {
                     Err(_) => return,
                 };
                 match request {
-                    Ok(request) => {
+                    Ok((request, received)) => {
                         // EOF cancels queued mutations. Cheap read-only diagnostics
                         // still drain, preserving one-shot readiness probes.
                         if INPUT_CLOSED.load(Ordering::Acquire)
@@ -295,7 +295,7 @@ fn main() {
                         {
                             continue;
                         }
-                        let response = handle_request(&request);
+                        let response = handle_request(&request, received);
                         if let Some(error) = response
                             .error
                             .as_ref()
@@ -332,6 +332,8 @@ fn main() {
                 terminate_without_ack(Instant::now() + SHUTDOWN_GRACE);
             }
         };
+        // A request's deadline counts from here, so time queued for a worker counts.
+        let received = Instant::now();
         let trimmed = line.trim().to_owned();
         if trimmed.is_empty() {
             continue;
@@ -347,7 +349,7 @@ fn main() {
                 continue;
             }
         };
-        if sender.send(request).is_err() {
+        if sender.send((request, received)).is_err() {
             break;
         }
     }
@@ -396,12 +398,12 @@ fn extract_id(line: &str) -> Option<String> {
         .and_then(|v| v.get("id")?.as_str().map(String::from))
 }
 
-fn handle_request(request: &Request) -> Response {
+fn handle_request(request: &Request, received: Instant) -> Response {
     if request.protocol_version != PROTOCOL_VERSION {
         return Response::err(&request.id, ProtocolError::new(format!("Unsupported Windows helper protocol {}; expected {}. Restart Pi to use the installed helper.", request.protocol_version, PROTOCOL_VERSION), ErrorCode::InvalidRequest));
     }
 
-    let result = input::with_blocklist(&request.args, || {
+    let run = || {
         SCROLL_SPENT.set(Duration::ZERO);
         match request.cmd.as_str() {
             "diagnostics" => diagnostics(),
@@ -418,7 +420,12 @@ fn handle_request(request: &Request) -> Response {
                 ErrorCode::UnsupportedCommand,
             )),
         }
-    });
+    };
+    let by = request.deadline(received);
+    let result = deadline::within(
+        move || by.is_some_and(|by| Instant::now() >= by),
+        || input::with_blocklist(&request.args, run),
+    );
 
     match result {
         Ok(value) => Response::ok(&request.id, value),
@@ -1137,6 +1144,8 @@ fn handle_act(args: &Value) -> Result<Value, ProtocolError> {
         return Err(cancelled());
     }
     let mut parsed = input::parse_act_request(args)?;
+    // Before any lookup, for a later batch action as much as the first.
+    deadline::check()?;
     let record = {
         let state = helper_state()
             .lock()
@@ -1513,8 +1522,8 @@ thread_local! {
 /// Scroll a ref by `scroll_ref` on the request's scroll time, or return `None` when it has
 /// no `ScrollPattern`. An action that begins after earlier ones spent `SCROLL_STEP_BUDGET`
 /// looks nothing up and posts nothing. Any other makes its position write or first line
-/// step however long its own lookups take; its time, from `lookup` on, limits its further
-/// line steps and the request's later actions.
+/// step however long its own lookups take, unless the request deadline passes first; its
+/// time, from `lookup` on, limits its further line steps and the request's later actions.
 fn timed_scroll<T: ScrollTarget>(
     requested: [f64; 2],
     now: impl Fn() -> Instant,
@@ -1572,6 +1581,7 @@ fn scroll_ref(
     let mut axes = [None; 2];
     for (index, axis) in axes.iter_mut().enumerate() {
         if requested[index] != 0.0 {
+            deadline::check()?;
             *axis = target.axis(index == 1)?;
         }
     }
@@ -1589,7 +1599,7 @@ fn scroll_ref(
         if closed() {
             return Err(cancelled());
         }
-        Ok(())
+        deadline::check()
     };
     let mut response = match percent_plan(moving, axes) {
         Some(plan) => {
@@ -1771,8 +1781,14 @@ fn step_scroll_pattern(
     loop {
         let more = (posted.0 < wanted.0, posted.1 < wanted.1);
         let delivered = posted != (0, 0);
-        step(if more.0 { x } else { 0.0 }, if more.1 { y } else { 0.0 })
-            .map_err(|error| windows_bridge::guard::uncertain_if(delivered, error))?;
+        match step(if more.0 { x } else { 0.0 }, if more.1 { y } else { 0.0 }) {
+            Ok(()) => {}
+            // Refused before the step: the reply reports the steps already posted.
+            Err(error) if delivered && error.code == ErrorCode::InputDeadlineExpired => {
+                return Ok(posted)
+            }
+            Err(error) => return Err(windows_bridge::guard::uncertain_if(delivered, error)),
+        }
         posted.0 += u32::from(more.0);
         posted.1 += u32::from(more.1);
         if posted == wanted || elapsed() >= SCROLL_STEP_BUDGET {
@@ -2125,6 +2141,8 @@ fn read_text_error_from_uia(message: String) -> ProtocolError {
 fn stale_ref_from_uia(message: String) -> ProtocolError {
     if message == window::STALE_INSTANCE {
         window::unverified_instance(true)
+    } else if message == deadline::MESSAGE {
+        ProtocolError::new(message, ErrorCode::InputDeadlineExpired)
     } else if message.contains("stale") || message.contains("Element reference") {
         ProtocolError::new("Element reference is stale", ErrorCode::StaleRef)
     } else {
@@ -3087,7 +3105,7 @@ mod tests {
         writes: RefCell<Vec<Write>>,
     }
 
-    #[derive(Debug, PartialEq)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
     enum Write {
         Step(f64, f64),
         Percent(Option<f64>, Option<f64>),
@@ -3398,6 +3416,102 @@ mod tests {
         (reply, clock.get())
     }
 
+    /// A request deadline that passes after `checks` admitted writes.
+    fn deadline_after<T>(checks: usize, work: impl FnOnce() -> T) -> T {
+        let asked = Cell::new(0);
+        deadline::within(
+            move || {
+                asked.set(asked.get() + 1);
+                asked.get() > checks
+            },
+            work,
+        )
+    }
+
+    #[test]
+    fn a_passed_deadline_refuses_a_ref_scroll_write_or_reports_the_steps_posted() {
+        for delta in [50.0, 1_000.0] {
+            let target = moving_target();
+            let error = deadline_after(0, || target.scroll_by(0.0, delta)).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InputDeadlineExpired);
+            assert!(!error.outcome_uncertain());
+            assert!(target.writes.borrow().is_empty());
+        }
+        let target = FakeScroll::new(Ok(None), axis(10.0, 0.0));
+        // The axis read is admitted too, then two line steps.
+        let reply = deadline_after(3, || target.scroll_by(0.0, 90.0)).unwrap();
+        assert_eq!(*target.writes.borrow(), [Write::Step(0.0, 90.0); 2]);
+        assert_eq!(reply["error"]["code"], "input_deadline_expired");
+        assert_eq!(reply["evidence"]["deliveredUnits"], 2);
+        assert_eq!(reply["evidence"]["unmovedScrollY"], 30);
+    }
+
+    /// Lookups that outlast the client leave the write unmade.
+    #[test]
+    fn a_ref_scroll_whose_lookups_outlast_the_deadline_writes_nothing() {
+        let _admission = ADMISSION_TEST_LOCK.lock().unwrap();
+        SCROLL_SPENT.set(Duration::ZERO);
+        let clock = std::rc::Rc::new(Cell::new(Duration::ZERO));
+        let seen = clock.clone();
+        let target = moving_target();
+        let error = deadline::within(
+            move || seen.get() >= Duration::from_secs(14),
+            || timed_on(&clock, &target, [0.0, 1_000.0], Duration::from_secs(15)),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InputDeadlineExpired);
+        assert!(target.writes.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_batch_past_its_deadline_reports_the_steps_that_ran() {
+        let _admission = ADMISSION_TEST_LOCK.lock().unwrap();
+        let actions = [json!({}), json!({}), json!({})];
+        let mut ran = 0;
+        let (response, ()) = run_batch(
+            &actions,
+            |_| {
+                if ran == 1 {
+                    return Err(deadline::within(|| true, deadline::check).unwrap_err());
+                }
+                ran += 1;
+                Ok(json!({ "outcome": "worked" }))
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        // `tests/deadline-contract.test.ts` renders this reply.
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/windows-deadline-replies.json"
+        ))
+        .unwrap();
+        assert_eq!(response, fixture["batchLate"]["reply"]);
+    }
+
+    #[test]
+    fn a_request_past_its_budget_acts_on_nothing() {
+        let act = |budget_ms| {
+            let reply = handle_request(
+                &Request {
+                    protocol_version: PROTOCOL_VERSION,
+                    id: "1".to_owned(),
+                    cmd: "act".to_owned(),
+                    args: json!({"lookId":"gone","action":"press","target":{"ref":"@e1"}}),
+                    budget_ms,
+                },
+                Instant::now(),
+            );
+            reply.error.unwrap().code
+        };
+        assert_eq!(act(Some(0)), ErrorCode::InputDeadlineExpired);
+        assert_eq!(act(Some(60_000)), ErrorCode::StaleLook);
+        assert_eq!(act(None), ErrorCode::StaleLook);
+        assert_eq!(
+            stale_ref_from_uia(deadline::MESSAGE.to_owned()).code,
+            ErrorCode::InputDeadlineExpired
+        );
+    }
+
     /// Only time carried in from earlier actions refuses one: the first scroll of a
     /// request writes or steps however long its own lookups take.
     #[test]
@@ -3456,12 +3570,16 @@ mod tests {
     #[test]
     fn each_request_starts_with_no_scroll_time_spent() {
         SCROLL_SPENT.set(SCROLL_STEP_BUDGET);
-        handle_request(&Request {
-            id: "1".to_owned(),
-            protocol_version: PROTOCOL_VERSION,
-            cmd: "unknown".to_owned(),
-            args: json!({}),
-        });
+        handle_request(
+            &Request {
+                id: "1".to_owned(),
+                protocol_version: PROTOCOL_VERSION,
+                cmd: "unknown".to_owned(),
+                args: json!({}),
+                budget_ms: None,
+            },
+            Instant::now(),
+        );
         assert_eq!(SCROLL_SPENT.get(), Duration::ZERO);
     }
 
@@ -4258,12 +4376,16 @@ mod tests {
     fn helper_refuses_protocol_6_clients_without_protected_outline_signal() {
         // A v6 client lacks outline `isPassword` signaling and redaction.
         assert_eq!(PROTOCOL_VERSION, 7);
-        let response = handle_request(&Request {
-            protocol_version: 6,
-            id: "old".to_owned(),
-            cmd: "uiaReadText".to_owned(),
-            args: json!({"lookId": "look_1", "elementRef": "same-ref"}),
-        });
+        let response = handle_request(
+            &Request {
+                protocol_version: 6,
+                id: "old".to_owned(),
+                cmd: "uiaReadText".to_owned(),
+                args: json!({"lookId": "look_1", "elementRef": "same-ref"}),
+                budget_ms: None,
+            },
+            Instant::now(),
+        );
         assert!(!response.ok);
         let error = response.error.unwrap();
         assert_eq!(error.code, ErrorCode::InvalidRequest);

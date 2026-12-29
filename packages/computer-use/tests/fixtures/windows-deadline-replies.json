@@ -1,0 +1,25 @@
+{
+	"typeTextPartial": {
+		"request": { "text": "abc" },
+		"reply": {
+			"outcome": "unknown",
+			"performed": { "grounding": "coordinates", "delivery": "hid" },
+			"evidence": { "deliveredUnits": 4 },
+			"error": { "code": "input_deadline_expired", "message": "The request deadline passed" }
+		}
+	},
+	"batchLate": {
+		"reply": {
+			"outcome": "unknown",
+			"performed": { "transaction": true, "actionCount": 2 },
+			"steps": [
+				{ "outcome": "worked" },
+				{
+					"outcome": "didnt",
+					"error": { "code": "input_deadline_expired", "message": "The request deadline passed" }
+				}
+			],
+			"stoppedAt": 1
+		}
+	}
+}

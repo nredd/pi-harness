@@ -112,6 +112,37 @@ pub fn walk_bounded_elements<T: Clone, E>(
     })
 }
 
+/// Refuse an element lookup once the request deadline passed.
+pub fn admit_lookup() -> Result<(), String> {
+    if crate::deadline::expired() {
+        return Err(crate::deadline::MESSAGE.to_owned());
+    }
+    Ok(())
+}
+
+/// The walked element whose runtime id is `target`. Each id is a provider call, so the
+/// scan stops once `out_of_budget` or the request deadline passed. A scan cut short by
+/// its budget reports the element stale, as a truncated walk does.
+pub fn find_runtime_id<T>(
+    elements: Vec<T>,
+    target: &[i32],
+    mut out_of_budget: impl FnMut() -> bool,
+    mut runtime_id: impl FnMut(&T) -> Result<Vec<i32>, String>,
+) -> Result<T, String> {
+    for element in elements {
+        admit_lookup()?;
+        if out_of_budget() {
+            break;
+        }
+        if runtime_id(&element)? == target {
+            return Ok(element);
+        }
+    }
+    // A walk the deadline cut short may have found nothing to scan.
+    admit_lookup()?;
+    Err("Element reference is stale".to_owned())
+}
+
 /// Classify and serialize one element, distinguishing COM read errors from
 /// intentional empty-extent or offscreen filtering.
 pub fn build_element_json<S: ElementSource>(
@@ -521,8 +552,8 @@ pub fn focus_may_reach_edit(role: &str) -> bool {
 #[cfg(windows)]
 mod native {
     use super::{
-        build_element_json, collect_elements_with, walk_bounded_elements, ElementAnnotationSignals,
-        ElementRead, ElementSource, UiaExtraction,
+        admit_lookup, build_element_json, collect_elements_with, walk_bounded_elements,
+        ElementAnnotationSignals, ElementRead, ElementSource, UiaExtraction,
     };
     use super::{ScrollAxis, ScrollTarget};
     use crate::guard::{Keyboard, Receiver};
@@ -723,6 +754,9 @@ mod native {
         }
     }
 
+    /// The time budget of one tree walk, and of the runtime-id scan after it.
+    const WALK_BUDGET: std::time::Duration = std::time::Duration::from_millis(1500);
+
     /// Walk one selected subtree, never an unbounded provider-side FindAll.
     fn bounded_elements(
         uia: &IUIAutomation,
@@ -730,12 +764,12 @@ mod native {
     ) -> Result<(Vec<IUIAutomationElement>, bool), String> {
         // SAFETY: caller owns initialized COM and live automation/root interfaces.
         let walker = unsafe { uia.RawViewWalker() }.map_err(|e| format!("RawViewWalker: {e}"))?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        let deadline = std::time::Instant::now() + WALK_BUDGET;
         let walk = walk_bounded_elements(
             root.clone(),
             MAX_ELEMENTS,
             MAX_DEPTH,
-            || std::time::Instant::now() >= deadline,
+            || std::time::Instant::now() >= deadline || crate::deadline::expired(),
             // SAFETY: walker and element are owned COM interfaces on this thread;
             // a removed provider is reported as an HRESULT, never a raw pointer.
             |element| optional_element(unsafe { walker.GetFirstChildElement(element) }),
@@ -1062,24 +1096,26 @@ mod native {
         let (_com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)
             .map_err(|message| before_delivery(message))?;
         ensure_actionable(&element).map_err(|message| before_delivery(message))?;
+        admit_lookup().map_err(|message| before_delivery(message))?;
         if let Some(pattern) = probe_pattern::<IUIAutomationInvokePattern>(
             &element,
             UIA_InvokePatternId,
             UIA_IsInvokePatternAvailablePropertyId,
         )? {
-            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
+            crate::window::admit_write(hwnd, instance)?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             unsafe {
                 pattern.Invoke().map_err(|e| after_delivery("Invoke", e))?;
             }
             return Ok(PressResult::Invoked);
         }
+        admit_lookup().map_err(|message| before_delivery(message))?;
         if let Some(pattern) = probe_pattern::<IUIAutomationTogglePattern>(
             &element,
             UIA_TogglePatternId,
             UIA_IsTogglePatternAvailablePropertyId,
         )? {
-            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
+            crate::window::admit_write(hwnd, instance)?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             unsafe {
                 pattern.Toggle().map_err(|e| after_delivery("Toggle", e))?;
@@ -1094,12 +1130,13 @@ mod native {
             };
             return Ok(PressResult::Toggled(state));
         }
+        admit_lookup().map_err(|message| before_delivery(message))?;
         if let Some(pattern) = probe_pattern::<IUIAutomationSelectionItemPattern>(
             &element,
             UIA_SelectionItemPatternId,
             UIA_IsSelectionItemPatternAvailablePropertyId,
         )? {
-            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
+            crate::window::admit_write(hwnd, instance)?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             unsafe {
                 pattern.Select().map_err(|e| after_delivery("Select", e))?;
@@ -1113,18 +1150,20 @@ mod native {
             };
             return Ok(PressResult::Selected(selected));
         }
+        admit_lookup().map_err(|message| before_delivery(message))?;
         if let Some(pattern) = probe_pattern::<IUIAutomationExpandCollapsePattern>(
             &element,
             UIA_ExpandCollapsePatternId,
             UIA_IsExpandCollapsePatternAvailablePropertyId,
         )? {
-            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
+            crate::window::admit_write(hwnd, instance)?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             unsafe {
                 pattern.Expand().map_err(|e| after_delivery("Expand", e))?;
             }
             return Ok(PressResult::Expanded);
         }
+        admit_lookup().map_err(|message| before_delivery(message))?;
         if let Some(pattern) = probe_pattern::<IUIAutomationLegacyIAccessiblePattern>(
             &element,
             UIA_LegacyIAccessiblePatternId,
@@ -1138,7 +1177,7 @@ mod native {
                     .to_string()
             };
             if !default_action.trim().is_empty() {
-                crate::window::ensure_instance(hwnd, instance, Ok(()))?;
+                crate::window::admit_write(hwnd, instance)?;
                 // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
                 unsafe {
                     pattern
@@ -1176,7 +1215,9 @@ mod native {
     /// Pass it to `map_err` in a closure: by name, `track_caller` reports a `core` line.
     #[track_caller]
     fn before_delivery(message: String) -> ProtocolError {
-        let code = if message == "Element reference is stale" {
+        let code = if message == crate::deadline::MESSAGE {
+            ErrorCode::InputDeadlineExpired
+        } else if message == "Element reference is stale" {
             ErrorCode::StaleRef
         } else if message == crate::window::STALE_INSTANCE {
             ErrorCode::RootStale
@@ -1196,6 +1237,7 @@ mod native {
     }
 
     fn ensure_actionable(element: &IUIAutomationElement) -> Result<(), String> {
+        admit_lookup()?;
         if !unsafe { element.CurrentIsEnabled() }
             .map_err(|e| format!("CurrentIsEnabled: {e}"))?
             .as_bool()
@@ -1245,15 +1287,18 @@ mod native {
         let (_com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)
             .map_err(|message| before_delivery(message))?;
         ensure_actionable(&element).map_err(|message| before_delivery(message))?;
+        admit_lookup().map_err(|message| before_delivery(message))?;
         if let Some(pattern) = probe_pattern::<IUIAutomationValuePattern>(
             &element,
             UIA_ValuePatternId,
             UIA_IsValuePatternAvailablePropertyId,
         )? {
+            admit_lookup().map_err(|message| before_delivery(message))?;
             // SAFETY: pattern is an owned live COM interface on this initialized thread.
             let read_only = unsafe { pattern.CurrentIsReadOnly() }
                 .map_err(|error| before_delivery(format!("CurrentIsReadOnly: {error}")))?;
             crate::guard::admit_value_write(read_only.as_bool())?;
+            admit_lookup().map_err(|message| before_delivery(message))?;
             // SAFETY: element is a live owned COM interface on this initialized thread.
             let ctrl_type = unsafe { element.CurrentControlType() }
                 .map_err(|error| before_delivery(format!("CurrentControlType: {error}")))?;
@@ -1262,12 +1307,13 @@ mod native {
                 .map(super::control_type_to_role)
                 .unwrap_or("unknown")
                 == "unknown";
+            admit_lookup().map_err(|message| before_delivery(message))?;
             // SAFETY: element is a live owned COM interface on this initialized thread.
             let password = is_unknown_role
                 || unsafe { element.CurrentIsPassword() }
                     .map_err(|error| before_delivery(format!("CurrentIsPassword: {error}")))?
                     .as_bool();
-            crate::window::ensure_instance(hwnd, instance, Ok(()))?;
+            crate::window::admit_write(hwnd, instance)?;
             let value = BSTR::from(text);
             // SAFETY: pattern is owned and value remains live throughout SetValue.
             unsafe {
@@ -1359,7 +1405,7 @@ mod native {
                 ErrorCode::FocusNotAcquired,
             ));
         }
-        crate::window::ensure_instance(hwnd, instance, Ok(()))?;
+        crate::window::admit_write(hwnd, instance)?;
         crate::guard::deliver_focus(
             || {
                 // SAFETY: caller validated the exact live target before this mutation.
@@ -1594,6 +1640,7 @@ mod native {
         fn axis(&self, vertical: bool) -> Result<Option<ScrollAxis>, ProtocolError> {
             let read = || -> Result<Option<ScrollAxis>, ProtocolError> {
                 let pattern = &self.pattern;
+                admit_lookup().map_err(|message| before_delivery(message))?;
                 // SAFETY: owned live COM interface on this COM-initialized thread.
                 let scrollable = unsafe {
                     if vertical {
@@ -1606,6 +1653,7 @@ mod native {
                 if !scrollable.as_bool() {
                     return Ok(None);
                 }
+                admit_lookup().map_err(|message| before_delivery(message))?;
                 // SAFETY: as above.
                 let view_size = unsafe {
                     if vertical {
@@ -1615,6 +1663,7 @@ mod native {
                     }
                 }
                 .map_err(|e| before_delivery(format!("ViewSize: {e}")))?;
+                admit_lookup().map_err(|message| before_delivery(message))?;
                 // SAFETY: as above.
                 let percent = unsafe {
                     if vertical {
@@ -1624,6 +1673,7 @@ mod native {
                     }
                 }
                 .map_err(|e| before_delivery(format!("ScrollPercent: {e}")))?;
+                admit_lookup().map_err(|message| before_delivery(message))?;
                 // SAFETY: owned live element on this thread.
                 let rect = unsafe { self.element.CurrentBoundingRectangle() }
                     .map_err(|e| before_delivery(format!("BoundingRectangle: {e}")))?;
@@ -1642,11 +1692,13 @@ mod native {
         }
 
         fn check(&self) -> Result<(), ProtocolError> {
+            admit_lookup().map_err(|message| before_delivery(message))?;
             if runtime_id(&self.element).map_err(|message| before_delivery(message))?
                 != self.runtime_id
             {
                 return Err(before_delivery("Element reference is stale".to_owned()));
             }
+            admit_lookup().map_err(|message| before_delivery(message))?;
             ensure_observed_automation_id(&self.element, &self.automation_id)
                 .map_err(|message| before_delivery(message))?;
             ensure_actionable(&self.element).map_err(|message| before_delivery(message))?;
@@ -1704,6 +1756,7 @@ mod native {
         let (com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)
             .map_err(|message| before_delivery(message))?;
         ensure_actionable(&element).map_err(|message| before_delivery(message))?;
+        admit_lookup().map_err(|message| before_delivery(message))?;
         let pattern = probe_pattern::<IUIAutomationScrollPattern>(
             &element,
             UIA_ScrollPatternId,
@@ -1793,6 +1846,7 @@ mod native {
         if runtime_id_target.is_empty() {
             return Err("Element reference is stale".to_owned());
         }
+        super::admit_lookup()?;
         let _discovery = DiscoveryLease::begin(&root.uia, &root.root)?;
         if runtime_id(&root.root)?.as_slice() == runtime_id_target {
             ensure_observed_automation_id(&root.root, automation_id)?;
@@ -1801,13 +1855,16 @@ mod native {
         // An AutomationId can be reused after destruction. Never substitute it
         // for the observed RuntimeId, even when only one matching node exists.
         let (found, _) = bounded_elements(&root.uia, &root.root)?;
-        for element in found {
-            if runtime_id(&element)?.as_slice() == runtime_id_target {
-                ensure_observed_automation_id(&element, automation_id)?;
-                return Ok(element);
-            }
-        }
-        Err("Element reference is stale".to_owned())
+        // Its own budget: a walk cut short by time must still be searched.
+        let deadline = std::time::Instant::now() + WALK_BUDGET;
+        let element = super::find_runtime_id(
+            found,
+            runtime_id_target,
+            || std::time::Instant::now() >= deadline,
+            runtime_id,
+        )?;
+        ensure_observed_automation_id(&element, automation_id)?;
+        Ok(element)
     }
 
     fn ensure_observed_automation_id(
@@ -2122,6 +2179,37 @@ pub fn occlusion_ok(
 
 #[cfg(test)]
 mod unit_tests {
+    #[test]
+    fn the_runtime_id_scan_is_bounded_by_its_budget_and_the_request_deadline() {
+        use super::find_runtime_id;
+        use std::cell::Cell;
+        let reads = Cell::new(0);
+        let id = |element: &i32| {
+            reads.set(reads.get() + 1);
+            Ok::<_, String>(vec![*element])
+        };
+        assert_eq!(find_runtime_id(vec![1, 2, 3], &[2], || false, id), Ok(2));
+        assert_eq!(reads.replace(0), 2);
+        let stale = Err("Element reference is stale".to_owned());
+        assert_eq!(find_runtime_id(vec![1, 2], &[3], || false, id), stale);
+        assert_eq!(reads.replace(0), 2);
+        // Out of time after two reads: no further provider call.
+        assert_eq!(
+            find_runtime_id(vec![1, 2, 3], &[3], || reads.get() >= 2, id),
+            stale
+        );
+        assert_eq!(reads.replace(0), 2);
+        let late =
+            crate::deadline::within(|| true, || find_runtime_id(vec![1], &[1], || false, id));
+        assert_eq!(late, Err(crate::deadline::MESSAGE.to_owned()));
+        let cut_short =
+            crate::deadline::within(|| true, || find_runtime_id(Vec::new(), &[1], || false, id));
+        assert_eq!(cut_short, Err(crate::deadline::MESSAGE.to_owned()));
+        assert_eq!(reads.get(), 0);
+        let failed = find_runtime_id(vec![1], &[1], || false, |_| Err("gone".to_owned()));
+        assert_eq!(failed, Err("gone".to_owned()));
+    }
+
     #[test]
     fn typed_text_refuses_only_clickable_leaves_before_focusing_them() {
         use super::{control_type_to_role, focus_may_reach_edit};
