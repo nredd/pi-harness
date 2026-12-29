@@ -47,7 +47,7 @@ test.for(["input_unsafe", "cancelled"])(
 		assert.equal(desktopDetails(result).execution.stoppedAt, 1);
 		assert.equal(
 			fake.text(result),
-			`Stopped at action 2 (${code}); whether the transaction was delivered is unknown. Action 1 ran before it and may have delivered input.\n${ROOT_LINE}\nNo successor state was created. ${CHECK}`,
+			`Stopped at action 2 (${code}); whether the transaction was delivered is unknown. Action 1 ran before it and may have delivered input. Action 2 did not run.\n${ROOT_LINE}\nNo successor state was created. ${CHECK}`,
 		);
 		assertOneReplayWarning(fake.text(result));
 	},
@@ -78,7 +78,7 @@ test("a stop thrown after a delivered step names itself when the successor captu
 	assert.doesNotMatch(text, /Executed \d+ checked UI action/);
 	assert.ok(
 		text.startsWith(
-			"Stopped at action 2 (input_unsafe); whether the transaction was delivered is unknown. Action 1 ran before it and may have delivered input. Do not replay the transaction: check state ",
+			"Stopped at action 2 (input_unsafe); whether the transaction was delivered is unknown. Action 1 ran before it and may have delivered input. Action 2 did not run. Do not replay the transaction: check state ",
 		),
 		text,
 	);

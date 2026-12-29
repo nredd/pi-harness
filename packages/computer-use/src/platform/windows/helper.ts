@@ -16,7 +16,7 @@ import {
 	WINDOWS_REQUEST_DEADLINE_CAPABILITY,
 	WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
 } from "../helper-contract.mjs";
-import { replyLost } from "../reply-lost.ts";
+import { REPLY_LOST, replyLost } from "../reply-lost.ts";
 import { watchUncertainExit } from "./exit-report.ts";
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -142,7 +142,8 @@ export class WindowsHelperClient {
 		const error = new Error("Windows helper closed because the Pi session ended.");
 		for (const pending of this.pending.values()) {
 			clearTimeout(pending.timer);
-			pending.reject(error);
+			// Every pending request was written.
+			pending.reject(replyLost(error));
 		}
 		this.pending.clear();
 
@@ -233,8 +234,10 @@ export class WindowsHelperClient {
 			clearTimeout(pending.timer);
 			if (parsed.protocolVersion !== WINDOWS_HELPER_PROTOCOL_VERSION) {
 				pending.reject(
-					new Error(
-						`Windows helper protocol mismatch: expected ${WINDOWS_HELPER_PROTOCOL_VERSION}, got ${renderedCount(parsed.protocolVersion)}. Restart Pi to use the installed helper.`,
+					replyLost(
+						new Error(
+							`Windows helper protocol mismatch: expected ${WINDOWS_HELPER_PROTOCOL_VERSION}, got ${renderedCount(parsed.protocolVersion)}. Restart Pi to use the installed helper.`,
+						),
 					),
 				);
 			} else if (parsed.ok === true) {
@@ -253,7 +256,12 @@ export class WindowsHelperClient {
 		let pending = this.inputCapabilities.get(child);
 		if (!pending) {
 			pending = (async () => {
-				const diagnostics = await this.command<unknown>("diagnostics", {}, { signal, timeoutMs: 5_000 });
+				const diagnostics = await this.command<unknown>("diagnostics", {}, { signal, timeoutMs: 5_000 }).catch(
+					(error: Error & { code?: string }) => {
+						// The command this admits was never written, so a lost probe is not a lost reply of it.
+						throw error.code === REPLY_LOST ? error.cause : error;
+					},
+				);
 				const capabilities =
 					diagnostics && typeof diagnostics === "object" && "capabilities" in diagnostics
 						? diagnostics.capabilities

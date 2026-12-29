@@ -721,7 +721,7 @@ for (const [code, rendered] of [
 			// A keyboard stop (`app_blocked`) has its own opening; every stop names what ran and adds any fixed guidance.
 			const unknown = rendered === "app_blocked" ? "." : "; whether the transaction was delivered is unknown.";
 			const guidance = Object.hasOwn(GUIDANCE, rendered) ? ` ${GUIDANCE[rendered]}` : "";
-			const opening = `Stopped at action 2 (${rendered})${unknown} Action 1 ran before it and may have delivered input.${guidance} Do not replay the transaction`;
+			const opening = `Stopped at action 2 (${rendered})${unknown} Action 1 ran before it and may have delivered input. Action 2 did not run.${guidance} Do not replay the transaction`;
 			assert.equal(fake.text(result).slice(0, opening.length), opening);
 			assert.doesNotMatch(JSON.stringify(result), /private app title/);
 			assert.equal(result.details.execution.stoppedAt, 1);
@@ -1349,12 +1349,58 @@ test("changed lease identity is never removed", async () => {
 			return result;
 		};
 		try {
-			await assert.rejects(client.command("echo"), /lease changed/);
+			await assert.rejects(client.command("echo"), { code: "reply_lost", message: /lease changed/ });
 			assert.ok((await stat(config.lock)).isDirectory());
 		} finally {
 			fsFault.lstat = undefined;
 		}
 	});
+});
+
+test("a changed lease after refused diagnostics stays a plain error: the command was never written", async () => {
+	const source = fixture.replace("integrity_level: 8192, capabilities:", "integrity_level: 8192, ignored:");
+	await withClient(async (_client, config, actual) => {
+		const fs = await vi.importActual("node:fs/promises");
+		let count = 0;
+		fsFault.lstat = async (...args) => {
+			const result = await fs.lstat(...args);
+			if (++count === 2) return { ...result, ino: result.ino + 1, isDirectory: () => true };
+			return result;
+		};
+		try {
+			await assert.rejects(actual.command("act"), (error) => {
+				assert.match(error.message, /lease changed/);
+				assert.equal(error.code, undefined);
+				return true;
+			});
+			assert.deepEqual(
+				spawnFault.frames.map((frame) => frame.cmd),
+				["diagnostics"],
+			);
+			assert.ok((await stat(config.lock)).isDirectory());
+		} finally {
+			fsFault.lstat = undefined;
+		}
+	}, source);
+});
+
+test("diagnostics that never reply are not a lost reply of the command that was never written", async () => {
+	const source = fixture.replace(
+		"if (r.cmd === 'hang') return;",
+		"if (r.cmd === 'hang' || r.cmd === 'diagnostics') return;",
+	);
+	await withClient(async (_client, config, actual) => {
+		await assert.rejects(actual.command("act", {}, { timeoutMs: 300 }), (error) => {
+			assert.match(error.message, /timed out; input lease retained/);
+			assert.equal(error.code, undefined);
+			return true;
+		});
+		assert.deepEqual(
+			spawnFault.frames.map((frame) => frame.cmd),
+			["diagnostics"],
+		);
+		assert.ok((await stat(config.lock)).isDirectory());
+	}, source);
 });
 
 test("disposal during delayed acquisition retains a late lease and refuses concurrent sends", async () => {

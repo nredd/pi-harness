@@ -112,6 +112,19 @@ describe("Windows physical-input admission", () => {
 		);
 	});
 
+	test("an abort while the capability probe is in flight is not a lost reply: the input was never sent", async () => {
+		const { client, engine } = await clientFor({ diagnostics: silent(), act: ok() });
+		const controller = new AbortController();
+		const pending = client.command("act", {}, { signal: controller.signal });
+		await vi.waitFor(() => assert.equal(engine.requests.length, 1));
+		controller.abort();
+		await assert.rejects(pending, (error) => error.message === "Operation aborted." && error.code === undefined);
+		assert.deepEqual(
+			engine.requests.map((request) => request.cmd),
+			["diagnostics"],
+		);
+	});
+
 	test("refuses if the helper changes after admission", async () => {
 		const { client, engine } = await clientFor({ act: ok() });
 		vi.spyOn(client, "requireInputCapabilities").mockImplementation(async () => {
@@ -245,7 +258,11 @@ describe("Windows helper post-write cancellation (#750)", () => {
 					assert.equal(result.error.code, "reply_lost");
 					assert.equal(result.error.cause.code, "helper_disconnected");
 				}
-				if (completion === "dispose") assert.match(result.error.message, /session ended/);
+				if (completion === "dispose") {
+					assert.match(result.error.message, /session ended/);
+					assert.equal(result.error.code, "reply_lost");
+				}
+				if (completion === "protocol") assert.equal(result.error.code, "reply_lost");
 			}
 			assert.equal(client.pending.size, 0);
 			assert.equal(vi.getTimerCount(), 0);

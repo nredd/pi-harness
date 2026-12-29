@@ -43,6 +43,7 @@ async function observed(onTestFinished, options = {}) {
 const press = { action: "press", ref: "@e2" };
 
 const RAN = " Action 1 ran before it and may have delivered input.";
+const AGAIN = "Do not replay the transaction: call find_roots, then observe_ui to check whether it took effect.";
 
 test("a step the helper reports as didnt stops the transaction and only the executed steps are counted", async ({
 	onTestFinished,
@@ -97,21 +98,6 @@ test.for([
 		// The Windows cases add their fixed guidance between the prefix note and the replay warning.
 		assert.ok(fake.text(result).startsWith(`Stopped at action 2 (${code})${detail}${RAN}`));
 		assert.match(fake.text(result), / Do not replay the transaction:/);
-	},
-);
-
-test.for(["focus_not_acquired", "target_not_editable", "invalid_request"])(
-	"outside Windows a later step refusing with %s still throws",
-	async (code, { onTestFinished }) => {
-		const { fake, act } = await observed(onTestFinished);
-		const { HelperCommandError } = await import("../src/platform/macos/helper.ts");
-		currentPlatformBackend.act = async (request) => {
-			fake.actCalls.push(request);
-			if (fake.actCalls.length === 1) return { outcome: "worked", performed: { delivery: "pid" } };
-			throw new HelperCommandError("keyboard stop fixture", code);
-		};
-		await assert.rejects(act([press, { action: "keypress", ref: "@e2", keys: ["enter"] }, press]), { code });
-		assert.equal(fake.actCalls.length, 2);
 	},
 );
 
@@ -317,15 +303,21 @@ test("an observed setText value turns an unknown helper outcome into worked", as
 	assert.equal(result.details.execution.outcome, "worked");
 });
 
-test("a strict-headless batch with no checked steps is an error", async ({ onTestFinished }) => {
+test("a strict-headless batch reply without checked steps is unknown, never a bare error", async ({
+	onTestFinished,
+}) => {
 	vi.stubEnv("PI_COMPUTER_USE_HEADLESS", "1");
 	const { fake } = await observed(onTestFinished);
-	for (const steps of [undefined, []]) {
+	for (const reply of [undefined, { outcome: "worked" }, { outcome: "worked", steps: [] }]) {
 		const { stateId } = await fake.observe();
-		fake.actBatchResult = { outcome: "worked", performed: { delivery: "ax" }, steps };
-		await assert.rejects(
-			() => fake.call(fake.bridge.executeAct, { stateId, actions: [press] }),
-			/Native action transaction returned no checked steps\./,
+		currentPlatformBackend.actBatch = async () => reply;
+		const result = await fake.call(fake.bridge.executeAct, { stateId, actions: [press] });
+		assert.equal(result.details.execution.outcome, "unknown");
+		assert.equal(result.details.execution.error.message, "Native action transaction returned no checked steps.");
+		assert.ok(
+			fake
+				.text(result)
+				.startsWith("Stopped (reply_lost). More input may have been delivered. Do not replay the transaction:"),
 		);
 	}
 });
@@ -759,13 +751,38 @@ test("a closed root satisfies an absence postcondition", async ({ onTestFinished
 	);
 });
 
-test("an abort during the failing capture rethrows instead of building a terminal result", async ({
+test.for([
+	{ count: 1, ran: "Action 1 ran." },
+	{ count: 2, ran: "Actions 1-2 ran." },
+])(
+	"an abort during the failing capture says which actions ran and not to replay ($count)",
+	async ({ count, ran }, { onTestFinished }) => {
+		const { fake, act } = await observed(onTestFinished);
+		const abort = new AbortController();
+		failCapture(fake, () => abort.abort(), new Error("capture aborted"));
+		await assert.rejects(act(Array(count).fill(press), {}, abort.signal), (error) => {
+			assert.equal(error.message, `${ran} The follow-up observation was aborted. ${AGAIN}`);
+			assert.equal(error.code, "aborted");
+			assert.equal(error.execution.actionCount, count);
+			assert.equal(error.cause.message, "capture aborted");
+			return true;
+		});
+	},
+);
+
+test("an abort during the settle after every action ran says so instead of a bare abort", async ({
 	onTestFinished,
 }) => {
 	const { fake, act } = await observed(onTestFinished);
 	const abort = new AbortController();
-	failCapture(fake, () => abort.abort(), new Error("capture aborted"));
-	await assert.rejects(() => act([press], {}, abort.signal), /capture aborted/);
+	currentPlatformBackend.act = async (request) => {
+		fake.actCalls.push(request);
+		if (fake.actCalls.length === 2) setTimeout(() => abort.abort(), 0);
+		return { outcome: "worked", performed: { delivery: "pid" } };
+	};
+	await assert.rejects(act([press, press], {}, abort.signal), {
+		message: `Actions 1-2 ran. The follow-up observation was aborted. ${AGAIN}`,
+	});
 });
 
 test("helper root-delta refs become public refs, and unresolvable ones are dropped", async ({ onTestFinished }) => {
@@ -1041,3 +1058,150 @@ test("an input_unsafe thrown before any step ran still throws: nothing was deliv
 	await assert.rejects(act([press, press]), /Refusing physical input/);
 	assert.equal(fake.actCalls.length, 0);
 });
+
+/** A `HelperCommandError`, `HelperTransportError` or plain `Error` with the fields a client gives it. */
+const thrown = (message, fields = {}) => Object.assign(new Error(message), fields);
+
+// Every way a later action can throw: what ran is named, whatever the error's code.
+test.for([
+	{
+		exit: "a stale ref on Windows",
+		error: thrown("Element reference is stale", { code: "stale_ref" }),
+		platform: "windows",
+	},
+	{ exit: "a stale look on macOS", error: thrown("Look is no longer available", { code: "stale_look" }) },
+	{ exit: "an occluded target", error: thrown("Covered", { code: "occluded_target" }) },
+	{ exit: "a daemon gone before the send", error: thrown("connect ENOENT /tmp/s", { code: "helper_not_listening" }) },
+	{ exit: "a failed stdin write", error: thrown("write EPIPE", { code: "EPIPE" }) },
+])(
+	"$exit at action 2 names action 1 and says action 2 did not run",
+	async ({ error, platform }, { onTestFinished }) => {
+		const { fake, act } = await observed(onTestFinished, platform === "windows" ? windowsDesktop() : {});
+		currentPlatformBackend.act = async (request) => {
+			fake.actCalls.push(request);
+			if (fake.actCalls.length === 1) return { outcome: "worked", performed: { delivery: "pid" } };
+			throw error;
+		};
+		const result = await act([press, press, press]);
+		const { execution } = result.details;
+		assert.equal(fake.actCalls.length, 2);
+		assert.equal(execution.outcome, "unknown");
+		assert.equal(execution.stoppedAt, 1);
+		assert.deepEqual(execution.error, { code: error.code, message: error.message });
+		assert.equal(execution.steps[1].outcome, "didnt");
+		const text = fake.text(result);
+		assert.ok(
+			text.startsWith(
+				// A code that is not a plain identifier, like an errno, is rendered `unknown`.
+				`Stopped at action 2 (${error.code === "EPIPE" ? "unknown" : error.code}); whether the transaction was delivered is unknown.${RAN} Action 2 did not run.`,
+			),
+			text,
+		);
+		assert.match(text, / Do not replay the transaction:/);
+	},
+);
+
+test.for(["Cannot call write after a stream was destroyed", "Something\nbroke"])(
+	"an uncoded failure at action 2 is unknown delivery: %s",
+	async (message, { onTestFinished }) => {
+		const { fake, act } = await observed(onTestFinished);
+		currentPlatformBackend.act = async (request) => {
+			fake.actCalls.push(request);
+			if (fake.actCalls.length === 1) return { outcome: "worked", performed: { delivery: "pid" } };
+			throw new Error(message);
+		};
+		const result = await act([press, press, press]);
+		const { execution } = result.details;
+		assert.equal(fake.actCalls.length, 2);
+		assert.equal(execution.outcome, "unknown");
+		assert.equal(execution.steps[1].outcome, "unknown");
+		assert.deepEqual(execution.evidence, { deliveryUncertain: true });
+		const text = fake.text(result);
+		assert.ok(
+			text.startsWith(
+				`Stopped at action 2 (action_failed). More input may have been delivered.${RAN} Cause: "${message.replace("\n", "\\n")}". Do not replay the transaction:`,
+			),
+			text,
+		);
+	},
+);
+
+test("a non-Error thrown at action 2 is reported like any uncoded failure", async ({ onTestFinished }) => {
+	const { fake, act } = await observed(onTestFinished);
+	currentPlatformBackend.act = async (request) => {
+		fake.actCalls.push(request);
+		if (fake.actCalls.length === 1) return { outcome: "worked", performed: { delivery: "pid" } };
+		throw "gone";
+	};
+	const result = await act([press, press]);
+	assert.deepEqual(result.details.execution.error, { code: "action_failed", message: "gone" });
+});
+
+test("an abort before the next send says that action did not run", async ({ onTestFinished }) => {
+	const { fake, act } = await observed(onTestFinished);
+	const abort = new AbortController();
+	currentPlatformBackend.act = async (request) => {
+		if (abort.signal.aborted) throw new Error("Operation aborted.");
+		fake.actCalls.push(request);
+		abort.abort();
+		return { outcome: "worked", performed: { delivery: "pid" } };
+	};
+	await assert.rejects(act([press, press, press], {}, abort.signal), (error) => {
+		assert.equal(
+			error.message,
+			`Stopped at action 2 (aborted); whether the transaction was delivered is unknown.${RAN} Action 2 did not run. The follow-up observation was aborted. ${AGAIN}`,
+		);
+		assert.equal(error.code, "aborted");
+		assert.equal(error.execution.steps[1].outcome, "didnt");
+		return true;
+	});
+	assert.equal(fake.actCalls.length, 1);
+});
+
+test("an abort while waiting for the desktop lock says that action did not run", async ({ onTestFinished }) => {
+	const { fake, act } = await observed(onTestFinished);
+	const { withDesktopLock } = await import("../src/desktop.ts");
+	const abort = new AbortController();
+	const gate = Promise.withResolvers();
+	let holder;
+	currentPlatformBackend.act = async (request) => {
+		fake.actCalls.push(request);
+		if (fake.actCalls.length === 1) return { outcome: "worked", performed: { delivery: "pid" } };
+		// Another desktop tool takes the lock, so the foreground retry of action 2 has to wait for it.
+		holder = withDesktopLock(() => gate.promise);
+		setTimeout(() => {
+			abort.abort();
+			gate.resolve();
+		}, 0);
+		throw thrown("Needs the foreground", { code: "foreground_required" });
+	};
+	await assert.rejects(act([press, press], {}, abort.signal), {
+		message: `Stopped at action 2 (aborted); whether the transaction was delivered is unknown.${RAN} Action 2 did not run. The follow-up observation was aborted. ${AGAIN}`,
+	});
+	await holder;
+	assert.equal(fake.actCalls.length, 2, "the foreground retry is never sent");
+});
+
+test.for([
+	{ at: 0, ran: "" },
+	{ at: 1, ran: RAN },
+])(
+	"a reply without an outcome at action $at is a lost reply, never a bare error",
+	async ({ at, ran }, { onTestFinished }) => {
+		const { fake, act } = await observed(onTestFinished);
+		currentPlatformBackend.act = async (request) => {
+			fake.actCalls.push(request);
+			return fake.actCalls.length > at ? { performed: {} } : { outcome: "worked", performed: { delivery: "pid" } };
+		};
+		const result = await act([press, press, press]);
+		assert.equal(fake.actCalls.length, at + 1);
+		assert.equal(result.details.execution.error.message, "Helper act returned an invalid result without an outcome.");
+		assert.ok(
+			fake
+				.text(result)
+				.startsWith(
+					`Stopped at action ${at + 1} (reply_lost). More input may have been delivered.${ran} Do not replay the transaction:`,
+				),
+		);
+	},
+);

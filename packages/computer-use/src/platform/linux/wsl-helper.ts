@@ -25,12 +25,12 @@ const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_PENDING = 32;
 const MAX_TIMEOUT_MS = 120_000;
-/** The error for an acknowledged host refusal; `helperRefused` lets `act_ui` keep the steps that already ran. */
-function helperRefusal(hostCode: string, mayHaveRaised: boolean): Error & { code: string; helperRefused: true } {
+/** The error for an acknowledged host refusal. */
+function helperRefusal(hostCode: string, mayHaveRaised: boolean): Error & { code: string } {
 	const code = renderedErrorCode(hostCode);
 	const guidance = refusalGuidance(code, mayHaveRaised);
 	const message = `WSL host helper command failed (${code}).${guidance ? ` ${guidance}` : ""}`;
-	return Object.assign(new Error(message), { code, helperRefused: true as const });
+	return Object.assign(new Error(message), { code });
 }
 
 /** Refusal when the helper does not advertise effect-time blocklist enforcement. */
@@ -266,6 +266,8 @@ export class WslHelperClient implements WindowsHelperTransport {
 		let identity: { dev: number; ino: number } | undefined;
 		let sent = false;
 		let answered = false;
+		// Whether the command's own frame was written, not only the diagnostics before it.
+		let commandSent = false;
 		let checkingCompatibility = false;
 		this.queued++;
 		try {
@@ -347,12 +349,14 @@ export class WslHelperClient implements WindowsHelperTransport {
 			// Only a `look` that captures an image restores or raises its window. A menu is never captured, but the
 			// request does not carry the root kind, so it is treated like a window.
 			const frame = frameWith(budgetFrom(timeoutMs - (performance.now() - startedAt)));
-			return (await send(id, cmd === "look" && args.includeImage !== false, frame)) as T;
+			const reply = send(id, cmd === "look" && args.includeImage !== false, frame);
+			commandSent = true;
+			return (await reply) as T;
 		} catch (error) {
 			if (checkingCompatibility) this.compatibilityRefused = true;
 			if (sent && !answered) {
 				this.dispose();
-				throw replyLost(error);
+				throw commandSent ? replyLost(error) : error;
 			}
 			throw error;
 		} finally {
@@ -360,7 +364,10 @@ export class WslHelperClient implements WindowsHelperTransport {
 			// Timeout/disconnect/abort after send leaves host execution uncertain. NEVER steal or age out a lease.
 			try {
 				if (acquired && identity && (!sent || answered) && !signal.aborted)
-					await bounded(this.releaseLease(identity, signal), signal);
+					await bounded(this.releaseLease(identity, signal), signal).catch((error: unknown) => {
+						// The failed release replaces the reply of a command that was written.
+						throw commandSent ? replyLost(error) : error;
+					});
 			} finally {
 				// Release an acknowledged diagnostics-only lease before terminal shutdown.
 				if (checkingCompatibility) this.dispose();

@@ -167,17 +167,14 @@ describe("act request building", () => {
 		assert.ok(budgets[0] < budgets[1], "a press uses the plain command timeout");
 	});
 
-	test("a helper reply without a valid outcome is rejected", async () => {
-		fake.actHook = () => ({ performed: { delivery: "pid" } });
-		await assert.rejects(
-			() => act([{ action: "press", ref: "@e2" }]),
-			/Helper act returned an invalid result without an outcome\./,
-		);
-		fake.actHook = () => ({ outcome: "maybe" });
-		await assert.rejects(
-			() => act([{ action: "press", ref: "@e2" }]),
-			/Helper act returned an invalid result without an outcome\./,
-		);
+	test("a helper reply without a valid outcome is a lost reply", async () => {
+		for (const reply of [{ performed: { delivery: "pid" } }, { outcome: "maybe" }]) {
+			fake.actHook = () => reply;
+			const result = await act([{ action: "press", ref: "@e2" }]);
+			assert.equal(result.details.execution.error.code, "reply_lost");
+			assert.equal(result.details.execution.error.message, "Helper act returned an invalid result without an outcome.");
+			await observe();
+		}
 	});
 });
 

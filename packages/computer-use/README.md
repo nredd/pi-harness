@@ -44,14 +44,16 @@ without waiting for the command deadline. Cancellation clears the local pending 
 listener; late replies are ignored. It does not stop native work already sent or kill the helper.
 A Windows helper command whose reply is lost after the write rejects with code `reply_lost`: a
 deadline (the `Helper command '<cmd>' timed out` message is unchanged), an abort (`Operation
-aborted.`), or a helper exit (`Windows helper exited before replying.`; the original error stays on
-`cause`, so `cause.code` is still `helper_disconnected`). `reply_lost` means only that no reply
+aborted.`), a session end, or a helper exit (`Windows helper exited before replying.`; the original error stays on
+`cause`, so `cause.code` is still `helper_disconnected`). A reply from another protocol version is `reply_lost`
+too, on Windows and Linux. `reply_lost` means only that no usable reply
 arrived: the write was attempted, so whether the helper ran the command is unknown.
 `act_ui` reads it for `act` and `actBatch` only. A per-step `act` stops that step as `unknown` with
 `stoppedAt` and keeps the completed prefix; a strict-headless `actBatch` is `unknown` with no step
 index. Both say not to replay the transaction, which is guidance, not enforcement. A read-only
 command that loses its reply (e.g. a look) is an observation failure, not a delivery question. An
-abort before the write (while the helper installs or starts) stays a plain `Operation aborted.`. A
+abort before the write (while the helper installs, starts or answers the capability probe) stays a plain
+`Operation aborted.`. A
 stdin write that fails (e.g. `EPIPE` from a helper that closed its pipe) rejects that command with
 the write error, never `reply_lost`, and the stream's `error` is handled.
 Deterministic client tests use scripted stdio helpers, not Windows UI or native coverage.
@@ -148,8 +150,10 @@ participating WSL session must use the same initially absent lease directory on 
 It serializes complete requests and batches, not Windows-native helpers, other automation or human
 input: do not run those concurrently. Requests are limited to 1 MiB, replies to 8 MiB and the queue
 to 32; the default deadline is 15 seconds, maximum 120. Complete correlated response envelopes
-are required. A timeout, disconnect, malformed frame or cancellation after send retains the lease,
-reports `reply_lost` and closes the transport; no uncertain action is replayed. Even a clean exit
+are required. A timeout, disconnect, malformed frame or cancellation after send retains the lease
+and closes the transport; no uncertain action is replayed. It reports `reply_lost` once the command
+itself was written, not when only the diagnostics probe before it was. A lease that cannot be
+released after the command was written is `reply_lost` too. Even a clean exit
 closes it, so a new helper cannot silently reuse old observations. Focus transfer checks the target
 against `blockedApps` before restoring or raising it and tries a zero-input `AttachThreadInput`
 handoff before falling back to the guarded `VK_MENU` hint, which refuses to post `Alt`
@@ -1269,9 +1273,18 @@ index only as a bounded integer, a root change's words and ref only from their k
 `unknown` or is left out. Titles and error messages are not closed forms; they are
 [rendered on one line](#text-from-apps-pages-and-helpers) (#2057). On Windows, native or over WSL2, a stop also adds the
 [fixed guidance](#windows-host-control-from-wsl2) of a refusal code that has one. A successor result of an unstopped transaction reads
-`Executed N checked UI actions`. An abort during the follow-up observation of a stopped transaction throws the same stop
-text with its `execution` trace. Root-change lines and `successors` name roots as [Ref lifecycle](#ref-lifecycle)
-describes. The result is also:
+`Executed N checked UI actions`. An abort during the follow-up observation throws with its `execution` trace: the stop
+text of a stopped transaction, else which actions ran (`Actions 1-N ran.`), then that the observation was aborted, and
+not to replay unless nothing was posted.
+
+Once an action ran, nothing thrown by a later one hides it, coded or not: the transaction stops there (#2111).
+A refusal code, or an abort before the send (`aborted`), records that action as `didnt` and the text adds `Action N did
+not run.`, unless the refusal carries evidence of delivery. Any other failure is `unknown` with code `action_failed`
+and its message as `Cause: "..."`. A written request whose answer settles nothing (a lost reply, a protocol mismatch, a
+reply without an outcome or checked steps, a WSL2 input lease that could not be released) is `reply_lost`, at the first
+action too. With no earlier action, no lost reply and no evidence of delivery, the call fails with the plain error.
+
+Root-change lines and `successors` name roots as [Ref lifecycle](#ref-lifecycle) describes. A terminal result is also:
 
 - `target_closed`, `cause: replaced`, `successors: [...]`: source root gone and new window, dialog or sheet
   roots of the same pid appeared and are still live (menus and popovers do not count). The text names each

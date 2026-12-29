@@ -586,8 +586,10 @@ export class LinuxHelperClient {
 			clearTimeout(pending.timer);
 			if (parsed.protocolVersion !== LINUX_HELPER_PROTOCOL_VERSION) {
 				pending.reject(
-					new Error(
-						`Linux helper protocol mismatch: expected ${LINUX_HELPER_PROTOCOL_VERSION}, got ${renderedCount(parsed.protocolVersion)}. ${RESTART_HINT}`,
+					replyLost(
+						new Error(
+							`Linux helper protocol mismatch: expected ${LINUX_HELPER_PROTOCOL_VERSION}, got ${renderedCount(parsed.protocolVersion)}. ${RESTART_HINT}`,
+						),
 					),
 				);
 			} else if (parsed.ok === true) {

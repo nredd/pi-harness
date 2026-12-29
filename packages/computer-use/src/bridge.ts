@@ -139,6 +139,7 @@ import {
 } from "./platform/coerce.ts";
 import { currentPlatformBackend } from "./platform/index.ts";
 import { LINUX_X11_CHECKED } from "./platform/linux/backend.ts";
+import { replyLost } from "./platform/reply-lost.ts";
 import type {
 	BrowserAppIdentity,
 	FramePoints,
@@ -226,6 +227,8 @@ interface ExecutionTrace {
 	error?: HelperActResult["error"];
 	rootDelta?: HelperActResult["rootDelta"];
 	steps?: ExecutionTrace[];
+	/** This stop step's action was refused or aborted before anything of it was delivered. */
+	notRun?: true;
 	actionCount?: number;
 	stoppedAt?: number;
 	backgroundFirst?: boolean;
@@ -1661,7 +1664,8 @@ async function helperAct(
 ): Promise<ExecutionTrace> {
 	const checked = (candidate: HelperActResult): HelperActResult => {
 		if (!candidate || !["worked", "didnt", "unknown"].includes(candidate.outcome)) {
-			throw new Error("Helper act returned an invalid result without an outcome.");
+			// The request was written and answered with nothing that settles it.
+			throw replyLost(new Error("Helper act returned an invalid result without an outcome."));
 		}
 		return candidate;
 	};
@@ -3244,12 +3248,11 @@ async function dispatchUiTransaction(
 				timeoutMs: Math.max(COMMAND_TIMEOUT_MS, textLength * TEXT_MS_PER_CHARACTER + 6_000),
 			});
 		} catch (error) {
-			// Any step may have run, so no step index is known: the whole batch is unknown.
 			if (!isReplyLost(error)) throw error;
-			return { ...aggregateExecutions([]), outcome: "unknown", ...replyLostStop(error) };
+			return lostBatch(error);
 		}
-		if (!result.steps || result.steps.length === 0)
-			throw new Error("Native action transaction returned no checked steps.");
+		if (!result?.steps?.length)
+			return lostBatch(replyLost(new Error("Native action transaction returned no checked steps.")));
 		const execution = aggregateExecutions(result.steps.map((step) => executionTraceFromAct(step, "ax_only")));
 		const batchTrace = executionTraceFromAct(result, "ax_only");
 		execution.outcome = result.outcome;
@@ -3282,46 +3285,47 @@ async function dispatchUiTransaction(
 				steps.push(step);
 				return stoppedTransaction(steps);
 			}
-			// A refusal thrown after an earlier step ran, e.g. sticky `input_unsafe` or a helper shutting down,
-			// keeps that checked prefix and its stop index: the transaction is `unknown`, never a bare error.
-			if (!isStopRefusal(failure)) throw error;
-			if (!failure.evidence && steps.length === 0) throw error;
-			steps.push(
-				executionTraceFromAct(
-					{ outcome: "didnt", error: { code: failure.code, message: failure.message }, evidence: failure.evidence },
-					"foreground",
-				),
-			);
+			// Whatever else was thrown, coded or not, never hides the steps that ran. With none, and no evidence of
+			// delivery, nothing ran and nothing is waiting for a reply: a plain error.
+			if (steps.length === 0 && !failure?.evidence) throw error;
+			steps.push(thrownStep(error, signal));
 			return stoppedTransaction(steps);
 		}
 	}
 	return aggregateExecutions(steps);
 }
 
-/** Refusals a per-action dispatch records as a `didnt` stop instead of throwing, once a step ran or with evidence. */
-const STOP_REFUSAL_CODES = new Set([
-	"app_blocked",
-	"input_deadline_expired",
-	"input_unsafe",
-	"cancelled",
-	"root_stale",
-]);
-
 /**
- * Windows helper refusals that post nothing for their step: keyboard focus and edit-control refusals, and
- * `invalid_request`, which the helper only answers before delivery. Other helpers' use of these codes keeps throwing.
+ * The stop step of an action that threw anything but `reply_lost`. Every client rejects a written request it cannot
+ * answer for as `reply_lost`, so a code here is a refusal and a codeless abort came before the send.
  */
-const WINDOWS_STOP_REFUSAL_CODES = new Set(["focus_not_acquired", "target_not_editable", "invalid_request"]);
-
-function isStopRefusal(error: unknown): error is Error & { code: string; evidence?: Record<string, unknown> } {
-	const failure = error as { code?: string; helperRefused?: boolean } | undefined;
-	// Any acknowledged WSL host refusal stops the transaction; its code set is the Windows helper's, not this list.
-	const code = failure?.code ?? "";
-	return (
-		failure?.helperRefused === true ||
-		STOP_REFUSAL_CODES.has(code) ||
-		(currentPlatformBackend.name === "windows" && WINDOWS_STOP_REFUSAL_CODES.has(code))
+function thrownStep(error: unknown, signal?: AbortSignal): ExecutionTrace {
+	const failure = error as { code?: unknown; evidence?: Record<string, unknown> } | undefined;
+	const code =
+		typeof failure?.code === "string" && failure.code ? failure.code : signal?.aborted ? "aborted" : undefined;
+	if (code === undefined) return failedStep(error);
+	const message = (error as Error).message;
+	const step = executionTraceFromAct(
+		{ outcome: "didnt", error: { code, message }, evidence: failure?.evidence },
+		"foreground",
 	);
+	// Evidence is how a partial delivery is reported, so only a failure without any proves the action did not run.
+	if (!failure?.evidence) step.notRun = true;
+	return step;
+}
+
+/** The stop step of an action that failed for no known reason: it may have run, in part or in full. */
+function failedStep(error: unknown): ExecutionTrace {
+	const message = error instanceof Error ? error.message : String(error);
+	return executionTraceFromAct(
+		{ outcome: "unknown", error: { code: "action_failed", message }, evidence: { deliveryUncertain: true } },
+		"foreground",
+	);
+}
+
+/** A batch whose steps are unknown: any of them may have run, so no step index is known. */
+function lostBatch(error: Error & { code: "reply_lost" }): ExecutionTrace {
+	return { ...aggregateExecutions([]), outcome: "unknown", ...replyLostStop(error) };
 }
 
 function isReplyLost(error: unknown): error is Error & { code: "reply_lost" } {
@@ -3664,6 +3668,9 @@ export async function terminalDesktopActionResult(
 	return { content: [{ type: "text", text: `${result}${scrollText}` }], details };
 }
 
+/** The replay decision once input ran: never replay, check it. */
+const REPLAY_UNSAFE = { retrySafe: false, check: "it" } as const;
+
 /** How a stopped transaction reads: its opening sentence and its one replay decision. */
 interface StopReport {
 	/** The stopped action, its refusal or error code and what may have been delivered, without replay guidance. */
@@ -3723,9 +3730,10 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 			check: "it",
 		};
 	const atAction = index === undefined ? "" : ` at action ${index + 1}`;
-	const prefix = !index
-		? ""
-		: ` ${index === 1 ? "Action 1" : `Actions 1-${index}`} ran before it and may have delivered input.`;
+	const notRun = execution.steps?.[index!]?.notRun ? ` Action ${index! + 1} did not run.` : "";
+	const prefix = !index ? "" : ` ${ranActions(index)} before it and may have delivered input.${notRun}`;
+	// An uncoded failure has no code to explain it, so its message is shown.
+	const cause = code === "action_failed" ? ` Cause: ${quotedTitle(execution.error!.message, MAX_MESSAGE_CHARS)}.` : "";
 	if (keyboard) {
 		const posted =
 			typeof units === "number"
@@ -3735,7 +3743,7 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 					: "";
 		const more = uncertain ? " More input may have been delivered." : "";
 		return {
-			opening: `Stopped${atAction}${refusal}.${posted}${more}${stuck}${prefix}${hint}`,
+			opening: `Stopped${atAction}${refusal}.${posted}${more}${stuck}${prefix}${cause}${hint}`,
 			retrySafe: false,
 			check: "it",
 		};
@@ -3745,6 +3753,11 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 		retrySafe: false,
 		check: "it",
 	};
+}
+
+/** "Action 1 ran" or "Actions 1-N ran". */
+function ranActions(count: number): string {
+	return count === 1 ? "Action 1 ran" : `Actions 1-${count} ran`;
 }
 
 /**
@@ -3929,17 +3942,16 @@ async function performDesktopTransaction(
 				}
 				if (signal?.aborted) {
 					clearDesktopOperationState(state);
-					// The abort ends only the follow-up observation: a stopped transaction keeps its trace and stop text.
+					// The abort ends only the follow-up observation: what ran, and any stop, is still reported.
 					const stop = stopReport(execution);
-					if (stop)
-						throw Object.assign(
-							new ComputerUseError(
-								execution.error?.code ?? "aborted",
-								`${stop.opening} The follow-up observation was aborted. ${observeAgainGuidance(stop)}${scrollLines(executedActions, execution)}`,
-							),
-							{ execution, cause: error },
-						);
-					throw error;
+					const opening = stop ? stop.opening : `${ranActions(executedActions.length)}.`;
+					throw Object.assign(
+						new ComputerUseError(
+							(stop && execution.error?.code) || "aborted",
+							`${opening} The follow-up observation was aborted. ${observeAgainGuidance(stop ?? REPLAY_UNSAFE)}${scrollLines(executedActions, execution)}`,
+						),
+						{ execution, cause: error },
+					);
 				}
 				return await terminalDesktopActionResult(
 					target,
