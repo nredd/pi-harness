@@ -1183,6 +1183,7 @@ mod native {
             UIA_LegacyIAccessiblePatternId,
             UIA_IsLegacyIAccessiblePatternAvailablePropertyId,
         )? {
+            crate::deadline::check()?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             let default_action = unsafe {
                 pattern
@@ -1798,6 +1799,7 @@ mod native {
         let (_com, uia, target) = resolve(hwnd, instance, runtime_id_target, automation_id)
             .map_err(|error| before_delivery(error))?;
         let unoccluded = (|| -> Result<bool, ProtocolError> {
+            crate::deadline::check()?;
             let hit = unsafe {
                 uia.ElementFromPoint(POINT {
                     x: x.round() as i32,

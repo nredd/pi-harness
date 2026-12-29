@@ -753,6 +753,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     }
     // Discard elements captured across a replacement of the observed instance.
     window::ensure_instance(root_hwnd, instance, Ok(()))?;
+    refuse_unwalked_outline(&elements, elements_complete)?;
 
     let look_id = fresh_look_id()?;
     let describe_started = Instant::now();
@@ -830,6 +831,15 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
         response["image"] = image;
     }
     Ok(response)
+}
+
+/// Refuse a look whose deadline passed before its tree walk produced any element: an
+/// empty truncated outline would tell the client nothing. One cut short later is returned.
+fn refuse_unwalked_outline(elements: &[Value], complete: bool) -> Result<(), ProtocolError> {
+    if elements.is_empty() && !complete {
+        deadline::check()?;
+    }
+    Ok(())
 }
 
 /// Whether a look renders an image. A scoped look never does: its record keeps the base
@@ -3403,6 +3413,23 @@ mod tests {
             |_| panic!("admitted past the deadline"),
         );
         assert_eq!(admitted.unwrap_err().code, ErrorCode::InputDeadlineExpired);
+    }
+
+    #[test]
+    fn a_look_whose_walk_the_deadline_left_empty_is_refused() {
+        let element = [json!({})];
+        deadline::within(
+            || true,
+            || {
+                let refused = refuse_unwalked_outline(&[], false).unwrap_err();
+                assert_eq!(refused.code, ErrorCode::InputDeadlineExpired);
+                assert!(!refused.outcome_uncertain());
+                // Cut short mid-walk, or whole and empty: the outline is returned.
+                assert!(refuse_unwalked_outline(&element, false).is_ok());
+                assert!(refuse_unwalked_outline(&[], true).is_ok());
+            },
+        );
+        assert!(refuse_unwalked_outline(&[], false).is_ok());
     }
 
     #[test]

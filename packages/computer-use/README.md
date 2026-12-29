@@ -418,6 +418,8 @@ or raise, UIA write, scroll step or input unit, and releases of what it pressed 
 uncertain, without a reply: `openBrowserLocation` cut short after typing, and a foreground transition cut short after
 its Alt hint. What this cannot cover: a UIA call or input already handed to Windows may still take effect, an abort
 stops only the client's waiting, and a request the helper reads more than 1.5 s late gets a deadline that late.
+The focus and hit-test ancestry walks check it before each level, so a slow provider there is refused too once the
+call in flight returns.
 Nothing posts or writes without a deadline: every command except the read-only ones (`diagnostics`,
 `listRoots`/`listWindows`, `uiaReadText`/`axReadText`, `uiaWaitFor`/`axWaitFor`; only the helper knows the aliases
 `listWindows`, `axReadText` and `axWaitFor`) needs a budget. The helper refuses
@@ -429,8 +431,8 @@ stale one must be rebuilt or removed), the WSL one sends nothing but `diagnostic
 again, then restart Pi). Before anything is sent, the native client refuses a timeout outside 1 to 2147483647 ms, and
 the WSL one refuses a non-finite one or one below 1 ms (it caps the rest at 120 s).
 The search for a target element also has its own 1.5 s bound after the tree walk, whatever the request.
-A `look` whose deadline has passed by the time it walks the tree can return an outline with no children and its root
-marked truncated (rendered `[truncated]`), while a scoped look in that state is refused with `input_deadline_expired`.
+A `look` whose deadline passed before its tree walk produced any element is refused with `input_deadline_expired`,
+scoped or not. One cut short later returns what it walked, marked truncated (rendered `[truncated]`).
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.

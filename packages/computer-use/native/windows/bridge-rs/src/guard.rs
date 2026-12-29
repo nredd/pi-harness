@@ -647,6 +647,8 @@ pub fn focus_ancestry<T>(
     }
     let mut through_target = false;
     for depth in 0..64 {
+        // Each level asks the provider, which may be slow.
+        crate::deadline::check()?;
         if !owned(&focused)? {
             return Ok(false);
         }
@@ -683,6 +685,7 @@ pub fn hit_ancestry<T>(
     }
     let unidentified = || ProtocolError::new("Missing hit RuntimeId", ErrorCode::StaleRef);
     for depth in 0..64 {
+        crate::deadline::check()?;
         let current = identity(&hit)?;
         if current == target {
             return Ok(true);
