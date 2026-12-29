@@ -1,0 +1,11 @@
+{
+	"wheel": {
+		"request": { "scrollX": -200, "scrollY": 300 },
+		"line": "posted 3 wheel notches down and 2 wheel notches left (about 300 px down and 200 px left; the app decides the distance).",
+		"reply": {
+			"outcome": "unknown",
+			"performed": { "grounding": "coordinates", "delivery": "hid", "mechanism": "xtest" },
+			"evidence": { "mechanism": "xtest", "postedWheel": { "x": -240, "y": -360 } }
+		}
+	}
+}

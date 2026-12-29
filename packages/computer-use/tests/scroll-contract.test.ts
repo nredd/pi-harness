@@ -1,5 +1,6 @@
 // The scroll contract: one meaning for `scrollX`/`scrollY` and closed-form result lines (nredd/pi-harness#2082).
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test, vi } from "vitest";
 import { scrollDelta } from "../src/actions.ts";
 import { executeDesktopInput } from "../src/desktop.ts";
@@ -7,6 +8,7 @@ import register, { DESKTOP_TOOLS } from "../src/index.ts";
 import { scrollReport } from "../src/platform/coerce.ts";
 import { macosHelper } from "../src/platform/macos/helper.ts";
 import type { HelperActResult } from "../src/platform/types.ts";
+import linuxReplies from "./fixtures/linux-scroll-replies.json" with { type: "json" };
 import windowsReplies from "./fixtures/windows-scroll-replies.json" with { type: "json" };
 import { installFakeDesktop, wireButton } from "./support/fake-desktop.mjs";
 
@@ -253,6 +255,20 @@ test("an unconfirmed position that reads unchanged is not shown as a move", () =
 	assert.equal(report({ before: 5, written: 9, after: 5.01 }), `${shown} 5% to 5%.`);
 	assert.equal(report({ before: 100, written: 100, after: 100 }), `${shown} 100% to 100%.`);
 	assert.equal(report({ before: 5, written: 9, after: 5 }, "worked"), `${shown} 5% to 5%.`);
+});
+
+// The Linux helper does not build this fixture, so its wheel data is held to the helper's constants in the source.
+test("the Linux wheel reply renders the pixels that were asked for", () => {
+	const source = readFileSync(new URL("../native/linux/bridge-rs/src/x11.rs", import.meta.url), "utf8");
+	const constant = (name: string) => {
+		const value = new RegExp(`^const ${name}: \\w+ = ([\\d_.]+);$`, "m").exec(source)?.[1];
+		assert.ok(value, name);
+		return Number(value.replaceAll("_", ""));
+	};
+	const units = (pixels: number) => (pixels / constant("PIXELS_PER_WHEEL_CLICK")) * constant("WHEEL_DATA_PER_CLICK");
+	const { request, reply, line } = linuxReplies.wheel;
+	assert.deepEqual(reply.evidence.postedWheel, { x: units(request.scrollX), y: -units(request.scrollY) });
+	assert.equal(scrollReport({ x: request.scrollX, y: request.scrollY }, reply, false), line);
 });
 
 test("only a delivery known to have happened is said to be sent", () => {

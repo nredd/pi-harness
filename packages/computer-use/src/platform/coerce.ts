@@ -195,8 +195,12 @@ export function refusalGuidance(code: string | undefined, mayHaveRaised = false)
 
 /** The most pixels one action scrolls per axis; it also bounds the steps and unmoved pixels a helper reports. */
 export const MAX_SCROLL_PIXELS = 10_000;
-/** The wheel data of that many pixels, at 120 per 100. */
-const MAX_WHEEL_DATA = (MAX_SCROLL_PIXELS * 120) / 100;
+/** The `postedWheel` units of one wheel notch (Windows `WHEEL_DELTA`). */
+const WHEEL_UNITS_PER_NOTCH = 120;
+/** The pixels of one notch, as the Windows and Linux helpers post them; a shared fixture per helper pins it. */
+const PIXELS_PER_NOTCH = 100;
+/** The wheel data of `MAX_SCROLL_PIXELS`. */
+const MAX_WHEEL_DATA = (MAX_SCROLL_PIXELS * WHEEL_UNITS_PER_NOTCH) / PIXELS_PER_NOTCH;
 
 function fields(value: unknown): Record<string, unknown> {
 	return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
@@ -247,9 +251,9 @@ export function scrollReport(
 		if (data) {
 			// Wheel data is positive up, unlike the pixel convention.
 			const way = direction(axis, axis === "y" ? -data : data);
-			const count = Math.round((Math.abs(data) / 120) * 100) / 100;
+			const count = Math.round((Math.abs(data) / WHEEL_UNITS_PER_NOTCH) * 100) / 100;
 			notches.push(`${counted(count, "wheel notch", "wheel notches")} ${way}`);
-			pixels.push({ amount: Math.round((Math.abs(data) * 100) / 120), way });
+			pixels.push({ amount: Math.round((Math.abs(data) * PIXELS_PER_NOTCH) / WHEEL_UNITS_PER_NOTCH), way });
 		}
 		const count = boundedInteger(steps[axis], MAX_SCROLL_PIXELS, 1);
 		if (count && requested[axis]) stepped.push(`${counted(count, "scroll step")} ${direction(axis, requested[axis])}`);
