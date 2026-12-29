@@ -5,6 +5,7 @@
 
 use crate::window::WindowInstance;
 use crate::{ErrorCode, ProtocolError};
+use serde::Serialize;
 use std::panic::Location;
 
 /// Mark `error` uncertain when input or a mutating call already ran.
@@ -376,18 +377,32 @@ pub fn is_dialog(class: &str, ex_style: u32) -> bool {
     class == "#32770" || ex_style & WS_EX_DLGMODALFRAME != 0
 }
 
+/// The `kind` a window root is listed as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RootKind {
+    /// A `#32768` menu.
+    Menu,
+    /// A dialog.
+    Dialog,
+    /// Any other window with an owner.
+    Popover,
+    /// Any other window.
+    Window,
+}
+
 /// The root kind a window is listed as, `owned` when it has an owner window. The dialog
 /// frame alone makes only a window with an owner a `dialog`: an application's main window
 /// may carry it too.
-pub fn root_kind(class: &str, ex_style: u32, owned: bool) -> &'static str {
+pub fn root_kind(class: &str, ex_style: u32, owned: bool) -> RootKind {
     if class == "#32768" {
-        "menu"
+        RootKind::Menu
     } else if class == "#32770" || owned && is_dialog(class, ex_style) {
-        "dialog"
+        RootKind::Dialog
     } else if owned {
-        "popover"
+        RootKind::Popover
     } else {
-        "window"
+        RootKind::Window
     }
 }
 

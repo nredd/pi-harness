@@ -616,7 +616,7 @@ mod delivery {
     use std::cell::Cell;
 
     /// `WHEEL_DELTA`: the wheel data of one notch.
-    const WHEEL_DELTA_UNITS: f64 = 120.0;
+    pub(super) const WHEEL_DELTA_UNITS: f64 = 120.0;
     /// Pause before each drag motion: without one the target's queue coalesces
     /// consecutive mouse moves into the last one.
     const DRAG_PACE_MS: u64 = 50;
@@ -3080,7 +3080,7 @@ pub(crate) mod tests {
         let posted = short["reply"]["evidence"]["postedWheel"]["y"].as_f64();
         let about = format!(
             "(about {} px;",
-            posted.unwrap().abs() / 120.0 * PIXELS_PER_NOTCH
+            posted.unwrap().abs() / WHEEL_DELTA_UNITS * PIXELS_PER_NOTCH
         );
         assert!(short["line"].as_str().unwrap().contains(&about), "{about}");
     }
