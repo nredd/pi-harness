@@ -876,8 +876,8 @@ fn only_a_read_only_value_refuses_a_value_write() {
 
 use windows_bridge::guard::{
     focus_ancestry, focus_stays_within, owned_popup, pointer_lands_on_window, popups_admitted,
-    DrawnPopup, Keyboard, PopupPlace, TopLevel, WS_CAPTION_STYLE, WS_EX_CLICK_THROUGH,
-    WS_POPUP_STYLE,
+    root_kind, DrawnPopup, Keyboard, PopupPlace, TopLevel, WS_CAPTION_STYLE, WS_EX_CLICK_THROUGH,
+    WS_EX_DLGMODALFRAME, WS_POPUP_STYLE,
 };
 use windows_bridge::window::WindowInstance;
 
@@ -1062,6 +1062,29 @@ fn pointer_input_lands_on_a_popup_only_where_the_look_drew_it() {
     replaced.instance.token += 1;
     for live in [None, Some(moved), Some(replaced)] {
         assert!(!lands(20, (101, 50), live), "{live:?}");
+    }
+    // A popup the capture could not list or render is not drawn: only the window takes input.
+    let undrawn = |at_point| pointer_lands_on_window(FRAME, at_point, (101, 50), &[], |_| None);
+    assert!(undrawn(FRAME));
+    assert!(!undrawn(20));
+}
+
+#[test]
+fn a_window_with_an_owner_is_a_dialog_by_class_or_frame_and_else_a_popover() {
+    for (class, ex_style, owned, kind) in [
+        ("#32768", WS_EX_DLGMODALFRAME, true, "menu"),
+        ("#32768", 0, false, "menu"),
+        ("#32770", 0, true, "dialog"),
+        ("#32770", 0, false, "dialog"),
+        ("Form", WS_EX_DLGMODALFRAME, true, "dialog"),
+        ("Form", 0, true, "popover"),
+        // A main window keeps its kind, whatever its frame.
+        ("Form", WS_EX_DLGMODALFRAME, false, "window"),
+        ("Form", 0, false, "window"),
+    ] {
+        // The literal is what the helper writes into the root and its client reads.
+        let listed = serde_json::json!(root_kind(class, ex_style, owned));
+        assert_eq!(listed, kind, "{class} {owned}");
     }
 }
 

@@ -466,7 +466,7 @@ export class LinuxHelperClient {
 	}
 
 	/**
-	 * Start the helper and require the shared protocol/architecture contract from `diagnostics`.
+	 * Start the helper and require the shared protocol/architecture contract and the features from `diagnostics`.
 	 * The validated child stays as the live process, so a good helper starts exactly once. Bypasses
 	 * `process()` on purpose: that calls `ensureInstalled`, which is already running this probe.
 	 */

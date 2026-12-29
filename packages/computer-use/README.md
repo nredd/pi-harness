@@ -132,8 +132,8 @@ and does not protect against same-user replacement between verification and exec
 
 A refused host command surfaces as `WSL host helper command failed (<code>).`. The code is shown
 only when it is a plain identifier (lowercase letters, digits and `_`, at most 64 characters),
-otherwise as `unknown`; `app_blocked`, `foreground_required`, `root_stale`, `focus_not_acquired`, `target_not_editable` and
-`coordinate_blocked` add fixed guidance,
+otherwise as `unknown`; `app_blocked`, `foreground_required`, `root_stale`, `focus_not_acquired`, `target_not_editable`,
+`occluded_target` and `coordinate_blocked` add fixed guidance,
 as does a `look` for an image that fails with `capture_failed`, `internal_error`, `target_not_found` or
 `input_deadline_expired` (its window may have been restored or raised; a menu never is, but gets the same text).
 Neither the refusal's message nor the helper's stderr is surfaced, with one exception: when the helper exits because an
@@ -536,9 +536,9 @@ the observation epoch advances. Desktop ref movement is unchanged.
 `scrollX`/`scrollY` are screen pixels (points on macOS, CSS pixels in a browser), not screenshot pixels; positive is
 right and down, at most 10000 per action. Outside a browser the distance is approximate: check the returned state.
 
-A larger delta is cut to 10000, and `act_ui` refuses a `scroll` that rounds to zero on both axes. `act_ui` `scroll`
-takes a `ref`, or `x`/`y` as a screenshot-pixel point. A browser page ignores `x`/`y` and scrolls its window without a
-`ref`; a browser ref that is not a scroll container does not scroll.
+A larger delta is cut to 10000, and `act_ui` and `desktop_input` refuse a `scroll` that rounds to zero on both axes.
+`act_ui` `scroll` takes a `ref`, or `x`/`y` as a screenshot-pixel point. A browser page ignores `x`/`y` and scrolls its
+window without a `ref`; a browser ref that is not a scroll container does not scroll.
 
 After its summary, the `act_ui` result of a desktop root, or the error of a stopped one whose follow-up observation
 was aborted, has one line per `scroll` action with something to report.
@@ -888,15 +888,12 @@ An app, a page or a helper chooses the result and error text listed here. It can
 text has a bound, `evaluate_browser` values excepted (#2057, #2080, #2070, #2085, #2086):
 
 - Quoted text (element labels, values and identifiers, change-line fields, the `find_roots` browser-page title, the
-  `evaluate_browser` value) is JSON, so a line break inside a string reads `\n`; U+0085, U+2028, U+2029 and the other
-  C1 controls read `\uXXXX`
-- In unquoted text (roles, subroles, actions, titles, app names and ids, URLs, console entries, helper and CDP error
-  messages) and in the note header, note labels, browser result title and the titles of root-change lines, successor
-  and modal notes (quoted after the collapse), each run of control characters (U+2028 and U+2029 included) collapses
-  to one space
+  note header, browser result, root-change line, successor and modal note titles, the `evaluate_browser` value) is
+  JSON, so a line break inside a string reads `\n`; U+0085, U+2028, U+2029 and the other C1 controls read `\uXXXX`
+- In unquoted text (roles, subroles, actions, titles, app names and ids, URLs, note labels, console entries, helper and
+  CDP error messages), each run of control characters (U+2028 and U+2029 included) collapses to one space
 - A count, index, pixel size or version a helper reports is shown only if it is a non-negative integer, and `unknown`
-  otherwise; `desktop_screenshot` frame coordinates are rounded to numbers, and a macOS helper protocol number is
-  truncated to an integer, `0` if it is not a number
+  otherwise; `desktop_screenshot` frame coordinates are rounded to numbers
 - A CDP page whose target id has such characters is not listed, since the id is also its identity
 
 Text without such characters and within its bound is shown as before, and messages the extension itself writes over
@@ -3838,8 +3835,8 @@ The TypeScript Windows backend is intentionally stateless. It forwards root-fore
 Windows roots are top-level HWNDs:
 
 - `#32768` class => `kind: "menu"`
-- `#32770` class => `kind: "dialog"`
-- owned popups => `kind: "popover"`
+- `#32770` class, or a window with an owner and `WS_EX_DLGMODALFRAME` => `kind: "dialog"`
+- other windows with an owner => `kind: "popover"`
 - other HWNDs => `kind: "window"`
 
 The helper declares per-monitor-v2 DPI awareness at startup and reports `scaleFactor = GetDpiForWindow(hwnd) / 96`.

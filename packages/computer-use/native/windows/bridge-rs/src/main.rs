@@ -670,7 +670,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     if !is_outline_only {
         let wref = windows_bridge::refs::WindowRef::parse(&root_ref)
             .ok_or_else(|| invalid(format!("Invalid root ref '{root_ref}'")))?;
-        let shot = with_physical_input(|| {
+        let (shot, drawn) = with_physical_input(|| {
             // Rechecked after the lease wait, before foreground capture may restore or raise.
             window::validated_instance_bounds(root_hwnd, instance)?;
             capture::screenshot(
@@ -681,7 +681,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
                 instance,
             )
         })?;
-        popups = drawn_popups(&shot)?;
+        popups = drawn;
         if let Some(capture) = shot.get("capture") {
             fx = number_at(capture, "x", fx);
             fy = number_at(capture, "y", fy);
@@ -836,16 +836,6 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
 /// look's image and drawn popups, which a new image would not match.
 fn look_captures(kind: &str, include_image: bool, scoped: bool) -> bool {
     kind != "menu" && include_image && !scoped
-}
-
-/// The popups the capture drew. An unreadable list fails the look: an empty one would
-/// say the image painted none, and admit the window under a popup that has closed.
-fn drawn_popups(shot: &Value) -> Result<Vec<windows_bridge::guard::DrawnPopup>, ProtocolError> {
-    shot.get("popups")
-        .and_then(|popups| serde::Deserialize::deserialize(popups).ok())
-        .ok_or_else(|| {
-            ProtocolError::new("Capture popup list is unreadable", ErrorCode::CaptureFailed)
-        })
 }
 
 const PROTECTED_LABEL: &str = "[protected]";
@@ -1711,13 +1701,16 @@ fn stops_batch(step: &Value) -> bool {
     step.get("outcome").and_then(Value::as_str) == Some("didnt") || step.get("error").is_some()
 }
 
-/// `ScrollPattern` line steps for a delta in pixels. The pattern has no pixel unit:
-/// a wheel notch is what Windows scrolls as three lines by default.
+/// Lines one wheel notch scrolls under the Windows default.
+const LINES_PER_NOTCH: f64 = 3.0;
+
+/// `ScrollPattern` line steps for a delta in pixels. The pattern has no pixel unit, so
+/// the delta counts as its wheel notches, in lines.
 fn scroll_steps(pixels: f64) -> u32 {
     if pixels == 0.0 {
         return 0;
     }
-    ((input::scroll_notches(pixels).abs() * 3.0).round() as u32).max(1)
+    ((input::scroll_notches(pixels).abs() * LINES_PER_NOTCH).round() as u32).max(1)
 }
 
 /// Step the `ScrollPattern` once per line of the delta until done or past the request
@@ -2170,15 +2163,29 @@ fn combined_root_delta(
     events: Vec<Value>,
 ) -> Vec<Value> {
     let mut delta = root_delta(before, after, target_pid);
+    let listed = delta.len();
     for event in events {
-        let duplicate = delta.iter().any(|item| {
+        // A window is its id, as in `root_identity`: its kind and title can change between reads.
+        let duplicate = delta.iter().position(|item| {
             item.get("change") == event.get("change")
-                && item.get("kind") == event.get("kind")
-                && item.get("title") == event.get("title")
-                && item.get("pid") == event.get("pid")
+                && match (item.get("windowId"), event.get("windowId")) {
+                    (Some(item_id), Some(event_id)) => item_id == event_id,
+                    _ => ["kind", "title", "pid"]
+                        .iter()
+                        .all(|key| item.get(key) == event.get(key)),
+                }
         });
-        if !duplicate {
-            delta.push(event);
+        match duplicate {
+            None => delta.push(event),
+            // The later event read the window more recently; a listed root beats both.
+            Some(index) if index >= listed => delta[index] = event,
+            Some(_) => {}
+        }
+    }
+    // The window id only matches the two sources; it is not part of the reply.
+    for item in &mut delta {
+        if let Some(item) = item.as_object_mut() {
+            item.remove("windowId");
         }
     }
     delta
@@ -2228,6 +2235,9 @@ fn delta_item(change: &str, root: &Value) -> Value {
     });
     if let Some(is_modal) = root.get("isModal").and_then(Value::as_bool) {
         item["isModal"] = json!(is_modal);
+    }
+    if let Some(window_id) = root.get("windowId") {
+        item["windowId"] = window_id.clone();
     }
     if let Some(metadata) = root.get("metadata") {
         item["metadata"] = metadata.clone();
@@ -2721,23 +2731,6 @@ mod tests {
         assert!(!look_captures("window", true, true));
         assert!(!look_captures("window", false, false));
         assert!(!look_captures("menu", true, false));
-    }
-
-    #[test]
-    fn an_unreadable_popup_list_fails_the_look() {
-        assert!(drawn_popups(&json!({"popups": []})).unwrap().is_empty());
-        let popup = json!({"place": {"hwnd": 2, "instance": {"pid": 1, "process_started": 1, "token": 1},
-            "rect": [0, 0, 1, 1]}, "painted": [1]});
-        assert_eq!(drawn_popups(&json!({"popups": [popup]})).unwrap().len(), 1);
-        for shot in [
-            json!({}),
-            json!({"popups": null}),
-            json!({"popups": [2]}),
-            json!({"popups": [{"painted": [1]}]}),
-        ] {
-            let error = drawn_popups(&shot).unwrap_err();
-            assert_eq!(error.code, ErrorCode::CaptureFailed, "{shot}");
-        }
     }
 
     #[test]
@@ -4881,6 +4874,51 @@ mod tests {
         assert_eq!(delta.len(), 2);
         assert_eq!(delta[0]["change"], "appeared");
         assert_eq!(delta[1]["change"], "closed");
+
+        let mut dialog = root(2, 1, "Options", false);
+        dialog["kind"] = json!("dialog");
+        let listed = snap(vec![root(1, 1, "Editor", true), dialog], Some(1));
+        let event = |change: &str, kind: &str, title: &str, id: i64| json!({"change":change,"kind":kind,"title":title,"pid":1,"windowId":id});
+        let summary = |after: &RootSnapshot, events: Vec<Value>| -> Vec<String> {
+            combined_root_delta(&before, after, 1, events)
+                .iter()
+                .map(|item| {
+                    assert!(item.get("windowId").is_none(), "{item}");
+                    let text = |key: &str| item[key].as_str().unwrap_or("").to_owned();
+                    format!("{} {} {}", text("change"), text("kind"), text("title"))
+                })
+                .collect()
+        };
+        let popover = event("appeared", "popover", "Options", 2);
+        // (a) A window that took the dialog frame after its create event: the listed root wins.
+        assert_eq!(
+            summary(&listed, vec![popover.clone()]),
+            ["appeared dialog Options"]
+        );
+        // (b) Gone before the listing: the later event is the later reading.
+        let events = vec![popover, event("appeared", "dialog", "Options", 2)];
+        assert_eq!(summary(&before, events), ["appeared dialog Options"]);
+        // (c) Retitled between its event and the listing.
+        let events = vec![event("appeared", "dialog", "", 2)];
+        assert_eq!(summary(&listed, events), ["appeared dialog Options"]);
+        // (d) Two windows alike in everything but the id are two changes.
+        let events = vec![event("appeared", "dialog", "Options", 3)];
+        assert_eq!(
+            summary(&listed, events),
+            ["appeared dialog Options", "appeared dialog Options"]
+        );
+        // (e) An event without an id matches on change, kind, title and pid.
+        let events = vec![json!({"change":"appeared","kind":"dialog","title":"Options","pid":1})];
+        assert_eq!(summary(&listed, events), ["appeared dialog Options"]);
+        // (f) One window appearing and closing is two changes.
+        let events = vec![
+            event("appeared", "menu", "File", 4),
+            event("closed", "menu", "File", 4),
+        ];
+        assert_eq!(
+            summary(&before, events),
+            ["appeared menu File", "closed menu File"]
+        );
     }
 
     #[test]

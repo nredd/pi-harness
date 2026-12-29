@@ -7,6 +7,7 @@ import register, { DESKTOP_TOOLS } from "../src/index.ts";
 import { scrollReport } from "../src/platform/coerce.ts";
 import { macosHelper } from "../src/platform/macos/helper.ts";
 import type { HelperActResult } from "../src/platform/types.ts";
+import linuxReplies from "./fixtures/linux-scroll-replies.json" with { type: "json" };
 import windowsReplies from "./fixtures/windows-scroll-replies.json" with { type: "json" };
 import { installFakeDesktop, wireButton } from "./support/fake-desktop.mjs";
 
@@ -171,15 +172,46 @@ test.for([false, true])("each form is one line per scroll action (batch %s)", as
 	);
 });
 
-// The Windows helper's own tests build each of these replies, so both sides agree on their shape.
+/** Pixels a wheel line accounts for, by direction: its `about` amounts and what it says was not scrolled. */
+function linePixels(line: string): Record<string, number> {
+	const ways = [...line.matchAll(/wheel notch(?:es)? (up|down|left|right)/g)].map((match) => match[1]!);
+	const [, about = "", rest = ""] = /\(about ([^;]*);(.*)$/.exec(line) ?? [];
+	const total: Record<string, number> = {};
+	const add = (way: string, px: string) => {
+		total[way] = (total[way] ?? 0) + Number(px);
+	};
+	// `about` names no direction for a single amount; it is in the order of the notches.
+	for (const [index, match] of [...about.matchAll(/(\d+) px/g)].entries()) add(ways[index]!, match[1]!);
+	for (const match of rest.matchAll(/(\d+) px (up|down|left|right)/g)) add(match[2]!, match[1]!);
+	return total;
+}
+
+/** The pixels a request asks for, by direction. */
+function askedPixels({ scrollX, scrollY }: { scrollX: number; scrollY: number }): Record<string, number> {
+	const asked: [string, number][] = [
+		[scrollY > 0 ? "down" : "up", Math.abs(scrollY)],
+		[scrollX > 0 ? "right" : "left", Math.abs(scrollX)],
+	];
+	return Object.fromEntries(asked.filter(([, px]) => px));
+}
+
+// Each helper's own tests build its replies, so both sides agree on their shape.
 test.for(Object.entries(windowsReplies))(
 	"a Windows %s reply renders its line",
 	async ([, { request, reply, line }], { onTestFinished }) => {
 		const action = scroll(request.scrollX, request.scrollY);
 		const text = await act(onTestFinished, false, [action], [reply as HelperActResult]);
 		assert.deepEqual(lines(text), [`Action 1: ${line}`]);
+		// A wheel line's pixels, at this side's notch size, add up to the request.
+		if (line.includes("(about ")) assert.deepEqual(linePixels(lines(text)[0]!), askedPixels(request));
 	},
 );
+
+test.for(Object.entries(linuxReplies))("a Linux %s reply renders its line", ([, { request, reply, line }]) => {
+	const shown = scrollReport({ x: request.scrollX, y: request.scrollY }, reply, false);
+	assert.equal(shown, line);
+	assert.deepEqual(linePixels(shown), askedPixels(request));
+});
 
 test("an action with nothing to report adds no line", async ({ onTestFinished }) => {
 	const worked: HelperActResult = { outcome: "worked", performed: { delivery: "ax" } };
@@ -343,12 +375,20 @@ test("`desktop_input` sends at most 10000 per axis", async ({ onTestFinished }) 
 	await run({ action: "scroll", x: 1, y: 2, scrollX: 50_000, scrollY: -50_000 });
 	await run({ action: "scroll", x: 1, y: 2, scrollY: -3 });
 	await run({ action: "scroll", x: 1, y: 2, scrollX: 4 });
+	// Off-schema fractions go by the `act_ui` rule: rounded, not truncated.
+	await run({ action: "scroll", x: 1, y: 2, scrollY: 0.6 });
+	await run({ action: "scroll", x: 1, y: 2, scrollY: 1.5 });
+	await assert.rejects(run({ action: "scroll", x: 1, y: 2, scrollX: -0.4, scrollY: 0.4 }), {
+		message: "scroll requires a non-zero scrollX or scrollY delta.",
+	});
 	assert.deepEqual(
 		sent.map(({ scrollX, scrollY }) => [scrollX, scrollY]),
 		[
 			[10_000, -10_000],
 			[undefined, -3],
 			[4, undefined],
+			[undefined, 1],
+			[undefined, 2],
 		],
 	);
 });

@@ -13,7 +13,7 @@ import {
 import { currentPlatformBackend } from "../src/platform/index.ts";
 import type { PlatformRootDelta } from "../src/platform/types.ts";
 import { desktopRoot, installFakeDesktop, wireButton } from "./support/fake-desktop.mjs";
-import { COLLAPSED, FORGED, forgedLines } from "./support/forged-text.ts";
+import { COLLAPSED, FORGED, forgedLines, QUOTED } from "./support/forged-text.ts";
 
 test("release names the Linux helper emits are rendered as sent", () => {
 	const names = ["keycode 8", "keycode 37", "keycode 255", "button 1", "button 9", "button 199", "button 249"];
@@ -113,9 +113,9 @@ test("an element title cannot start a line of the note", () => {
 	assert.doesNotMatch(rendered, /\u0085/);
 });
 
-test("the note header keeps no line separator of the title", () => {
+test("the note header escapes every line separator of the title", () => {
 	const header = renderNote({ windowRef: "@r1", title: "a\u2028b\u2029c\u0085d", pairing: "low", regions: [] });
-	assert.equal(header, 'note @r1 "a b c d" (pairing low, not looked)');
+	assert.equal(header, 'note @r1 "a\\u2028b\\u2029c\\u0085d" (pairing low, not looked)');
 });
 
 test("app and window titles cannot start a line of an act result", async ({ onTestFinished }) => {
@@ -141,7 +141,7 @@ test("app and window titles cannot start a line of an act result", async ({ onTe
 	assert.deepEqual(forgedLines(done), []);
 	const noted = await act();
 	assert.deepEqual(forgedLines(noted), []);
-	assert.ok(noted.includes(`\nNote: dialog "${COLLAPSED}" is now a foreground modal`), noted);
+	assert.ok(noted.includes(`\nNote: dialog ${QUOTED} is now a foreground modal`), noted);
 });
 
 test("a closed root's terminal result cannot be given lines by titles", async ({ onTestFinished }) => {
@@ -162,7 +162,7 @@ test("a closed root's terminal result cannot be given lines by titles", async ({
 	const result = await fake.call(fake.bridge.executeAct, { stateId, actions: [{ action: "press", ref: "@e2" }] });
 	const text = fake.text(result);
 	assert.ok(text.includes(`\u2014 ${COLLAPSED} closed before`), text);
-	assert.ok(text.includes(`It was replaced by dialog "${COLLAPSED}".`), text);
+	assert.ok(text.includes(`It was replaced by dialog ${QUOTED}.`), text);
 	assert.deepEqual(forgedLines(text), []);
 });
 

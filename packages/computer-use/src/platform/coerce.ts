@@ -77,8 +77,13 @@ export function renderedPosted(count: number, noun: string): string {
 	return `${bounded ?? "Unknown number of"} ${noun}${bounded === 1 ? "" : "s"}`;
 }
 
-/** The default bound on app or window title text; a root change's note label stays within 512 characters. */
+/** The default bound on app or window title text. */
 const MAX_TITLE_CHARS = 240;
+/**
+ * The bound on the title of the note header or of a browser result, and on a note region label (a root change's holds
+ * its kind and a title within the default bound).
+ */
+export const MAX_LABEL_CHARS = 512;
 /**
  * The bound on one outline element field in result text: role, subrole, action name, identifier, label or value.
  * Far past the model text limit on purpose: the output envelope cuts a result there and keeps the rest under an `@o`
@@ -128,6 +133,16 @@ export function quotedText(value: unknown, max = MAX_ELEMENT_CHARS): string {
 	return String(json).replace(RAW_IN_JSON, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
 
+/**
+ * A window, root or page title as a quoted literal on one line.
+ * @param title The title as the helper or page sent it.
+ * @param max The most characters kept; the default is the title bound.
+ * @returns The literal `quotedText` gives, or `""` for anything but a string.
+ */
+export function quotedTitle(title: unknown, max = MAX_TITLE_CHARS): string {
+	return quotedText(typeof title === "string" ? title : "", max);
+}
+
 const ROOT_CHANGES = new Set(["appeared", "closed", "focused"]);
 const ROOT_KINDS = new Set(["window", "menu", "sheet", "popover", "dialog", "app"]);
 
@@ -160,6 +175,7 @@ const REFUSAL_GUIDANCE = new Map<string | undefined, string>([
 		"The target is blocked by pi-computer-use policy, or its identity could not be verified; adjust blocked_apps in ~/.pi/agent/extensions/pi-computer-use.json (system authentication agents are always blocked).",
 	],
 	["foreground_required", "Explicit focus and fresh observation required."],
+	["occluded_target", "That point is covered or could not be verified against the last look; observe again."],
 	[
 		"focus_not_acquired",
 		"Keyboard focus is not on the target in the observed window; observe again, then click a control in it or target its ref. An open menu or flyout takes keypress without a ref.",
@@ -194,8 +210,12 @@ export function refusalGuidance(code: string | undefined, mayHaveRaised = false)
 
 /** The most pixels one action scrolls per axis; it also bounds the steps and unmoved pixels a helper reports. */
 export const MAX_SCROLL_PIXELS = 10_000;
-/** The wheel data of that many pixels, at 120 per 100. */
-const MAX_WHEEL_DATA = (MAX_SCROLL_PIXELS * 120) / 100;
+/** The `postedWheel` units of one wheel notch (Windows `WHEEL_DELTA`). */
+const WHEEL_UNITS_PER_NOTCH = 120;
+/** The pixels of one notch, as the Windows and Linux helpers post them. Both helpers' own tests build their reply fixtures. */
+const PIXELS_PER_NOTCH = 100;
+/** The wheel data of `MAX_SCROLL_PIXELS`. */
+const MAX_WHEEL_DATA = (MAX_SCROLL_PIXELS * WHEEL_UNITS_PER_NOTCH) / PIXELS_PER_NOTCH;
 
 function fields(value: unknown): Record<string, unknown> {
 	return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
@@ -246,9 +266,9 @@ export function scrollReport(
 		if (data) {
 			// Wheel data is positive up, unlike the pixel convention.
 			const way = direction(axis, axis === "y" ? -data : data);
-			const count = Math.round((Math.abs(data) / 120) * 100) / 100;
+			const count = Math.round((Math.abs(data) / WHEEL_UNITS_PER_NOTCH) * 100) / 100;
 			notches.push(`${counted(count, "wheel notch", "wheel notches")} ${way}`);
-			pixels.push({ amount: Math.round((Math.abs(data) * 100) / 120), way });
+			pixels.push({ amount: Math.round((Math.abs(data) * PIXELS_PER_NOTCH) / WHEEL_UNITS_PER_NOTCH), way });
 		}
 		const count = boundedInteger(steps[axis], MAX_SCROLL_PIXELS, 1);
 		if (count && requested[axis]) stepped.push(`${counted(count, "scroll step")} ${direction(axis, requested[axis])}`);

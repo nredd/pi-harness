@@ -463,16 +463,23 @@ pub fn stopped_early(mut response: Value, delivered: u64, code: &str, message: &
     response
 }
 
+/// Nominal pixels of one wheel notch: what Chromium scrolls per notch at 100% display
+/// scale.
+pub const PIXELS_PER_NOTCH: f64 = 100.0;
+
+/// Most pixels one `scrollX`/`scrollY` delta scrolls either way, as in TypeScript's
+/// `scrollDelta`.
+pub const MAX_SCROLL_PIXELS: f64 = 10_000.0;
+
 /// Wheel notches for a `scrollX`/`scrollY` delta in pixels, the one scroll unit of
-/// ref and coordinate targets. A notch is nominally 100 pixels, what Chromium
-/// scrolls per notch at 100% display scale.
+/// ref and coordinate targets.
 pub fn scroll_notches(pixels: f64) -> f64 {
-    scroll_pixels(pixels) / 100.0
+    scroll_pixels(pixels) / PIXELS_PER_NOTCH
 }
 
 /// A `scrollX`/`scrollY` delta clamped like TypeScript's.
 pub fn scroll_pixels(pixels: f64) -> f64 {
-    pixels.clamp(-10_000.0, 10_000.0)
+    pixels.clamp(-MAX_SCROLL_PIXELS, MAX_SCROLL_PIXELS)
 }
 
 /// The pixels of a delta left unscrolled when `left` of its `total` units were not
@@ -609,7 +616,7 @@ mod delivery {
     use std::cell::Cell;
 
     /// `WHEEL_DELTA`: the wheel data of one notch.
-    const WHEEL_DELTA_UNITS: f64 = 120.0;
+    pub(super) const WHEEL_DELTA_UNITS: f64 = 120.0;
     /// Pause before each drag motion: without one the target's queue coalesces
     /// consecutive mouse moves into the last one.
     const DRAG_PACE_MS: u64 = 50;
