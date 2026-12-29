@@ -5,7 +5,6 @@
 
 use crate::window::WindowInstance;
 use crate::{ErrorCode, ProtocolError};
-use serde::{Deserialize, Serialize};
 use std::panic::Location;
 
 /// Mark `error` uncertain when input or a mutating call already ran.
@@ -369,6 +368,29 @@ pub const WS_CAPTION_STYLE: u32 = 0x00C0_0000;
 /// what lies beneath, as through a tooltip.
 pub const WS_EX_CLICK_THROUGH: u32 = 0x0008_0020;
 
+/// `WS_EX_DLGMODALFRAME`: the double border of a modal dialog.
+pub const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
+
+/// Whether a window of this class and extended style is a dialog.
+pub fn is_dialog(class: &str, ex_style: u32) -> bool {
+    class == "#32770" || ex_style & WS_EX_DLGMODALFRAME != 0
+}
+
+/// The root kind a window is listed as, `owned` when it has an owner window. The dialog
+/// frame alone makes only a window with an owner a `dialog`: an application's main window
+/// may carry it too.
+pub fn root_kind(class: &str, ex_style: u32, owned: bool) -> &'static str {
+    if class == "#32768" {
+        "menu"
+    } else if class == "#32770" || owned && is_dialog(class, ex_style) {
+        "dialog"
+    } else if owned {
+        "popover"
+    } else {
+        "window"
+    }
+}
+
 /// Longest owner chain followed from a popup to its window: nested submenus.
 const MAX_POPUP_OWNERS: usize = 8;
 
@@ -388,7 +410,7 @@ pub struct TopLevel {
 }
 
 /// Which popup a window is and where it lies, at one moment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PopupPlace {
     /// Its handle.
     pub hwnd: isize,
@@ -399,7 +421,7 @@ pub struct PopupPlace {
 }
 
 /// A popup as a look's image drew it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrawnPopup {
     /// The popup when it was rendered.
     pub place: PopupPlace,
