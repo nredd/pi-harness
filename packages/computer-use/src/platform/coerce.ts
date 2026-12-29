@@ -160,6 +160,7 @@ const REFUSAL_GUIDANCE = new Map<string | undefined, string>([
 		"The target is blocked by pi-computer-use policy, or its identity could not be verified; adjust blocked_apps in ~/.pi/agent/extensions/pi-computer-use.json (system authentication agents are always blocked).",
 	],
 	["foreground_required", "Explicit focus and fresh observation required."],
+	["occluded_target", "That point is covered or could not be verified against the last look; observe again."],
 	[
 		"focus_not_acquired",
 		"Keyboard focus is not on the target in the observed window; observe again, then click a control in it or target its ref. An open menu or flyout takes keypress without a ref.",

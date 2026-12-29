@@ -604,6 +604,7 @@ const GUIDANCE = {
 	coordinate_blocked:
 		"That root, point or input lease could not be verified. A popup that cannot be observed as its own root may be shown in the observation of the window that opened it. Keyboard input takes a ref or no target, not a point.",
 	target_not_editable: "That control takes no typed text; target or click an edit field.",
+	occluded_target: "That point is covered or could not be verified against the last look; observe again.",
 };
 /** A scripted `act`: `click` succeeds, anything else is refused with the code carried in its text or keys. */
 const refusingActFixture = fixture.replace(
@@ -622,6 +623,7 @@ for (const [code, expected] of [
 	["focus_not_acquired", `${REFUSAL} (focus_not_acquired). ${GUIDANCE.focus_not_acquired}`],
 	["target_not_editable", `${REFUSAL} (target_not_editable). ${GUIDANCE.target_not_editable}`],
 	["coordinate_blocked", `${REFUSAL} (coordinate_blocked). ${GUIDANCE.coordinate_blocked}`],
+	["occluded_target", `${REFUSAL} (occluded_target). ${GUIDANCE.occluded_target}`],
 	["future_code_7", `${REFUSAL} (future_code_7).`],
 	["constructor", `${REFUSAL} (constructor).`],
 	["a".repeat(64), `${REFUSAL} (${"a".repeat(64)}).`],
