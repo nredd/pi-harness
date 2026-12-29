@@ -2153,7 +2153,11 @@ fn snapshot_roots_from(
 }
 
 fn root_signature(snapshot: &RootSnapshot) -> (Vec<String>, Option<u64>) {
-    let mut keys = snapshot.roots.keys().cloned().collect::<Vec<_>>();
+    let mut keys = snapshot
+        .roots
+        .iter()
+        .map(|(key, root)| format!("{key} {}", root["rootRef"]))
+        .collect::<Vec<_>>();
     keys.sort();
     (keys, snapshot.foreground_pid)
 }
@@ -2233,25 +2237,37 @@ fn combined_root_delta(
     delta
 }
 
+/// The entry of `snapshot` for the same window as `root`, listed under `key`. A replacement
+/// may reuse the HWND, so another `rootRef` is another window, unless either listing
+/// could not verify the instance.
+fn same_root<'a>(snapshot: &'a RootSnapshot, key: &str, root: &Value) -> Option<&'a Value> {
+    snapshot.roots.get(key).filter(|other| {
+        other["rootRef"] == root["rootRef"]
+            || [root, other]
+                .iter()
+                .any(|entry| entry["instanceUnavailable"] == true)
+    })
+}
+
 fn root_delta(before: &RootSnapshot, after: &RootSnapshot, target_pid: u64) -> Vec<Value> {
     let mut delta = Vec::new();
     if before.complete {
         for (key, root) in &after.roots {
-            if !before.roots.contains_key(key) {
+            if same_root(before, key, root).is_none() {
                 delta.push(delta_item("appeared", root));
             }
         }
     }
     if after.complete {
         for (key, root) in &before.roots {
-            if !after.roots.contains_key(key) {
+            if same_root(after, key, root).is_none() {
                 delta.push(delta_item("closed", root));
             }
         }
     }
     for (key, root) in &after.roots {
         if root.get("isFocused").and_then(Value::as_bool) == Some(true) {
-            let was_focused = match before.roots.get(key) {
+            let was_focused = match same_root(before, key, root) {
                 Some(prev) => prev.get("isFocused").and_then(Value::as_bool) == Some(true),
                 // Omitted from a partial before-snapshot might already have been focused.
                 None => !before.complete,
@@ -4069,6 +4085,55 @@ mod tests {
         let replaced_ref = replaced.roots["window:21"]["rootRef"].clone();
         assert_ne!(replaced_ref, json!(listed[0]));
         assert_eq!(list_roots(&[(21, 2)]), [replaced_ref.as_str().unwrap()]);
+    }
+
+    #[test]
+    fn a_replacement_that_reuses_the_hwnd_is_closed_and_appeared() {
+        let state = Mutex::new(HelperState::new(1));
+        let snapshot = |windows| snapshot_roots_from(&state, 7, listing(windows)).unwrap();
+        let before = snapshot(&[(21, 1)]);
+        let after = snapshot(&[(21, 2)]);
+        let ref_of = |snapshot: &RootSnapshot| {
+            snapshot.roots["window:21"]["rootRef"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let both = [
+            ("appeared".to_owned(), ref_of(&after)),
+            ("closed".to_owned(), ref_of(&before)),
+        ];
+        // The early settle sees the change too.
+        assert_ne!(root_signature(&before), root_signature(&after));
+        assert_eq!(changes(&root_delta(&before, &after, 7)), both);
+        // The window events of one window id do not fold the two changes into one.
+        let events = ["closed", "appeared"]
+            .map(|change| json!({"change": change, "windowId": 21, "pid": 7, "kind": "window"}));
+        let delta = combined_root_delta(&before, &after, 7, events.to_vec());
+        assert_eq!(changes(&delta), both);
+        assert!(root_delta(&after, &snapshot(&[(21, 2)]), 7).is_empty());
+    }
+
+    #[test]
+    fn a_focused_replacement_is_focused_and_an_unverified_listing_replaces_nothing() {
+        let old = root(1, 1, "Editor", true);
+        let mut new = old.clone();
+        new["rootRef"] = json!("@w9");
+        let before = snap(vec![old.clone()], Some(1));
+        let after = snap(vec![new.clone()], Some(1));
+        let delta = root_delta(&before, &after, 1);
+        assert_eq!(
+            changes(&delta),
+            [
+                ("appeared".to_owned(), "@w9".to_owned()),
+                ("closed".to_owned(), "@w1".to_owned()),
+                ("focused".to_owned(), "@w9".to_owned()),
+            ]
+        );
+        new["instanceUnavailable"] = json!(true);
+        let unverified = snap(vec![new], Some(1));
+        assert!(root_delta(&before, &unverified, 1).is_empty());
+        assert!(root_delta(&unverified, &before, 1).is_empty());
     }
 
     #[test]

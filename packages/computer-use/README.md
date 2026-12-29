@@ -996,7 +996,8 @@ creation time. Each root ref names one instance:
   was issued for; rediscovery never moves an old ref onto the replacement
 - A `rootDelta` item of an `act` or `actBatch` reply that comes from the before and after window listings carries
   the same native ref, from the same helper store, so it matches the root `listRoots` listed or will list. An item
-  known only from a window event, and the foreground-app item, carry none
+  known only from a window event, and the foreground-app item, carry none. A replacement that reuses the
+  HWND reads as `closed` under the old ref and `appeared` under the new one
 - Native root refs are namespaced per helper lifetime: each helper process numbers them from a random
   nonzero 32-bit nonce in the high half of the ref number. After a helper restart an old `@r` stays
   `root_stale` even when the same HWND and PID now host an untagged replacement that the new helper
