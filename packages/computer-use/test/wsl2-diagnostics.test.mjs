@@ -271,17 +271,17 @@ test("WSL refuses mutations without effect-time-blocklist-v1 and preserves read-
 });
 
 test("WSL sends mutations the time left after queueing and admission as `budgetMs`", async () => {
-	await withClient(async (_client, _config, actual) => {
+	await withClient(async (_client, config, actual) => {
 		await actual.command("listRoots");
-		// Queued behind a slow request for the lease: that wait comes out of the budget.
-		const slow = actual.command("listRoots", { __fixtureCmd: "delay" });
-		await vi.waitFor(() => assert.ok(spawnFault.frames.some((frame) => frame.cmd === "delay")));
-		// Its reply takes 80 ms, so `act` waits for the lease at least most of that.
+		// Another session holds the lease for 200 ms: that wait comes out of the budget.
+		await mkdir(config.lock);
 		const queued = actual.command("act", {}, { timeoutMs: 20_000 });
-		await Promise.all([slow, queued]);
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		await rm(config.lock, { recursive: true });
+		await queued;
 		await actual.command("actBatch", {}, { timeoutMs: 500 });
 		const budget = (cmd) => spawnFault.wireFrames.find((frame) => frame.cmd === cmd).budgetMs;
-		assert.ok(budget("act") > 9_000 && budget("act") <= 18_450, `act budget ${budget("act")}`);
+		assert.ok(budget("act") > 9_000 && budget("act") <= 18_350, `act budget ${budget("act")}`);
 		assert.equal(budget("actBatch"), 0);
 		for (const frame of spawnFault.wireFrames.filter((frame) => !["act", "actBatch"].includes(frame.cmd)))
 			assert.equal("budgetMs" in frame, false, frame.cmd);
