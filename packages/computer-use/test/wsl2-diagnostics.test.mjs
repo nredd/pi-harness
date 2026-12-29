@@ -281,7 +281,7 @@ test("WSL sends mutations the time left after queueing and admission as `budgetM
 		await Promise.all([slow, queued]);
 		await actual.command("actBatch", {}, { timeoutMs: 500 });
 		const budget = (cmd) => spawnFault.wireFrames.find((frame) => frame.cmd === cmd).budgetMs;
-		assert.ok(budget("act") > 9_000 && budget("act") <= 18_950, `act budget ${budget("act")}`);
+		assert.ok(budget("act") > 9_000 && budget("act") <= 18_450, `act budget ${budget("act")}`);
 		assert.equal(budget("actBatch"), 0);
 		for (const frame of spawnFault.wireFrames.filter((frame) => !["act", "actBatch"].includes(frame.cmd)))
 			assert.equal("budgetMs" in frame, false, frame.cmd);
@@ -639,6 +639,7 @@ for (const [code, guidance] of [
 	["capture_failed", LOOK_GUIDANCE],
 	["internal_error", LOOK_GUIDANCE],
 	["target_not_found", LOOK_GUIDANCE],
+	["input_deadline_expired", LOOK_GUIDANCE],
 	["root_stale", GUIDANCE.root_stale],
 	["stale_look", undefined],
 ]) {

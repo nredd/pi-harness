@@ -190,7 +190,7 @@ describe("Windows helper client", () => {
 			id: engine.requests[1].id,
 			cmd: "look",
 			args: { app: "x", blockedApps: effectiveWindowsBlockedApps() },
-			budgetMs: 14_000,
+			budgetMs: 13_500,
 		});
 	});
 

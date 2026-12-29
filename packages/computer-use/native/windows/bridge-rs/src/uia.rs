@@ -121,23 +121,25 @@ pub fn admit_lookup() -> Result<(), String> {
 }
 
 /// The walked element whose runtime id is `target`. Each id is a provider call, so the
-/// scan stops once `expired` or the request deadline passed. A scan cut short by
-/// `expired` reports the element stale, as a truncated walk does.
+/// scan stops once `out_of_budget` or the request deadline passed. A scan cut short by
+/// its budget reports the element stale, as a truncated walk does.
 pub fn find_runtime_id<T>(
     elements: Vec<T>,
     target: &[i32],
-    mut expired: impl FnMut() -> bool,
+    mut out_of_budget: impl FnMut() -> bool,
     mut runtime_id: impl FnMut(&T) -> Result<Vec<i32>, String>,
 ) -> Result<T, String> {
     for element in elements {
         admit_lookup()?;
-        if expired() {
+        if out_of_budget() {
             break;
         }
         if runtime_id(&element)? == target {
             return Ok(element);
         }
     }
+    // A walk the deadline cut short may have found nothing to scan.
+    admit_lookup()?;
     Err("Element reference is stale".to_owned())
 }
 
@@ -767,7 +769,7 @@ mod native {
             root.clone(),
             MAX_ELEMENTS,
             MAX_DEPTH,
-            || std::time::Instant::now() >= deadline,
+            || std::time::Instant::now() >= deadline || crate::deadline::expired(),
             // SAFETY: walker and element are owned COM interfaces on this thread;
             // a removed provider is reported as an HRESULT, never a raw pointer.
             |element| optional_element(unsafe { walker.GetFirstChildElement(element) }),
@@ -2183,6 +2185,9 @@ mod unit_tests {
         let late =
             crate::deadline::within(|| true, || find_runtime_id(vec![1], &[1], || false, id));
         assert_eq!(late, Err(crate::deadline::MESSAGE.to_owned()));
+        let cut_short =
+            crate::deadline::within(|| true, || find_runtime_id(Vec::new(), &[1], || false, id));
+        assert_eq!(cut_short, Err(crate::deadline::MESSAGE.to_owned()));
         assert_eq!(reads.get(), 0);
         let failed = find_runtime_id(vec![1], &[1], || false, |_| Err("gone".to_owned()));
         assert_eq!(failed, Err("gone".to_owned()));

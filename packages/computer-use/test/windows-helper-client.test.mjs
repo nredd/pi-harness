@@ -135,19 +135,19 @@ describe("Windows request deadline (#2094)", () => {
 		const reads = ["listRoots", "uiaReadText", "uiaWaitFor"];
 		const { client, engine } = await clientFor(Object.fromEntries([...commands, ...reads].map((cmd) => [cmd, ok(1)])));
 		const { WINDOWS_REQUEST_DEADLINE_MARGIN_MS } = await import("../src/platform/windows/helper.ts");
-		assert.equal(WINDOWS_REQUEST_DEADLINE_MARGIN_MS, 1_000);
+		assert.equal(WINDOWS_REQUEST_DEADLINE_MARGIN_MS, 1_500);
 		for (const cmd of [...commands, ...reads]) await client.command(cmd);
 		const sent = engine.requests.filter((request) => request.cmd !== "diagnostics");
 		assert.deepEqual(
 			sent.map((request) => request.raw.budgetMs),
-			[...commands.map(() => 14_000), ...reads.map(() => undefined)],
+			[...commands.map(() => 13_500), ...reads.map(() => undefined)],
 		);
 		for (const request of sent.slice(commands.length)) assert.equal("budgetMs" in request.raw, false);
 		// The caller's own timeout, in whole milliseconds and never negative.
 		for (const timeoutMs of [30_000.5, 500]) await client.command("actBatch", {}, { timeoutMs });
 		assert.deepEqual(
 			engine.requests.slice(-2).map((request) => request.raw.budgetMs),
-			[29_000, 0],
+			[28_500, 0],
 		);
 	});
 });

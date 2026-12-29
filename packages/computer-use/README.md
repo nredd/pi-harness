@@ -128,7 +128,8 @@ A refused host command surfaces as `WSL host helper command failed (<code>).`. T
 only when it is a plain identifier (lowercase letters, digits and `_`, at most 64 characters),
 otherwise as `unknown`; `app_blocked`, `foreground_required`, `root_stale`, `focus_not_acquired`, `target_not_editable` and
 `coordinate_blocked` add fixed guidance,
-as does a `look` for an image that fails with `capture_failed`, `internal_error` or `target_not_found` (its window may have been restored or raised; a menu never is, but gets the same text).
+as does a `look` for an image that fails with `capture_failed`, `internal_error`, `target_not_found` or
+`input_deadline_expired` (its window may have been restored or raised; a menu never is, but gets the same text).
 Neither the refusal's message nor the helper's stderr is surfaced, with one exception: when the helper exits because an
 input outcome is uncertain, the lost-reply error names the command, the error code, the helper source position
 where the error was raised and the step that made the outcome uncertain (e.g. where input was posted), from a
@@ -404,14 +405,16 @@ over 1 or a right or middle `button`):
   - The element is looked up once. Its identity, enabled and offscreen state, the window and shutdown are checked
     directly before every write; a write that fails is uncertain and nothing follows it.
 
-A request that can post or write carries `budgetMs`, the client's timeout less 1 s, which the helper counts on its
-own monotonic clock from reading the request. Past it the helper starts no element lookup, restore or raise, UIA write,
-scroll step or input unit, and releases of what it pressed still go out. It replies `input_deadline_expired`: plain
-when the action posted nothing, otherwise with what it posted (`evidence.deliveredUnits`, `unmovedScrollX`/`Y`). A
-batch keeps the steps that ran (`stoppedAt`); only `openBrowserLocation` cut short after typing ends as uncertain.
-What this cannot cover: a UIA call or input already handed to Windows may still take effect, an abort stops only the
-client's waiting, and a request the helper reads more than 1 s late gets a deadline that late. A helper built before
-`budgetMs` ignores it, and an older client sends none: both behave as before, with no deadline.
+A request that can post or write carries `budgetMs`, the client's timeout less 1.5 s, which the helper counts on
+its own monotonic clock from reading the request. Past it the helper starts no search for a target element, restore
+or raise, UIA write, scroll step or input unit, and releases of what it pressed still go out. It replies
+`input_deadline_expired`: plain when the action posted nothing, otherwise with what it posted
+(`evidence.deliveredUnits`, `unmovedScrollX`/`Y`). A batch keeps the steps that ran (`stoppedAt`). Two cases end as
+uncertain, without a reply: `openBrowserLocation` cut short after typing, and a foreground transition cut short after
+its Alt hint. What this cannot cover: a UIA call or input already handed to Windows may still take effect, an abort
+stops only the client's waiting, and a request the helper reads more than 1.5 s late gets a deadline that late. A
+helper built before `budgetMs` ignores it, and an older client sends none: both behave as before, with no deadline.
+The search for a target element also has its own 1.5 s bound after the tree walk, whatever the request.
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.

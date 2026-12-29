@@ -22,10 +22,10 @@ const HELPER_SETUP_TIMEOUT_MS = 60_000;
 const COMMAND_TIMEOUT_MS = 15_000;
 /**
  * How far ahead of the client's own timeout the helper's request deadline sits. Past it the helper posts and writes
- * nothing further; the margin covers a UIA call already in flight (500 ms), the closing root observation (300 ms)
- * and the reply's way back.
+ * nothing further; the margin covers a UIA call already in flight (500 ms), the closing root observation (a 300 ms
+ * settle window, 180 ms of re-reads and the listings) and the reply's way back.
  */
-export const WINDOWS_REQUEST_DEADLINE_MARGIN_MS = 1_000;
+export const WINDOWS_REQUEST_DEADLINE_MARGIN_MS = 1_500;
 /** Commands that invoke effect-time blocklist checks and require Windows input capabilities. */
 export const WINDOWS_INPUT_COMMANDS = new Set([
 	"look",

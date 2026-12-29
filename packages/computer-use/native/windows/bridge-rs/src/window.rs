@@ -2212,6 +2212,43 @@ mod unit_tests {
     }
 
     #[test]
+    fn a_deadline_that_passes_after_the_hint_is_uncertain() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let hinted = Rc::new(Cell::new(false));
+        let seen = hinted.clone();
+        let error = crate::deadline::within(
+            move || seen.get(),
+            || {
+                crate::input::with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+                    foreground_transition(
+                        true,
+                        ForegroundOps {
+                            pre_check: &mut || Ok(()),
+                            is_admitted: &mut || true,
+                            is_minimized: &mut || false,
+                            restore: &mut || {},
+                            is_foreground: &mut || false,
+                            set_foreground: &mut || {},
+                            attach_transfer: &mut || false,
+                            send_input_hint: &mut || {
+                                crate::input::tests::post_once()?;
+                                hinted.set(true);
+                                Ok(())
+                            },
+                            bring_to_top: &mut || panic!("raised past the deadline"),
+                            sleep: &mut |_| {},
+                        },
+                    )
+                })
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InputDeadlineExpired);
+        assert!(error.outcome_uncertain());
+    }
+
+    #[test]
     fn foreground_transition_failures_after_a_posted_hint_are_uncertain() {
         // Admission checks 6 and 7 follow the hint; `None` keeps the instance, so a
         // refused raise or a foreground that never arrives ends the transition.
