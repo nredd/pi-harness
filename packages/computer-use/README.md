@@ -415,6 +415,8 @@ its Alt hint. What this cannot cover: a UIA call or input already handed to Wind
 stops only the client's waiting, and a request the helper reads more than 1.5 s late gets a deadline that late. A
 helper built before `budgetMs` ignores it, and an older client sends none: both behave as before, with no deadline.
 The search for a target element also has its own 1.5 s bound after the tree walk, whatever the request.
+A `look` whose deadline has passed by the time it walks the tree can return an outline with no children and its root
+marked truncated (rendered `[truncated]`), while a scoped look in that state is refused with `input_deadline_expired`.
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
@@ -425,8 +427,9 @@ refuse physical input. Immediately before each cursor move, key-down or mouse in
 selected target and foreground owners and, for pointer input, the owner at the point; unreadable or blocked
 owners refuse with `app_blocked` without posting the unit. Matching is case-insensitive and exact on the
 basename; no path stripping or suffix synthesis is done to list entries. Cleanup releases owed after an
-attempted press bypass admission. A refusal after a previous physical post is uncertain: the helper stops
-without acknowledgement and must not be replayed. Windows can change focus or point ownership between the
+attempted press bypass admission. Except for the request deadline (see the `budgetMs` paragraph above), a refusal
+after a previous physical post is uncertain: the helper stops without acknowledgement and must not be replayed.
+Windows can change focus or point ownership between the
 query and the OS input call, including the point check before each press, drag start and wheel event; this is not atomic and does not guard against nonparticipating processes.
 
 Coordinate acts with `preserveFocus` require the target to already be foreground; the option never authorizes input into a background window.

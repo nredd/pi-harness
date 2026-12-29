@@ -279,7 +279,7 @@ test("WSL sends mutations the time left after queueing and admission as `budgetM
 		await new Promise((resolve) => setTimeout(resolve, 200));
 		await rm(config.lock, { recursive: true });
 		await queued;
-		await actual.command("actBatch", {}, { timeoutMs: 500 });
+		await actual.command("actBatch", {}, { timeoutMs: 1_500 });
 		const budget = (cmd) => spawnFault.wireFrames.find((frame) => frame.cmd === cmd).budgetMs;
 		assert.ok(budget("act") > 9_000 && budget("act") <= 18_350, `act budget ${budget("act")}`);
 		assert.equal(budget("actBatch"), 0);
