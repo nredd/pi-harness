@@ -1096,6 +1096,7 @@ mod native {
         let (_com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)
             .map_err(|message| before_delivery(message))?;
         ensure_actionable(&element).map_err(|message| before_delivery(message))?;
+        admit_lookup().map_err(|message| before_delivery(message))?;
         if let Some(pattern) = probe_pattern::<IUIAutomationInvokePattern>(
             &element,
             UIA_InvokePatternId,
@@ -1108,6 +1109,7 @@ mod native {
             }
             return Ok(PressResult::Invoked);
         }
+        admit_lookup().map_err(|message| before_delivery(message))?;
         if let Some(pattern) = probe_pattern::<IUIAutomationTogglePattern>(
             &element,
             UIA_TogglePatternId,
@@ -1128,6 +1130,7 @@ mod native {
             };
             return Ok(PressResult::Toggled(state));
         }
+        admit_lookup().map_err(|message| before_delivery(message))?;
         if let Some(pattern) = probe_pattern::<IUIAutomationSelectionItemPattern>(
             &element,
             UIA_SelectionItemPatternId,
@@ -1147,6 +1150,7 @@ mod native {
             };
             return Ok(PressResult::Selected(selected));
         }
+        admit_lookup().map_err(|message| before_delivery(message))?;
         if let Some(pattern) = probe_pattern::<IUIAutomationExpandCollapsePattern>(
             &element,
             UIA_ExpandCollapsePatternId,
@@ -1159,6 +1163,7 @@ mod native {
             }
             return Ok(PressResult::Expanded);
         }
+        admit_lookup().map_err(|message| before_delivery(message))?;
         if let Some(pattern) = probe_pattern::<IUIAutomationLegacyIAccessiblePattern>(
             &element,
             UIA_LegacyIAccessiblePatternId,
@@ -1192,7 +1197,6 @@ mod native {
         pattern_id: UIA_PATTERN_ID,
         availability: UIA_PROPERTY_ID,
     ) -> Result<Option<T>, ProtocolError> {
-        admit_lookup().map_err(|message| before_delivery(message))?;
         // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
         let value = unsafe { element.GetCurrentPropertyValue(availability) }
             .map_err(|error| before_delivery(format!("Pattern availability: {error}")))?;
@@ -1283,15 +1287,18 @@ mod native {
         let (_com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)
             .map_err(|message| before_delivery(message))?;
         ensure_actionable(&element).map_err(|message| before_delivery(message))?;
+        admit_lookup().map_err(|message| before_delivery(message))?;
         if let Some(pattern) = probe_pattern::<IUIAutomationValuePattern>(
             &element,
             UIA_ValuePatternId,
             UIA_IsValuePatternAvailablePropertyId,
         )? {
+            admit_lookup().map_err(|message| before_delivery(message))?;
             // SAFETY: pattern is an owned live COM interface on this initialized thread.
             let read_only = unsafe { pattern.CurrentIsReadOnly() }
                 .map_err(|error| before_delivery(format!("CurrentIsReadOnly: {error}")))?;
             crate::guard::admit_value_write(read_only.as_bool())?;
+            admit_lookup().map_err(|message| before_delivery(message))?;
             // SAFETY: element is a live owned COM interface on this initialized thread.
             let ctrl_type = unsafe { element.CurrentControlType() }
                 .map_err(|error| before_delivery(format!("CurrentControlType: {error}")))?;
@@ -1300,6 +1307,7 @@ mod native {
                 .map(super::control_type_to_role)
                 .unwrap_or("unknown")
                 == "unknown";
+            admit_lookup().map_err(|message| before_delivery(message))?;
             // SAFETY: element is a live owned COM interface on this initialized thread.
             let password = is_unknown_role
                 || unsafe { element.CurrentIsPassword() }
@@ -1632,6 +1640,7 @@ mod native {
         fn axis(&self, vertical: bool) -> Result<Option<ScrollAxis>, ProtocolError> {
             let read = || -> Result<Option<ScrollAxis>, ProtocolError> {
                 let pattern = &self.pattern;
+                admit_lookup().map_err(|message| before_delivery(message))?;
                 // SAFETY: owned live COM interface on this COM-initialized thread.
                 let scrollable = unsafe {
                     if vertical {
@@ -1644,6 +1653,7 @@ mod native {
                 if !scrollable.as_bool() {
                     return Ok(None);
                 }
+                admit_lookup().map_err(|message| before_delivery(message))?;
                 // SAFETY: as above.
                 let view_size = unsafe {
                     if vertical {
@@ -1653,6 +1663,7 @@ mod native {
                     }
                 }
                 .map_err(|e| before_delivery(format!("ViewSize: {e}")))?;
+                admit_lookup().map_err(|message| before_delivery(message))?;
                 // SAFETY: as above.
                 let percent = unsafe {
                     if vertical {
@@ -1662,6 +1673,7 @@ mod native {
                     }
                 }
                 .map_err(|e| before_delivery(format!("ScrollPercent: {e}")))?;
+                admit_lookup().map_err(|message| before_delivery(message))?;
                 // SAFETY: owned live element on this thread.
                 let rect = unsafe { self.element.CurrentBoundingRectangle() }
                     .map_err(|e| before_delivery(format!("BoundingRectangle: {e}")))?;
@@ -1680,11 +1692,13 @@ mod native {
         }
 
         fn check(&self) -> Result<(), ProtocolError> {
+            admit_lookup().map_err(|message| before_delivery(message))?;
             if runtime_id(&self.element).map_err(|message| before_delivery(message))?
                 != self.runtime_id
             {
                 return Err(before_delivery("Element reference is stale".to_owned()));
             }
+            admit_lookup().map_err(|message| before_delivery(message))?;
             ensure_observed_automation_id(&self.element, &self.automation_id)
                 .map_err(|message| before_delivery(message))?;
             ensure_actionable(&self.element).map_err(|message| before_delivery(message))?;
@@ -1742,6 +1756,7 @@ mod native {
         let (com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)
             .map_err(|message| before_delivery(message))?;
         ensure_actionable(&element).map_err(|message| before_delivery(message))?;
+        admit_lookup().map_err(|message| before_delivery(message))?;
         let pattern = probe_pattern::<IUIAutomationScrollPattern>(
             &element,
             UIA_ScrollPatternId,

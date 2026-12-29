@@ -27,12 +27,19 @@ pub fn expired() -> bool {
     EXPIRED.with_borrow(|expired| expired.as_ref().is_some_and(|expired| expired()))
 }
 
+/// The `input_deadline_expired` refusal.
+#[track_caller]
+pub fn refusal() -> ProtocolError {
+    ProtocolError::new(MESSAGE, ErrorCode::InputDeadlineExpired)
+}
+
 /// Refuse with `input_deadline_expired` past the deadline. Call it directly before
-/// every effect: a refusal means that effect did not happen.
+/// every effect: a refusal means that effect did not happen. Put it, or a lookup gate,
+/// only where its error reaches the reply unchanged.
 #[track_caller]
 pub fn check() -> Result<(), ProtocolError> {
     if expired() {
-        return Err(ProtocolError::new(MESSAGE, ErrorCode::InputDeadlineExpired));
+        return Err(refusal());
     }
     Ok(())
 }
