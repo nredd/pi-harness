@@ -42,6 +42,8 @@ Look for the originating spec, in this order:
 
 Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list.
 
+The `codebase-design` skill is always on the list too. Its file is `../codebase-design/SKILL.md` from this skill's folder; give reviewers the absolute path. List every repository-level script, workflow, action, setup module or other entry point the change adds, each with the owner's approval, quoted with its source, or `no approval found`.
+
 On top of whatever the repo documents, the `review-standards` role text carries the built-in 12-item Fowler **smell baseline** (_Refactoring_, ch.3, including unused config knobs and fallback branches under `Speculative Generality`). Two rules bind it:
 
 - **The repo overrides.** A documented repo standard always wins; where it endorses something the baseline would flag, suppress the smell.
@@ -72,7 +74,8 @@ For every invocation, record axis, mode, original base, review base, HEAD, ident
 
 Both axis prompts include the repository path, the selected mode, the full `Original base`, `Review base`, and `Reviewed HEAD` SHAs, and the selected mode's diff command and commit list from step 1.
 
-- **Standards prompt** (`Axis: Standards`): include the standards file paths/excerpts and any repo overrides found in step 3.
+- **Standards prompt** (`Axis: Standards`): include the standards file paths/excerpts, the `codebase-design` path, the list of new entry points and any repo overrides, all from step 3.
+- **Design critic prompt** (`review-coherence`): include the `codebase-design` path and the same list.
 - **Spec prompt** (`Axis: Spec`): include the spec text or issue details with clear line/section references.
 
 Always run the Spec review. When absence is verified in step 2, explicitly supply "No spec available." and the full SHAs so it returns the no-spec receipt. An unlocated spec without confirmation is not verified absence; ask before dispatch (a delegated worker asks its parent).

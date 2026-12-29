@@ -2492,6 +2492,62 @@ test("coding-like-redd drops tox, requires 100% branch coverage and covers TypeS
 	);
 });
 
+test("codebase-design is the only home of the design and repo tooling rules (#2109)", () => {
+	const skill = "skills/codebase-design/SKILL.md";
+	const review = "skills/code-review/SKILL.md";
+	assert.match(String(frontmatterOf(skill).frontmatter.description), /Read before the first edit to code/);
+	for (const [rel, heading, phrases] of [
+		[skill, "Smallest change", ["YAGNI", "shared root cause", "smallest diff"]],
+		[
+			skill,
+			"Repo tooling",
+			[
+				"people and CI run the same targets",
+				"Extend before adding",
+				"OS and version matrices live in the CI workflow",
+				"Get the owner's explicit approval before adding a repository-level script, workflow, action",
+				"A delegated worker asks its parent",
+				"Quote the approval in the PR",
+			],
+		],
+	] as const) {
+		const text = section(readText(rel), heading);
+		for (const phrase of phrases) assert.ok(text.includes(phrase), `${heading}: ${phrase}`);
+	}
+	// Reviewers get the file by path, because only Pi can preload a skill into a named agent.
+	const sources = subsection(readText(review), "3. Identify the standards sources");
+	assert.ok(sources.includes("`../codebase-design/SKILL.md`"));
+	assert.ok(sources.includes("`no approval found`"));
+	assert.equal(subsection(readText(review), REVIEW_STEP).split("`codebase-design` path").length, 3);
+	for (const agent of ["review-standards", "review-coherence"]) {
+		const text = readText(`agents/${agent}.md`);
+		assert.ok(text.includes("`codebase-design` file your prompt names"), agent);
+	}
+	assert.match(readText("agents/review-standards.md"), /`no approval found`[^\n]*`hard`/);
+	// A flat "you have no shell" made another harness's reviewer refuse to read the diff.
+	for (const agent of ["review-standards", "review-spec", "review-coherence", "critic"]) {
+		const text = readText(`agents/${agent}.md`);
+		assert.ok(text.includes("In Pi you have no shell"), agent);
+		assert.ok(text.includes("`git diff`, `git show` and `git log` through its shell"), agent);
+	}
+	const contract = readText("skills/shipping-contract/SKILL.md");
+	for (const trigger of ["Worker -> parent trigger", "Parent -> owner trigger"]) {
+		const rule = contract.split("\n").find((line) => line.includes(`**${trigger}:**`));
+		assert.match(rule ?? "", /an addition that needs the owner's approval/, trigger);
+	}
+	assert.ok(section(readText("skills/ship-issue/SKILL.md"), "3. Read the repo's rules").includes("`codebase-design`"));
+	// Copies that moved here must not come back.
+	const coding = readText("skills/coding-like-redd/SKILL.md");
+	assert.ok(!/coverage-check\.sh|Matrix testing/.test(coding));
+	assert.ok(coding.includes("--fail-uncovered-lines 0 --fail-uncovered-functions 0 --fail-uncovered-regions 0"));
+	assert.ok(!readText("agents/debugger.md").includes("root cause after tracing"));
+	assert.deepEqual(list(frontmatterOf("agents/debugger.md").frontmatter.skills), [
+		"diagnosing-bugs",
+		"coding-like-redd",
+		"codebase-design",
+	]);
+});
+
 test("two-tier Safety escalation keeps forward progress autonomous and gives parents structural authority", () => {
 	const contract = readText("skills/shipping-contract/SKILL.md");
 	const ship = readText("skills/ship-issue/SKILL.md");

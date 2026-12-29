@@ -69,6 +69,7 @@ parent creates the worktrees, and a lane worker uses the worktree, branch and ba
 - Root `CLAUDE.md` / `AGENTS.md`, plus any directory-scoped ones near the files you will touch
 - `Makefile` targets -- that is where the real gate is defined
 - `CONTRIBUTING.md`, `CHANGELOG.md` (does the repo keep one? Keep a Changelog format?)
+- The `codebase-design` skill, before the first edit: what to reuse, and which additions need the owner's approval
 
 Note the hard rules explicitly before writing code. They are the ones the reviewers will check
 against, and the ones that make a PR bounce. Typical shapes: no inline waivers (`noqa`,
