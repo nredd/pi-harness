@@ -12,6 +12,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 use crate::error::{ErrorCode, ProtocolError};
+use crate::guard::DrawnPopup;
 use crate::refs::{RefStore, WindowRef};
 use crate::window::WindowInstance;
 
@@ -50,7 +51,7 @@ use serde_json::json;
 ///
 /// # Returns
 ///
-/// A value of shape:
+/// The popups drawn over the image, which pointer input may land on, and a value of shape:
 /// ```json
 /// {
 ///   "target": "@w1",
@@ -70,7 +71,7 @@ pub fn screenshot(
     include_elements: bool,
     max_dimension: Option<u32>,
     expected_instance: WindowInstance,
-) -> Result<Value, ProtocolError> {
+) -> Result<(Value, Vec<DrawnPopup>), ProtocolError> {
     #[cfg(not(windows))]
     {
         let _ = store;
@@ -147,7 +148,7 @@ fn screenshot_impl(
     include_elements: bool,
     max_dimension: Option<u32>,
     expected_instance: WindowInstance,
-) -> Result<Value, ProtocolError> {
+) -> Result<(Value, Vec<DrawnPopup>), ProtocolError> {
     // 1. Look up the window handle.
     let native = store.get_window(target_ref).ok_or_else(|| {
         ProtocolError::new(
@@ -347,7 +348,6 @@ fn screenshot_impl(
             "imageFormat": "png",
             "imageBase64": png_base64,
         },
-        "popups": popups,
         "warnings": warnings,
     });
 
@@ -363,7 +363,7 @@ fn screenshot_impl(
         }
     }
 
-    crate::window::ensure_instance(native.raw(), expected_instance, Ok(result))
+    crate::window::ensure_instance(native.raw(), expected_instance, Ok((result, popups)))
 }
 
 #[cfg(windows)]
@@ -380,11 +380,7 @@ fn fingerprint(bits: &[u8]) -> u64 {
 /// that cannot be rendered, lies outside the frame, has a blocked executable, changes while
 /// rendering or has no verifiable instance is left out.
 #[cfg(windows)]
-fn composite_popups(
-    hwnd: isize,
-    frame: &mut [u8],
-    rect: (i32, i32, i32, i32),
-) -> Vec<crate::guard::DrawnPopup> {
+fn composite_popups(hwnd: isize, frame: &mut [u8], rect: (i32, i32, i32, i32)) -> Vec<DrawnPopup> {
     let (x, y, width, height) = rect;
     let mut drawn = Vec::new();
     for popup in crate::window::owned_popups(hwnd) {
@@ -416,7 +412,7 @@ fn composite_popups(
             ),
         );
         if painted.iter().any(|&byte| byte != 0) {
-            drawn.push(crate::guard::DrawnPopup { place, painted });
+            drawn.push(DrawnPopup { place, painted });
         }
     }
     drawn

@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use crate::error::{ErrorCode, ProtocolError};
+#[cfg(windows)]
+use crate::guard::{is_dialog, root_kind, RootKind};
 use crate::refs::RefStore;
 
 #[cfg(windows)]
@@ -111,7 +113,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SetForegroundWindow, SetPropW,
     EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_SYSTEM_FOREGROUND, GA_ROOT,
     GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, MSG, WINEVENT_OUTOFCONTEXT,
-    WS_EX_DLGMODALFRAME,
 };
 
 #[cfg(windows)]
@@ -269,27 +270,19 @@ unsafe extern "system" fn root_event_callback(
     }
 }
 
-/// Whether a window of this class and extended style is a dialog.
+/// `root_kind` of the live window `hwnd`.
 #[cfg(windows)]
-fn is_dialog(class: &str, ex_style: u32) -> bool {
-    class == "#32770" || ex_style & WS_EX_DLGMODALFRAME.0 != 0
+unsafe fn window_kind(hwnd: HWND, class: &str, ex_style: u32) -> RootKind {
+    let owned = GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| !owner.0.is_null());
+    root_kind(class, ex_style, owned)
 }
 
 #[cfg(windows)]
 unsafe fn event_root_payload(hwnd: HWND, pid: u32) -> Value {
     let class_name = get_window_class(hwnd);
     let title = get_window_title(hwnd);
-    let owner = GetWindow(hwnd, GW_OWNER).ok();
-    let kind = if class_name == "#32768" {
-        "menu"
-    } else if class_name == "#32770" {
-        "dialog"
-    } else if owner.map(|owner| !owner.0.is_null()).unwrap_or(false) {
-        "popover"
-    } else {
-        "window"
-    };
     let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    let kind = window_kind(hwnd, &class_name, ex_style);
     json!({
         "kind": kind,
         "title": title,
@@ -580,18 +573,13 @@ unsafe fn read_listed_window(
         1.0
     };
     let wref = store.insert_window(NativeHandle::new(hwnd.0 as isize), generation);
-    let owner = GetWindow(hwnd, GW_OWNER).ok();
-    let kind = if class_name == "#32768" {
-        "menu"
-    } else if class_name == "#32770" {
-        "dialog"
-    } else if owner.map(|hwnd| !hwnd.0.is_null()).unwrap_or(false) {
-        "popover"
-    } else {
-        "window"
-    };
-    let role = if kind == "menu" { "Menu" } else { "Window" };
     let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    let kind = window_kind(hwnd, &class_name, ex_style);
+    let role = if kind == RootKind::Menu {
+        "Menu"
+    } else {
+        "Window"
+    };
     let is_modal = is_dialog(&class_name, ex_style);
 
     WindowRead::Entry {
@@ -855,7 +843,7 @@ pub const INSTANCE_PROPERTY: windows::core::PCWSTR =
 /// One live window instance: its owning PID, that process's creation time and the
 /// helper's instance tag. Equal HWND and PID values with a different tag or process
 /// creation time are a different window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowInstance {
     pub pid: u64,
     pub process_started: u64,

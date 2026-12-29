@@ -670,7 +670,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     if !is_outline_only {
         let wref = windows_bridge::refs::WindowRef::parse(&root_ref)
             .ok_or_else(|| invalid(format!("Invalid root ref '{root_ref}'")))?;
-        let shot = with_physical_input(|| {
+        let (shot, drawn) = with_physical_input(|| {
             // Rechecked after the lease wait, before foreground capture may restore or raise.
             window::validated_instance_bounds(root_hwnd, instance)?;
             capture::screenshot(
@@ -681,7 +681,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
                 instance,
             )
         })?;
-        popups = drawn_popups(&shot)?;
+        popups = drawn;
         if let Some(capture) = shot.get("capture") {
             fx = number_at(capture, "x", fx);
             fy = number_at(capture, "y", fy);
@@ -836,16 +836,6 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
 /// look's image and drawn popups, which a new image would not match.
 fn look_captures(kind: &str, include_image: bool, scoped: bool) -> bool {
     kind != "menu" && include_image && !scoped
-}
-
-/// The popups the capture drew. An unreadable list fails the look: an empty one would
-/// say the image painted none, and admit the window under a popup that has closed.
-fn drawn_popups(shot: &Value) -> Result<Vec<windows_bridge::guard::DrawnPopup>, ProtocolError> {
-    shot.get("popups")
-        .and_then(|popups| serde::Deserialize::deserialize(popups).ok())
-        .ok_or_else(|| {
-            ProtocolError::new("Capture popup list is unreadable", ErrorCode::CaptureFailed)
-        })
 }
 
 const PROTECTED_LABEL: &str = "[protected]";
@@ -1711,13 +1701,16 @@ fn stops_batch(step: &Value) -> bool {
     step.get("outcome").and_then(Value::as_str) == Some("didnt") || step.get("error").is_some()
 }
 
-/// `ScrollPattern` line steps for a delta in pixels. The pattern has no pixel unit:
-/// a wheel notch is what Windows scrolls as three lines by default.
+/// Lines one wheel notch scrolls under the Windows default.
+const LINES_PER_NOTCH: f64 = 3.0;
+
+/// `ScrollPattern` line steps for a delta in pixels. The pattern has no pixel unit, so
+/// the delta counts as its wheel notches, in lines.
 fn scroll_steps(pixels: f64) -> u32 {
     if pixels == 0.0 {
         return 0;
     }
-    ((input::scroll_notches(pixels).abs() * 3.0).round() as u32).max(1)
+    ((input::scroll_notches(pixels).abs() * LINES_PER_NOTCH).round() as u32).max(1)
 }
 
 /// Step the `ScrollPattern` once per line of the delta until done or past the request
@@ -2721,23 +2714,6 @@ mod tests {
         assert!(!look_captures("window", true, true));
         assert!(!look_captures("window", false, false));
         assert!(!look_captures("menu", true, false));
-    }
-
-    #[test]
-    fn an_unreadable_popup_list_fails_the_look() {
-        assert!(drawn_popups(&json!({"popups": []})).unwrap().is_empty());
-        let popup = json!({"place": {"hwnd": 2, "instance": {"pid": 1, "process_started": 1, "token": 1},
-            "rect": [0, 0, 1, 1]}, "painted": [1]});
-        assert_eq!(drawn_popups(&json!({"popups": [popup]})).unwrap().len(), 1);
-        for shot in [
-            json!({}),
-            json!({"popups": null}),
-            json!({"popups": [2]}),
-            json!({"popups": [{"painted": [1]}]}),
-        ] {
-            let error = drawn_popups(&shot).unwrap_err();
-            assert_eq!(error.code, ErrorCode::CaptureFailed, "{shot}");
-        }
     }
 
     #[test]

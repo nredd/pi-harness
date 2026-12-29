@@ -3835,8 +3835,8 @@ The TypeScript Windows backend is intentionally stateless. It forwards root-fore
 Windows roots are top-level HWNDs:
 
 - `#32768` class => `kind: "menu"`
-- `#32770` class => `kind: "dialog"`
-- owned popups => `kind: "popover"`
+- `#32770` class, or a window with an owner and `WS_EX_DLGMODALFRAME` => `kind: "dialog"`
+- other windows with an owner => `kind: "popover"`
 - other HWNDs => `kind: "window"`
 
 The helper declares per-monitor-v2 DPI awareness at startup and reports `scaleFactor = GetDpiForWindow(hwnd) / 96`.
