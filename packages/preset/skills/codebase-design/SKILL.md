@@ -22,7 +22,7 @@ A repo's tooling is one deep module. The Makefile, or the task runner the repo a
 - Define each check once. OS and version matrices live in the CI workflow, and every cell runs the same target
 - Tooling for one package lives in that package
 - A script that only wraps or checks another script fails the deletion test
-- Get the owner's explicit approval before adding a repository-level script, workflow, action, setup module or other entry point. Everything is repository-level except the inside of one package in a multi-package repo. Say what you tried to extend and why it doesn't fit. The owner's own request, or a plan the owner approved, is approval if it names the addition. Make targets and edits to existing files need none. A delegated worker asks its parent. Until the answer comes, finish the rest without it. Quote the approval in the PR
+- Get the owner's explicit approval before adding a repository-level script, workflow, action, setup module or other entry point. Everything is repository-level except what serves one package of a multi-package repo and lives in it. Say what you tried to extend and why it doesn't fit. The owner's own request, or a plan the owner approved, is approval if it names the addition. Make targets and edits to existing files need none. A delegated worker asks its parent. Until the answer comes, finish the rest without it. Quote the approval in the PR
 
 ## Deep modules
 

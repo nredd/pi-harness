@@ -2499,7 +2499,7 @@ test("codebase-design is the only home of the design and repo tooling rules (#21
 	const approval = "Get the owner's explicit approval before adding a repository-level script, workflow, action";
 	assert.ok(section(skill, "Repo tooling").includes(approval));
 	// A repo that is itself one package gets no exemption.
-	const scope = "Everything is repository-level except the inside of one package in a multi-package repo";
+	const scope = "Everything is repository-level except what serves one package of a multi-package repo and lives in it";
 	assert.ok(section(skill, "Repo tooling").includes(scope));
 	// Reviewers get the file by path, because only Pi can preload a skill into a named agent.
 	const review = readText("skills/code-review/SKILL.md");
