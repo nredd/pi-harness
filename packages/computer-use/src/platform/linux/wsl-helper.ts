@@ -11,6 +11,7 @@ import {
 	validateWslHostConfig,
 	verifyWslHelperExecutable,
 	WINDOWS_HELPER_PROTOCOL_VERSION,
+	WINDOWS_READ_ONLY_COMMANDS,
 	WslHelperContractError,
 } from "../helper-contract.mjs";
 import { replyLost } from "../reply-lost.ts";
@@ -24,7 +25,6 @@ const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_PENDING = 32;
 const MAX_TIMEOUT_MS = 120_000;
-const READ_ONLY_COMMANDS = new Set(["diagnostics", "listRoots", "uiaReadText", "uiaWaitFor"]);
 /** The error for an acknowledged host refusal; `helperRefused` lets `act_ui` keep the steps that already ran. */
 function helperRefusal(hostCode: string, mayHaveRaised: boolean): Error & { code: string; helperRefused: true } {
 	const code = renderedErrorCode(hostCode);
@@ -243,7 +243,7 @@ export class WslHelperClient implements WindowsHelperTransport {
 		options?: { timeoutMs?: number; signal?: AbortSignal },
 	): Promise<T> {
 		this.check(options?.signal);
-		const readOnly = READ_ONLY_COMMANDS.has(cmd);
+		const readOnly = WINDOWS_READ_ONLY_COMMANDS.has(cmd);
 		if (!readOnly && this.compatible && !this.hasEffectTimeBlocklist) throw new WslMutationUnavailableError();
 		const rawTimeoutMs = options?.timeoutMs ?? 15_000;
 		if (!Number.isFinite(rawTimeoutMs) || rawTimeoutMs < 1)

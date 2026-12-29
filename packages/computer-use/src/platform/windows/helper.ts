@@ -12,6 +12,7 @@ import {
 	WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
 	WINDOWS_HELPER_PROTOCOL_VERSION,
 	WINDOWS_LIVE_TARGET_CAPABILITY,
+	WINDOWS_READ_ONLY_COMMANDS,
 	WINDOWS_REQUEST_DEADLINE_CAPABILITY,
 	WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
 } from "../helper-contract.mjs";
@@ -29,15 +30,6 @@ const COMMAND_TIMEOUT_MS = 15_000;
  * ancestry walks, so a slow provider there can still end as a lost reply.
  */
 export const WINDOWS_REQUEST_DEADLINE_MARGIN_MS = 1_500;
-/** Commands that invoke effect-time blocklist checks and require Windows input capabilities. */
-export const WINDOWS_INPUT_COMMANDS = new Set([
-	"look",
-	"screenshot",
-	"focusWindow",
-	"act",
-	"actBatch",
-	"openBrowserLocation",
-]);
 
 export {
 	WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
@@ -303,7 +295,9 @@ export class WindowsHelperClient {
 		const child = await this.process(signal);
 		// ...and so does one aborted while the install check or helper start was in flight.
 		throwIfAborted(signal);
-		if (WINDOWS_INPUT_COMMANDS.has(cmd)) {
+		// Read-only is the listed set, so a command added without a thought for it gets every guard.
+		const readOnly = WINDOWS_READ_ONLY_COMMANDS.has(cmd);
+		if (!readOnly) {
 			await this.requireInputCapabilities(child, signal);
 			throwIfAborted(signal);
 			if (this.child !== child || child.exitCode !== null || child.killed) {
@@ -311,10 +305,8 @@ export class WindowsHelperClient {
 			}
 		}
 		const id = randomUUID();
-		const requestArgs = WINDOWS_INPUT_COMMANDS.has(cmd)
-			? { ...args, blockedApps: effectiveWindowsBlockedApps() }
-			: args;
-		const budgetMs = WINDOWS_INPUT_COMMANDS.has(cmd) ? windowsRequestBudgetMs(timeoutMs) : undefined;
+		const requestArgs = readOnly ? args : { ...args, blockedApps: effectiveWindowsBlockedApps() };
+		const budgetMs = readOnly ? undefined : windowsRequestBudgetMs(timeoutMs);
 		return await new Promise<T>((resolve, reject) => {
 			// Every completion path owns the same cleanup, including abort and failed writes.
 			const cleanup = () => {

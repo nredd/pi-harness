@@ -398,22 +398,40 @@ fn extract_id(line: &str) -> Option<String> {
         .and_then(|v| v.get("id")?.as_str().map(String::from))
 }
 
+/// The commands that cannot post, raise or write. Every other one, known or not, is refused
+/// without a request deadline: it could act after the client reported its reply lost.
+const READ_ONLY_COMMANDS: [&str; 7] = [
+    "diagnostics",
+    "listRoots",
+    "listWindows",
+    "uiaReadText",
+    "axReadText",
+    "uiaWaitFor",
+    "axWaitFor",
+];
+
 fn handle_request(request: &Request, received: Instant) -> Response {
     if request.protocol_version != PROTOCOL_VERSION {
         return Response::err(&request.id, ProtocolError::new(format!("Unsupported Windows helper protocol {}; expected {}. Restart Pi to use the installed helper.", request.protocol_version, PROTOCOL_VERSION), ErrorCode::InvalidRequest));
     }
 
     let by = request.deadline(received);
+    if by.is_none() && !READ_ONLY_COMMANDS.contains(&request.cmd.as_str()) {
+        return Response::err(
+            &request.id,
+            invalid("This command requires a valid `budgetMs`"),
+        );
+    }
     let run = || match request.cmd.as_str() {
         "diagnostics" => diagnostics(),
         "listRoots" | "listWindows" => handle_list_roots(&request.args),
-        "look" | "screenshot" => under_deadline(by, || handle_look(&request.args)),
-        "focusWindow" => under_deadline(by, || handle_focus_window(&request.args)),
-        "act" => under_deadline(by, || handle_act(&request.args)),
-        "actBatch" => under_deadline(by, || handle_act_batch(&request.args)),
+        "look" | "screenshot" => handle_look(&request.args),
+        "focusWindow" => handle_focus_window(&request.args),
+        "act" => handle_act(&request.args),
+        "actBatch" => handle_act_batch(&request.args),
         "uiaReadText" | "axReadText" => handle_read_text(&request.args),
         "uiaWaitFor" | "axWaitFor" => handle_wait_for(&request.args),
-        "openBrowserLocation" => under_deadline(by, || handle_open_browser_location(&request.args)),
+        "openBrowserLocation" => handle_open_browser_location(&request.args),
         other => Err(ProtocolError::new(
             format!("Unknown command '{other}'"),
             ErrorCode::UnsupportedCommand,
@@ -428,18 +446,6 @@ fn handle_request(request: &Request, received: Instant) -> Response {
         Ok(value) => Response::ok(&request.id, value),
         Err(error) => Response::err(&request.id, error),
     }
-}
-
-/// Run a command that can post, raise or write only when the request carries a
-/// deadline: without one it could act after the client reported its reply lost.
-fn under_deadline(
-    by: Option<Instant>,
-    work: impl FnOnce() -> Result<Value, ProtocolError>,
-) -> Result<Value, ProtocolError> {
-    if by.is_none() {
-        return Err(invalid("This command requires a valid `budgetMs`"));
-    }
-    work()
 }
 
 fn diagnostics() -> Result<Value, ProtocolError> {
@@ -3408,50 +3414,42 @@ mod tests {
 
     #[test]
     fn only_commands_that_cannot_post_or_write_run_without_a_deadline() {
-        let reply = |cmd: &str, budget_ms| {
-            handle_request(
-                &Request {
-                    protocol_version: PROTOCOL_VERSION,
-                    id: "1".to_owned(),
-                    cmd: cmd.to_owned(),
-                    args: json!({}),
-                    budget_ms,
-                },
-                Instant::now(),
-            )
+        let refused = |cmd: &str, budget_ms| {
+            let request = Request {
+                protocol_version: PROTOCOL_VERSION,
+                id: "1".to_owned(),
+                cmd: cmd.to_owned(),
+                args: json!({}),
+                budget_ms,
+            };
+            handle_request(&request, Instant::now())
+                .error
+                .filter(|error| error.message == "This command requires a valid `budgetMs`")
+                .inspect(|error| {
+                    assert_eq!(error.code, ErrorCode::InvalidRequest, "{cmd}");
+                    assert!(!error.outcome_uncertain(), "{cmd}");
+                })
+                .is_some()
         };
-        let missing = "This command requires a valid `budgetMs`";
-        for cmd in [
-            "look",
-            "screenshot",
-            "focusWindow",
-            "act",
-            "actBatch",
-            "openBrowserLocation",
-        ] {
-            let error = reply(cmd, None).error.unwrap();
-            assert_eq!(error.code, ErrorCode::InvalidRequest, "{cmd}");
-            assert_eq!(error.message, missing, "{cmd}");
-            assert!(!error.outcome_uncertain(), "{cmd}");
-            let bounded = reply(cmd, Some(60_000)).error;
-            assert_ne!(bounded.map(|error| error.message).as_deref(), Some(missing));
+        // Every name the dispatch matches, read from its source.
+        let arms = include_str!("main.rs")
+            .split_once("match request.cmd.as_str() {")
+            .and_then(|(_, rest)| rest.split_once("other =>"))
+            .expect("the command dispatch")
+            .0;
+        let dispatched: Vec<&str> = arms
+            .lines()
+            .filter_map(|line| line.split_once("=>"))
+            .flat_map(|(names, _)| names.split('"').skip(1).step_by(2))
+            .collect();
+        for cmd in READ_ONLY_COMMANDS {
+            assert!(dispatched.contains(&cmd), "{cmd} is not dispatched");
         }
-        for cmd in [
-            "diagnostics",
-            "listRoots",
-            "listWindows",
-            "uiaReadText",
-            "axReadText",
-            "uiaWaitFor",
-            "axWaitFor",
-            "unknown",
-        ] {
-            let error = reply(cmd, None).error;
-            assert_ne!(
-                error.map(|error| error.message).as_deref(),
-                Some(missing),
-                "{cmd}"
-            );
+        assert!(dispatched.len() > READ_ONLY_COMMANDS.len());
+        for cmd in dispatched.into_iter().chain(["madeUpCommand"]) {
+            let read_only = READ_ONLY_COMMANDS.contains(&cmd);
+            assert_eq!(refused(cmd, None), !read_only, "{cmd}");
+            assert!(!refused(cmd, Some(60_000)), "{cmd}");
         }
     }
 

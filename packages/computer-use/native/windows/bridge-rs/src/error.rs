@@ -48,14 +48,6 @@ pub enum ErrorCode {
     InputDeadlineExpired,
 }
 
-impl ErrorCode {
-    /// Whether every step that would rewrite a failure into its own refusal must pass this
-    /// one on unchanged: it says why nothing more was done, not what that step found.
-    pub fn passes_unchanged(self) -> bool {
-        matches!(self, ErrorCode::InputDeadlineExpired)
-    }
-}
-
 impl fmt::Display for ErrorCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let s = match self {
@@ -130,6 +122,16 @@ impl ProtocolError {
     /// Whether acknowledging this error would lose uncertain-input ownership.
     pub fn outcome_uncertain(&self) -> bool {
         self.uncertain_at.is_some()
+    }
+
+    /// Let a step turn this failure into its own outcome with `f`, unless every step must pass
+    /// it on unchanged, which comes back as `Err`: a passed request deadline says why nothing
+    /// more was done, not what the step found.
+    pub fn rewrite<T>(self, f: impl FnOnce(Self) -> Result<T, Self>) -> Result<T, Self> {
+        if self.code == ErrorCode::InputDeadlineExpired {
+            return Err(self);
+        }
+        f(self)
     }
 
     /// The stderr line the helper writes before it exits instead of replying to `command`.

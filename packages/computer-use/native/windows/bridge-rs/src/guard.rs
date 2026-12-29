@@ -150,7 +150,7 @@ pub fn deliver_path<T>(
 }
 
 /// Move focus and read it back. No input has been posted yet, so every failure is a
-/// plain refusal: `root_stale` keeps its code, what `passes_unchanged` is left as it is,
+/// plain refusal: `root_stale` keeps its code, what `rewrite` keeps is left as it is,
 /// anything else is `focus_not_acquired`.
 pub fn deliver_focus(
     set: impl FnOnce() -> Result<(), ProtocolError>,
@@ -162,10 +162,15 @@ pub fn deliver_focus(
             code,
         )
     };
-    let failed = |error: ProtocolError| match error.code {
-        code if code.passes_unchanged() => error,
-        ErrorCode::RootStale => refusal(&error.message, ErrorCode::RootStale),
-        _ => refusal(&error.message, ErrorCode::FocusNotAcquired),
+    let failed = |error: ProtocolError| {
+        let rewritten = error.rewrite(|error| {
+            Ok(match error.code {
+                ErrorCode::RootStale => refusal(&error.message, ErrorCode::RootStale),
+                _ => refusal(&error.message, ErrorCode::FocusNotAcquired),
+            })
+        });
+        let (Ok(error) | Err(error)) = rewritten;
+        error
     };
     set().map_err(failed)?;
     if !verify().map_err(failed)? {
@@ -184,18 +189,16 @@ pub type ReadOnlySignals = (Option<bool>, Option<Option<bool>>);
 /// signal from either query refuses, and so does a failed query: input is never posted
 /// on a guess. `value` is `None` without a ValuePattern; `text` is `None` without a
 /// TextPattern, `Some(None)` when it reports no flag. A query failure that
-/// `passes_unchanged` is returned, not read as read-only.
+/// `ProtocolError::rewrite` keeps is returned, not read as read-only.
 pub fn writable_signals(
     value: Result<Option<bool>, ProtocolError>,
     text: Result<Option<Option<bool>>, ProtocolError>,
 ) -> Result<Option<ReadOnlySignals>, ProtocolError> {
-    let failures = [value.as_ref().err(), text.as_ref().err()];
-    if let Some(refusal) = failures
+    for failure in [value.as_ref().err(), text.as_ref().err()]
         .into_iter()
         .flatten()
-        .find(|error| error.code.passes_unchanged())
     {
-        return Err(refusal.clone());
+        failure.clone().rewrite(|_| Ok(()))?;
     }
     let (Ok(value), Ok(text)) = (value, text) else {
         return Ok(None);
@@ -268,13 +271,16 @@ impl FocusedWindow {
 }
 
 /// Map a failed focus query made before any input was posted: `root_stale` and what
-/// `passes_unchanged` keep their code, anything else is `focus_not_acquired`.
+/// `rewrite` keeps keep their code, anything else is `focus_not_acquired`.
 pub fn focus_refusal(error: ProtocolError) -> ProtocolError {
-    match error.code {
-        ErrorCode::RootStale => error,
-        code if code.passes_unchanged() => error,
-        _ => ProtocolError::new(error.message, ErrorCode::FocusNotAcquired),
-    }
+    let rewritten = error.rewrite(|error| {
+        Ok(match error.code {
+            ErrorCode::RootStale => error,
+            _ => ProtocolError::new(error.message, ErrorCode::FocusNotAcquired),
+        })
+    });
+    let (Ok(error) | Err(error)) = rewritten;
+    error
 }
 
 /// Whether `target` is a control that can take focus only for itself: not the window
@@ -290,22 +296,21 @@ pub fn leaf_control(
 /// Whether focus is known to be inside the target already. When that read fails, only a
 /// `leaf` target goes on to `SetFocus`: on the window root or a container it could take
 /// focus from the child that has it, so those refuse. `root_stale` and what
-/// `passes_unchanged` always refuse.
+/// `ProtocolError::rewrite` keeps always refuse.
 pub fn already_focused(
     probe: Result<bool, ProtocolError>,
     leaf: impl FnOnce() -> Result<bool, ProtocolError>,
 ) -> Result<bool, ProtocolError> {
-    match probe {
-        Err(error) if error.code == ErrorCode::RootStale || error.code.passes_unchanged() => {
-            Err(error)
-        }
-        Err(error) => match leaf() {
-            Ok(true) => Ok(false),
-            Ok(false) => Err(focus_refusal(error)),
-            Err(unknown) => Err(focus_refusal(unknown)),
-        },
-        probe => probe,
-    }
+    probe.or_else(|error| {
+        error.rewrite(|error| match error.code {
+            ErrorCode::RootStale => Err(error),
+            _ => match leaf() {
+                Ok(true) => Ok(false),
+                Ok(false) => Err(focus_refusal(error)),
+                Err(unknown) => Err(focus_refusal(unknown)),
+            },
+        })
+    })
 }
 
 /// What `GUITHREADINFO` says about the foreground thread.

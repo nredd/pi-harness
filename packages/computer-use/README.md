@@ -388,7 +388,8 @@ over 1 or a right or middle `button`):
   (`evidence.postedWheel` reports the wheel data).
 - The wheel data is posted one notch per event, vertical axis first and the remainder of an axis last, at most 100
   events per axis. The target must still own the point before each event; before each event after the first, the
-  pointer must also still be there, the helper not be shutting down and less than 2 s have passed. A scroll stopped
+  pointer must also still be there, the helper not be shutting down and less than 2 s have passed (so that one scroll does
+  not hold the pointer and the input lease past the five seconds another session waits for it). A scroll stopped
   short reports what it posted and [what is left](#scroll-deltas), with `occluded_target`, `coordinate_blocked` (the
   pointer moved) or `input_deadline_expired`. A replaced window or a shutdown between events ends the act as
   uncertain.
@@ -419,9 +420,10 @@ or raise, UIA write, scroll step or input unit, and releases of what it pressed 
 uncertain, without a reply: `openBrowserLocation` cut short after typing, and a foreground transition cut short after
 its Alt hint. What this cannot cover: a UIA call or input already handed to Windows may still take effect, an abort
 stops only the client's waiting, and a request the helper reads more than 1.5 s late gets a deadline that late.
-Nothing posts or writes without a deadline. The helper refuses `look`, `screenshot`, `focusWindow`, `act`,
-`actBatch` and `openBrowserLocation` with `invalid_request` when `budgetMs` is missing or unusable, so an older
-client's commands are refused; reads need none. It advertises `request-deadline-v1`, and both clients refuse a
+Nothing posts or writes without a deadline: every command except the read-only ones (`diagnostics`,
+`listRoots`/`listWindows`, `uiaReadText`/`axReadText`, `uiaWaitFor`/`axWaitFor`) needs a budget. The helper refuses
+any other, an unknown one too, with `invalid_request` when `budgetMs` is missing or unusable, so an older client can
+only read. It advertises `request-deadline-v1`, and both clients refuse a
 helper without it: the native one sends none of those commands (`helper_capability_missing`; rebuild with
 `npm run build:windows`, then restart Pi: setup reinstalls a `prebuilt/windows/windows-bridge.exe` as it finds it, so a
 stale one must be rebuilt or removed), the WSL one sends nothing but `diagnostics` and closes (provision the helper
@@ -433,7 +435,7 @@ marked truncated (rendered `[truncated]`), while a scoped look in that state is 
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
-Before sending `look`, `screenshot`, `focusWindow`, `act`, `actBatch`, or `openBrowserLocation`, a client
+Before sending any command but the [read-only ones](#windows-native-helper-safety), a client
 must require `fail-closed-live-target-v1`, `request-deadline-v1` and `effect-time-blocklist-v1` from the same helper process (and WSL hosts also require `read-only-session-diagnostics-v1` via `assertWslHostDiagnostics`) and attach `args.blockedApps: string[]` with
 its effective Windows executable basenames, including mandatory entries. Missing, empty or malformed lists
 refuse physical input. Immediately before each cursor move, key-down or mouse input, the helper checks the

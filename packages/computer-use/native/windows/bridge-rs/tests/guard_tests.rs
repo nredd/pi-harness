@@ -198,8 +198,9 @@ fn guard_rewriters_pass_a_deadline_refusal_on_unchanged() {
     };
     let refusal = || windows_bridge::deadline::within(|| true, windows_bridge::deadline::check);
     let deadline = refusal().unwrap_err();
-    assert!(ErrorCode::InputDeadlineExpired.passes_unchanged());
-    assert!(!ErrorCode::RootStale.passes_unchanged());
+    let reworded = |code| ProtocolError::new("x", code).rewrite(|_| Ok::<_, ProtocolError>(()));
+    assert!(reworded(ErrorCode::InputDeadlineExpired).is_err());
+    assert!(reworded(ErrorCode::RootStale).is_ok());
     let failed = || ProtocolError::new("query failed", ErrorCode::InternalError);
     let passed_on = |result: ProtocolError| assert_eq!(result, deadline);
 

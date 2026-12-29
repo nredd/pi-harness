@@ -35,7 +35,7 @@ pub fn refusal() -> ProtocolError {
 
 /// Refuse with `input_deadline_expired` past the deadline. Call it directly before
 /// every effect: a refusal means that effect did not happen. A step that rewrites errors
-/// keeps this one (`ErrorCode::passes_unchanged`).
+/// keeps this one (`ProtocolError::rewrite`).
 #[track_caller]
 pub fn check() -> Result<(), ProtocolError> {
     if expired() {

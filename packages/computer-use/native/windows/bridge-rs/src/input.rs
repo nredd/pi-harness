@@ -617,7 +617,9 @@ mod delivery {
     /// grace so a held button is still released. Long paths pause less per vertex.
     const DRAG_PACE_BUDGET_MS: u64 = 1_000;
 
-    /// Longest one pointer scroll keeps posting wheel events.
+    /// Longest one pointer scroll keeps posting wheel events, so that it does not hold the
+    /// user's pointer and the input lease past the five seconds another session waits for
+    /// that lease, which the request deadline alone would allow.
     const SCROLL_BUDGET_MS: u64 = 2_000;
 
     /// Pause before each later press of a multi-click, so a window the previous press

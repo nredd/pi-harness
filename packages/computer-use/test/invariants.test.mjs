@@ -363,7 +363,7 @@ test("INV-14 native batches settle once", () => {
 		"macOS helper does not defer per-step root deltas",
 	);
 	assert(
-		windows.includes('"actBatch" => under_deadline(by, || handle_act_batch') && windows.includes("deferRootDelta"),
+		windows.includes('"actBatch" => handle_act_batch') && windows.includes("deferRootDelta"),
 		"Windows helper does not defer per-step root deltas",
 	);
 	assert(

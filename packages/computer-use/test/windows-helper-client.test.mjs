@@ -77,6 +77,17 @@ describe("Windows physical-input admission", () => {
 		});
 	}
 
+	test("treats a command it does not list as read-only like input", async () => {
+		const { client, engine } = await clientFor({ madeUpCommand: ok(1) });
+		await client.command("madeUpCommand");
+		assert.deepEqual(
+			engine.requests.map((request) => request.cmd),
+			["diagnostics", "madeUpCommand"],
+		);
+		assert.equal(engine.requests[1].raw.budgetMs, 13_500);
+		assert.ok(Array.isArray(engine.requests[1].args.blockedApps));
+	});
+
 	for (const diagnostics of [null, "invalid", {}]) {
 		test(`refuses malformed diagnostics ${JSON.stringify(diagnostics)}`, async () => {
 			const { client, engine } = await clientFor({ diagnostics: ok(diagnostics), act: ok() });
@@ -182,14 +193,14 @@ describe("Windows helper post-write cancellation (#750)", () => {
 		"serialize",
 	]) {
 		test(`${completion} removes the command abort listener and timer`, async () => {
-			const { client, children, engine } = await clientFor({ warm: ok(), request: silent() });
-			await client.command("warm");
+			const { client, children, engine } = await clientFor({ listRoots: ok(), uiaReadText: silent() });
+			await client.command("listRoots");
 			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 			const controller = new AbortController();
 			const expected = new Error(completion);
-			if (completion === "success") engine.script("request", ok("done"));
-			if (completion === "error") engine.script("request", fail("denied", "permission_denied"));
-			if (completion === "protocol") engine.script("request", withProtocol(3));
+			if (completion === "success") engine.script("uiaReadText", ok("done"));
+			if (completion === "error") engine.script("uiaReadText", fail("denied", "permission_denied"));
+			if (completion === "protocol") engine.script("uiaReadText", withProtocol(3));
 			if (completion === "write-callback")
 				vi.spyOn(children[0].stdin, "write").mockImplementation((_line, callback) => {
 					callback(expected);
@@ -207,7 +218,7 @@ describe("Windows helper post-write cancellation (#750)", () => {
 							},
 						}
 					: {};
-			const outcome = client.command("request", args, { signal: controller.signal, timeoutMs: 30_000 }).then(
+			const outcome = client.command("uiaReadText", args, { signal: controller.signal, timeoutMs: 30_000 }).then(
 				(value) => ({ value }),
 				(error) => ({ error }),
 			);
@@ -245,11 +256,11 @@ describe("Windows helper post-write cancellation (#750)", () => {
 	}
 
 	test("aborting one request leaves a concurrent request and its listener alive", async () => {
-		const { client, children, engine } = await clientFor({ a: silent(), b: silent() });
+		const { client, children, engine } = await clientFor({ uiaReadText: silent(), uiaWaitFor: silent() });
 		const controller = new AbortController();
 		const other = new AbortController();
-		const aborted = client.command("a", {}, { signal: controller.signal }).catch((error) => error);
-		const pending = client.command("b", {}, { signal: other.signal });
+		const aborted = client.command("uiaReadText", {}, { signal: controller.signal }).catch((error) => error);
+		const pending = client.command("uiaWaitFor", {}, { signal: other.signal });
 		await vi.waitFor(() => assert.equal(engine.requests.length, 2));
 		controller.abort();
 		const lost = await aborted;
@@ -265,11 +276,11 @@ describe("Windows helper post-write cancellation (#750)", () => {
 	});
 
 	test("post-write abort clears pending, timer and listener immediately and drops a late reply", async () => {
-		const { client, children, engine } = await clientFor({ hang: silent(), next: ok("next") });
+		const { client, children, engine } = await clientFor({ uiaWaitFor: silent(), listRoots: ok("listRoots") });
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		const controller = new AbortController();
 		const outcome = client
-			.command("hang", {}, { signal: controller.signal, timeoutMs: 30_000 })
+			.command("uiaWaitFor", {}, { signal: controller.signal, timeoutMs: 30_000 })
 			.catch((error) => error);
 		await vi.waitFor(() => assert.equal(engine.requests.length, 1));
 		assert.equal(vi.getTimerCount(), 1);
@@ -280,11 +291,11 @@ describe("Windows helper post-write cancellation (#750)", () => {
 		const lost = await outcome;
 		assert.equal(lost.message, "Operation aborted.");
 		assert.equal(lost.code, "reply_lost");
-		const next = client.command("next", {}, { signal: new AbortController().signal });
+		const next = client.command("listRoots", {}, { signal: new AbortController().signal });
 		children[0].stdout.write(
 			`${JSON.stringify({ protocolVersion: 7, id: engine.requests[0].id, ok: true, result: "late" })}\n`,
 		);
-		assert.equal(await next, "next");
+		assert.equal(await next, "listRoots");
 		assert.equal(client.pending.size, 0);
 		assert.equal(vi.getTimerCount(), 0);
 		assert.equal(children[0].killed, false, "abort cancels the local wait, not the helper process or native work");
@@ -322,8 +333,8 @@ describe("Windows helper client disconnects (#725)", () => {
 	});
 
 	test("an uncertain exit names the command and step the helper reported", async () => {
-		const { client, children, engine } = await clientFor({ crash: silent() });
-		const pending = client.command("crash", {}, { timeoutMs: 30_000 });
+		const { client, children, engine } = await clientFor({ uiaWaitFor: silent() });
+		const pending = client.command("uiaWaitFor", {}, { timeoutMs: 30_000 });
 		await vi.waitFor(() => assert.equal(engine.requests.length, 1));
 		children[0].stderr.write(
 			"Mutating input outcome uncertain; terminating without acknowledgement or replay: command=look code=capture_failed raised=capture.rs:1 marked=input.rs:2\n",
