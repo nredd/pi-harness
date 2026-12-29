@@ -17,7 +17,7 @@
 			"evidence": { "scrollPercent": { "y": { "before": 0.0, "written": 100.0, "after": 0.0 } } }
 		}
 	},
-	"percentOutOfTime": {
+	"outOfTime": {
 		"request": { "scrollX": 0, "scrollY": 10000 },
 		"line": "10000 px down not scrolled.",
 		"reply": {
@@ -26,7 +26,7 @@
 			"evidence": { "deliveredUnits": 0, "unmovedScrollY": 10000 },
 			"error": {
 				"code": "input_deadline_expired",
-				"message": "Ref scroll wrote no position: its time limit was already spent"
+				"message": "Ref scroll posted nothing: its time limit was already spent"
 			}
 		}
 	},

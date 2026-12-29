@@ -393,11 +393,11 @@ over 1 or a right or middle `button`):
     position, and one delta is at least the element's width or height on that axis. It covers all of those axes and
     reads each back once; an unreadable one has no `after`. The outcome is `worked` only when every requested axis
     moved toward its request, or was at that end and still is; otherwise `unknown`.
-  - The line steps of one request's ref scrolls run for 5 s in all, counting each action's element lookups from the
-    first one, its live-target check: a scroll cut short adds `evidence.deliveredUnits` and the error
-    `input_deadline_expired`, which stops the transaction. A position write due after that time is not made and stops
-    it the same way, with `deliveredUnits: 0` and the whole request left. Each action still posts its
-    first line step, so a scroll of one step is never stopped by this limit.
+  - One request's ref scrolls share 5 s, counting each action's element lookups from the first one, its live-target
+    check: one that begins after earlier ones used them up looks nothing up, posts nothing and stops the transaction
+    with `input_deadline_expired`, `deliveredUnits: 0` and the whole request left, while any other makes its position
+    write or first line step however long its own lookups take, and line steps cut short by the limit stop it too,
+    with `evidence.deliveredUnits`.
   - A requested axis the element cannot scroll is reported as not scrolled. When it can scroll none of them, the act
     is refused with `invalid_request` and nothing changes: target the scrolling container.
   - The element is looked up once. Its identity, enabled and offscreen state, the window and shutdown are checked
