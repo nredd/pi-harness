@@ -223,6 +223,47 @@ fn guard_rewriters_pass_a_deadline_refusal_on_unchanged() {
 /// Both walks ask a provider once or more per level, so each level is gated on the
 /// request deadline, and the focus refusals built from a walk keep that refusal plain.
 #[test]
+fn a_hit_test_and_a_default_action_read_are_not_started_past_the_deadline() {
+    use windows_bridge::guard::{has_default_action, hit_ancestry};
+    let reads = Cell::new(0);
+    let element = || {
+        reads.set(reads.get() + 1);
+        Ok(0)
+    };
+    let action = |name: &str| {
+        reads.set(reads.get() + 1);
+        Ok(name.to_owned())
+    };
+    let hit = || hit_ancestry(&[0], element, |node| Ok(vec![*node]), |_| Ok(None));
+    let (refused_hit, refused_press) = windows_bridge::deadline::within(
+        || true,
+        || (hit(), has_default_action(|| action("Press"))),
+    );
+    for refused in [refused_hit, refused_press] {
+        let error = refused.unwrap_err();
+        assert_eq!(error.code, ErrorCode::InputDeadlineExpired);
+        assert!(!error.outcome_uncertain());
+    }
+    assert_eq!(reads.get(), 0);
+    // With time left each read is made once and decides.
+    assert!(hit().unwrap());
+    assert!(has_default_action(|| action("Press")).unwrap());
+    assert!(!has_default_action(|| action("  ")).unwrap());
+    assert_eq!(reads.get(), 3);
+    for failed in [
+        hit_ancestry(
+            &[0],
+            || Err(unavailable()),
+            |node: &i32| Ok(vec![*node]),
+            |_| Ok(None),
+        ),
+        has_default_action(|| Err(unavailable())),
+    ] {
+        assert_eq!(failed, Err(unavailable()));
+    }
+}
+
+#[test]
 fn ancestry_walks_stop_at_the_request_deadline() {
     use windows_bridge::guard::{
         deliver_focus, focus_ancestry, focus_refusal, hit_ancestry, Keyboard,
@@ -237,7 +278,8 @@ fn ancestry_walks_stop_at_the_request_deadline() {
         let (hit, focus) = windows_bridge::deadline::within(
             move || clock.get() >= levels,
             || {
-                let hit = hit_ancestry(&[99], 5, identity, |node| Ok(Some(node - 1))).unwrap_err();
+                let hit =
+                    hit_ancestry(&[99], || Ok(5), identity, |node| Ok(Some(node - 1))).unwrap_err();
                 assert_eq!(asked.replace(0), levels);
                 let focus = focus_ancestry(
                     &[99],
@@ -411,7 +453,7 @@ fn failed_hit_identity_never_uses_a_later_ancestor_as_evidence() {
         let visited = Cell::new(0);
         let result = windows_bridge::guard::hit_ancestry(
             &[2],
-            0,
+            || Ok(0),
             |node| {
                 visited.set(visited.get() + 1);
                 if *node == failed_at {
@@ -425,13 +467,16 @@ fn failed_hit_identity_never_uses_a_later_ancestor_as_evidence() {
         assert!(result.is_err());
         assert_eq!(visited.get(), failed_at + 1);
     }
-    assert!(
-        !windows_bridge::guard::hit_ancestry(&[2], 0, |node| Ok(vec![*node]), |_| Ok(None))
-            .unwrap()
-    );
+    assert!(!windows_bridge::guard::hit_ancestry(
+        &[2],
+        || Ok(0),
+        |node| Ok(vec![*node]),
+        |_| Ok(None)
+    )
+    .unwrap());
     assert!(windows_bridge::guard::hit_ancestry(
         &[2],
-        0,
+        || Ok(0),
         |node| Ok(vec![*node]),
         |node| Ok(Some(node + 1))
     )
@@ -653,7 +698,7 @@ fn a_hit_element_without_an_identity_is_judged_by_its_ancestors() {
     let ids = |chain: &'static [&'static [i32]]| {
         windows_bridge::guard::hit_ancestry(
             &[2],
-            0_usize,
+            || Ok(0_usize),
             |node| Ok(chain[*node].to_vec()),
             |node| Ok((*node + 1 < chain.len()).then_some(*node + 1)),
         )
@@ -719,21 +764,24 @@ fn bounds_validate_path_and_hit_ancestry_edge_cases() {
     );
 
     assert_eq!(
-        windows_bridge::guard::hit_ancestry(&[], 0, |n| Ok(vec![*n]), |_| Ok(None))
+        windows_bridge::guard::hit_ancestry(&[], || Ok(0), |n| Ok(vec![*n]), |_| Ok(None))
             .unwrap_err()
             .code,
         ErrorCode::StaleRef
     );
     assert_eq!(
-        windows_bridge::guard::hit_ancestry(&[2], 0, |_| Ok(vec![]), |_| Ok(None))
+        windows_bridge::guard::hit_ancestry(&[2], || Ok(0), |_| Ok(vec![]), |_| Ok(None))
             .unwrap_err()
             .code,
         ErrorCode::StaleRef
     );
-    assert!(
-        !windows_bridge::guard::hit_ancestry(&[999], 0, |n| Ok(vec![*n]), |n| Ok(Some(n + 1)),)
-            .unwrap()
-    );
+    assert!(!windows_bridge::guard::hit_ancestry(
+        &[999],
+        || Ok(0),
+        |n| Ok(vec![*n]),
+        |n| Ok(Some(n + 1)),
+    )
+    .unwrap());
 }
 
 #[test]

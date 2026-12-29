@@ -666,14 +666,24 @@ pub fn focus_ancestry<T>(
     Ok(false)
 }
 
-/// Walk actual hit identities; query failure never becomes ancestor evidence.
+/// Whether a `LegacyIAccessible` pattern names a default action for a press to run.
+/// `read` is one provider call, made only before the request deadline.
+pub fn has_default_action(
+    read: impl FnOnce() -> Result<String, ProtocolError>,
+) -> Result<bool, ProtocolError> {
+    crate::deadline::check()?;
+    Ok(!read()?.trim().is_empty())
+}
+
+/// Hit-test and walk actual hit identities; query failure never becomes ancestor evidence.
+/// `hit` reads the element at the point, only before the request deadline.
 ///
 /// The hit element alone may report an empty RuntimeId, as a WinForms listbox item
 /// does: it cannot be the target, so its ancestors decide. An empty ancestor id, or
 /// an empty hit with no parent, still refuses.
 pub fn hit_ancestry<T>(
     target: &[i32],
-    mut hit: T,
+    hit: impl FnOnce() -> Result<T, ProtocolError>,
     mut identity: impl FnMut(&T) -> Result<Vec<i32>, ProtocolError>,
     mut parent: impl FnMut(&T) -> Result<Option<T>, ProtocolError>,
 ) -> Result<bool, ProtocolError> {
@@ -684,6 +694,8 @@ pub fn hit_ancestry<T>(
         ));
     }
     let unidentified = || ProtocolError::new("Missing hit RuntimeId", ErrorCode::StaleRef);
+    crate::deadline::check()?;
+    let mut hit = hit()?;
     for depth in 0..64 {
         crate::deadline::check()?;
         let current = identity(&hit)?;

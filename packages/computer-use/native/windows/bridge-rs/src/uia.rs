@@ -1183,15 +1183,13 @@ mod native {
             UIA_LegacyIAccessiblePatternId,
             UIA_IsLegacyIAccessiblePatternAvailablePropertyId,
         )? {
-            crate::deadline::check()?;
-            // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-            let default_action = unsafe {
-                pattern
-                    .CurrentDefaultAction()
-                    .map_err(|error| before_delivery(format!("CurrentDefaultAction: {error}")))?
-                    .to_string()
-            };
-            if !default_action.trim().is_empty() {
+            let actionable = crate::guard::has_default_action(|| {
+                // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
+                unsafe { pattern.CurrentDefaultAction() }
+                    .map(|action| action.to_string())
+                    .map_err(|error| before_delivery(format!("CurrentDefaultAction: {error}")))
+            })?;
+            if actionable {
                 crate::window::admit_write(hwnd, instance)?;
                 // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
                 unsafe {
@@ -1799,14 +1797,6 @@ mod native {
         let (_com, uia, target) = resolve(hwnd, instance, runtime_id_target, automation_id)
             .map_err(|error| before_delivery(error))?;
         let unoccluded = (|| -> Result<bool, ProtocolError> {
-            crate::deadline::check()?;
-            let hit = unsafe {
-                uia.ElementFromPoint(POINT {
-                    x: x.round() as i32,
-                    y: y.round() as i32,
-                })
-                .map_err(|e| before_delivery(format!("ElementFromPoint: {e}")))?
-            };
             let target_id = runtime_id(&target).map_err(|message| before_delivery(message))?;
             let walker = unsafe {
                 uia.ControlViewWalker()
@@ -1814,7 +1804,15 @@ mod native {
             };
             crate::guard::hit_ancestry(
                 &target_id,
-                hit,
+                || {
+                    let point = POINT {
+                        x: x.round() as i32,
+                        y: y.round() as i32,
+                    };
+                    // SAFETY: owned live automation interface on this COM-initialized thread.
+                    unsafe { uia.ElementFromPoint(point) }
+                        .map_err(|e| before_delivery(format!("ElementFromPoint: {e}")))
+                },
                 |element| runtime_id_or_empty(element).map_err(|message| before_delivery(message)),
                 |element| {
                     // SAFETY: owned walker/element; optional_element distinguishes null end from failure.
