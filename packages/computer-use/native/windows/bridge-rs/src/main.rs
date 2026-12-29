@@ -487,21 +487,31 @@ fn diagnostics_with_session(
 }
 
 fn handle_list_roots(args: &Value) -> Result<Value, ProtocolError> {
+    list_roots_from(
+        helper_state(),
+        args,
+        window::list_windows,
+        window::window_instance,
+    )
+}
+
+/// `listRoots` over injected window reads.
+fn list_roots_from(
+    state: &Mutex<HelperState>,
+    args: &Value,
+    list: impl FnOnce(&mut RefStore, Option<u64>) -> Result<Value, ProtocolError>,
+    instance: impl FnMut(isize) -> Option<WindowInstance>,
+) -> Result<Value, ProtocolError> {
     let filter_pid = args.get("pid").and_then(Value::as_u64);
-    let mut state = helper_state()
+    let mut state = state
         .lock()
         .map_err(|_| internal("helper state lock poisoned"))?;
-    let result = window::list_windows(&mut state.store, filter_pid)?;
+    let result = list(&mut state.store, filter_pid)?;
     let complete = result
         .get("complete")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    state.save_roots(
-        filter_pid,
-        complete,
-        roots_array(&result),
-        window::window_instance,
-    );
+    state.save_roots(filter_pid, complete, roots_array(&result), instance);
     Ok(result)
 }
 
@@ -2105,8 +2115,24 @@ fn stale_ref_from_uia(error: impl Into<OwnedWalkError>) -> ProtocolError {
 }
 
 fn snapshot_roots(pid: u64) -> Result<RootSnapshot, ProtocolError> {
-    let mut store = RefStore::new();
-    let value = window::list_windows(&mut store, Some(pid))?;
+    snapshot_roots_from(helper_state(), pid, window::list_windows)
+}
+
+/// A root delta snapshot over an injected listing. Its refs come from the store
+/// `listRoots` issues them from, so a delta names the root the client knows or will
+/// list; like any ref, one of a closed window lasts until the next complete
+/// unfiltered listing. The lock covers only the listing, never UIA or input.
+fn snapshot_roots_from(
+    state: &Mutex<HelperState>,
+    pid: u64,
+    list: impl FnOnce(&mut RefStore, Option<u64>) -> Result<Value, ProtocolError>,
+) -> Result<RootSnapshot, ProtocolError> {
+    let value = {
+        let mut state = state
+            .lock()
+            .map_err(|_| internal("helper state lock poisoned"))?;
+        list(&mut state.store, Some(pid))?
+    };
     Ok(RootSnapshot {
         roots: roots_array(&value)
             .into_iter()
@@ -3967,6 +3993,75 @@ mod tests {
         assert!(delta
             .iter()
             .any(|item| item["change"] == "focused" && item["kind"] == "app" && item["pid"] == 2));
+    }
+
+    /// A complete listing of `windows` (HWND, instance tag) of process 7, with refs
+    /// issued from the given store as `window::list_windows` issues them.
+    fn listing(
+        windows: &'static [(isize, usize)],
+    ) -> impl FnOnce(&mut RefStore, Option<u64>) -> Result<Value, ProtocolError> {
+        move |store, _| {
+            let roots = windows
+                .iter()
+                .map(|&(hwnd, tag)| {
+                    let root_ref = store.insert_window(NativeHandle::new(hwnd), tag);
+                    json!({"windowId": hwnd, "pid": 7, "kind": "window", "title": "t", "rootRef": root_ref.to_string()})
+                })
+                .collect::<Vec<_>>();
+            Ok(json!({"roots": roots, "complete": true}))
+        }
+    }
+
+    /// The `change` and `ref` of each delta item, sorted by change.
+    fn changes(delta: &[Value]) -> Vec<(String, String)> {
+        let text = |item: &Value, key: &str| item[key].as_str().unwrap().to_owned();
+        let mut changes = delta
+            .iter()
+            .map(|item| (text(item, "change"), text(item, "ref")))
+            .collect::<Vec<_>>();
+        changes.sort();
+        changes
+    }
+
+    #[test]
+    fn root_delta_refs_are_the_ones_list_roots_issues() {
+        let _admission = ADMISSION_TEST_LOCK.lock().unwrap();
+        let state = Mutex::new(HelperState::new(1));
+        let list_roots = |windows| {
+            let listed = list_roots_from(&state, &json!({}), listing(windows), |_| None).unwrap();
+            roots_array(&listed)
+                .iter()
+                .map(|root| root["rootRef"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let snapshot = |windows| snapshot_roots_from(&state, 7, listing(windows)).unwrap();
+        let listed = list_roots(&[(21, 1), (22, 1)]);
+        let before = snapshot(&[(21, 1), (22, 1)]);
+        // A batch takes its closing snapshot the same way.
+        let (_, after) = run_batch(
+            &[json!({})],
+            |_| Ok(json!({"outcome": "worked"})),
+            || Ok(snapshot(&[(21, 1), (23, 1)])),
+        )
+        .unwrap();
+        let delta = combined_root_delta(&before, &after, 7, Vec::new());
+        let relisted = list_roots(&[(21, 1), (23, 1)]);
+        assert_eq!(relisted[0], listed[0]);
+        assert_eq!(
+            changes(&delta),
+            [
+                ("appeared".to_owned(), relisted[1].clone()),
+                ("closed".to_owned(), listed[1].clone()),
+            ]
+        );
+        // The complete unfiltered listing dropped the closed window's ref.
+        let closed = windows_bridge::refs::WindowRef::parse(&listed[1]).unwrap();
+        assert_eq!(state.lock().unwrap().store.get_window(&closed), None);
+        // A replacement reusing an HWND has its own ref in a snapshot too.
+        let replaced = snapshot(&[(21, 2)]);
+        let replaced_ref = replaced.roots["window:21"]["rootRef"].clone();
+        assert_ne!(replaced_ref, json!(listed[0]));
+        assert_eq!(list_roots(&[(21, 2)]), [replaced_ref.as_str().unwrap()]);
     }
 
     #[test]

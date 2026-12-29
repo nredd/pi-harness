@@ -577,6 +577,33 @@ try {
 				"slow provider deadline",
 				`act refused in ${refused.ms} ms, actBatch in ${batch.ms} ms, of a ${clientMs} ms client timeout; nothing delivered`,
 			);
+
+			// A right click opens the context menu as a new root, and `Escape` closes it.
+			const appRoots = async () =>
+				/** @type {{ rootRef: string; kind: string }[]} */ (
+					(await ask("listRoots", { pid: app.pid })).reply.result.roots
+				);
+			const delta = (/** @type {Record<string, any>} */ reply, /** @type {string} */ change) =>
+				reply.result?.rootDelta?.find(
+					(/** @type {Record<string, unknown>} */ item) => item.change === change && item.kind === "menu",
+				);
+			const opened = await ask("act", { ...(await clickSlow()), params: { button: "right" } });
+			const appeared = delta(opened.reply, "appeared");
+			assert(appeared, JSON.stringify(opened.reply));
+			const menu = (await appRoots()).find((root) => root.kind === "menu");
+			assert.equal(appeared.ref, menu?.rootRef, JSON.stringify(opened.reply));
+			// The keys go to the window's current focus, which the open menu takes.
+			const { lookId, pid } = await clickSlow();
+			const escaped = await ask("act", {
+				lookId,
+				pid,
+				action: "keypress",
+				policy: "foreground",
+				target: { x: 0, y: 0 },
+				params: { keys: ["Escape"], preserveFocus: true },
+			});
+			assert.equal(delta(escaped.reply, "closed")?.ref, appeared.ref, JSON.stringify(escaped.reply));
+			pass("root delta refs", `menu ${appeared.ref} appeared and closed under its listRoots ref`);
 		} finally {
 			bridge.close();
 		}
