@@ -994,7 +994,7 @@ creation time. Each root ref names one instance:
 - Discovery issues the native root ref (`@w`) per HWND and tag, and `find_roots` issues the `@r` per
   native ref, so a same-HWND replacement is listed under a NEW `@r`. A root ref denotes the instance it
   was issued for; rediscovery never moves an old ref onto the replacement
-- A `rootDelta` item of an `act` or `actBatch` reply that comes from the before and after window listings carries
+- <a id="windows-root-deltas"></a>A `rootDelta` item of an `act` or `actBatch` reply that comes from the before and after window listings carries
   the same native ref, from the same helper store, so it matches the root `listRoots` listed or will list. An item
   known only from a window event, and the foreground-app item, carry none. A replacement that reuses the
   HWND reads as `closed` under the old ref and `appeared` under the new one
@@ -1341,11 +1341,11 @@ Measured, not assumed:
 - Root deltas in `act_ui` results carry helper-native refs until `normalizeRootDeltaRefs()` maps them, once per
   transaction, to the extension's `@rN` for the same root (registered from `listRoots` under the identity
   `find_roots` uses), so root-change lines and the successors a replaced-root result names show refs `observe_ui` accepts.
-  The Windows helper numbers its delta refs (`@wN`) from the same store as `listRoots`. An earlier mapper registered a placeholder record under a different identity, so
+  An earlier mapper registered a placeholder record under a different identity, so
   a dialog got `@r2` in the action result and `@r3` from `find_roots`; `test/unpaired-act.test.mjs` guards this and fails
   on the old code. Verified live on Bambu's Open panel (delta `@r2` == `find_roots` `@r2`). A delta whose root is
-  gone (`closed`) reuses the existing record, or shows no ref. So does a delta of a root no listing names, and one
-  the helper sends without a ref.
+  gone (`closed`) reuses the existing record, or shows no ref. For the refs the Windows helper sends, see
+  [Windows root deltas](#windows-root-deltas).
 - Element refs live as long as their look: the helper keeps 8 look records and drops a look's element refs when it
   ages out (or when the look fails before being recorded). Unowned element refs (one-off element queries) sit in a
   FIFO capped at 1024. Window refs are deduped per window and not evicted (bounded by the number of windows).
