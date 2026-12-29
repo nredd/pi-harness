@@ -1501,25 +1501,33 @@ fn raw_fallback(
     deliver()
 }
 
-/// Longest one request's ref scrolls keep scrolling, together: well inside the
-/// transport deadline, which a batch shares between its actions.
+/// Scroll time one request's ref scrolls share. A batch shares one transport deadline,
+/// so once it is spent no later action starts a scroll, and line steps stop.
 const SCROLL_STEP_BUDGET: Duration = Duration::from_secs(5);
 
 thread_local! {
-    /// Stepping time the current request has used; reset as each request starts.
+    /// Ref scroll time the current request has used; reset as each request starts.
     static SCROLL_SPENT: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
 /// Scroll a ref by `scroll_ref` on the request's scroll time, or return `None` when it has
-/// no `ScrollPattern`. The clock starts before `lookup`, the action's first element lookup,
-/// so a slow provider's searches count against `SCROLL_STEP_BUDGET`.
+/// no `ScrollPattern`. An action that begins after earlier ones spent `SCROLL_STEP_BUDGET`
+/// looks nothing up and posts nothing. Any other makes its position write or first line
+/// step however long its own lookups take; its time, from `lookup` on, limits its further
+/// line steps and the request's later actions.
 fn timed_scroll<T: ScrollTarget>(
     requested: [f64; 2],
     now: impl Fn() -> Instant,
     lookup: impl FnOnce() -> Result<(), ProtocolError>,
     scroller: impl FnOnce() -> Result<Option<T>, ProtocolError>,
 ) -> Result<Option<Value>, ProtocolError> {
-    let (spent, started) = (SCROLL_SPENT.get(), now());
+    let spent = SCROLL_SPENT.get();
+    if spent >= SCROLL_STEP_BUDGET {
+        return Ok(Some(unwritten_response(
+            requested.map(input::scroll_pixels),
+        )));
+    }
+    let started = now();
     let elapsed = || spent + now().saturating_duration_since(started);
     let scrolled = lookup().and_then(|()| {
         if INPUT_CLOSED.load(Ordering::Acquire) {
@@ -1553,12 +1561,11 @@ fn pattern_click(params: &Value) -> bool {
 
 /// Scroll a ref's `ScrollPattern` by `[x, y]` pixels: one absolute position write
 /// for a viewport or more, line steps otherwise. A requested axis the element cannot
-/// scroll is reported unmoved; with none it can, nothing is changed. A position write
-/// once the request's scroll time is spent is not made and stops the transaction.
+/// scroll is reported unmoved; with none it can, nothing is changed.
 fn scroll_ref(
     target: &impl ScrollTarget,
     requested: [f64; 2],
-    mut elapsed: impl FnMut() -> Duration,
+    elapsed: impl FnMut() -> Duration,
     closed: impl Fn() -> bool,
 ) -> Result<Value, ProtocolError> {
     let requested = requested.map(input::scroll_pixels);
@@ -1587,11 +1594,7 @@ fn scroll_ref(
     let mut response = match percent_plan(moving, axes) {
         Some(plan) => {
             open()?;
-            if elapsed() >= SCROLL_STEP_BUDGET {
-                unwritten_response(moving)
-            } else {
-                write_percent(target, moving, plan)?
-            }
+            write_percent(target, moving, plan)?
         }
         None => {
             let posted = step_scroll_pattern(moving[0], moving[1], elapsed, |x, y| {
@@ -1695,14 +1698,14 @@ fn write_percent(
     )
 }
 
-/// The reply of a position write of `pixels` that the request had no time left for:
-/// nothing was posted and all of it is left.
+/// The reply of a ref scroll of `pixels` that began after the request's scroll time was
+/// spent: nothing was posted and all of it is left.
 fn unwritten_response(pixels: [f64; 2]) -> Value {
     let mut response = input::stopped_early(
         json!({ "outcome": "unknown", "performed": { "grounding": "description", "delivery": "ax" }, "evidence": {} }),
         0,
         "input_deadline_expired",
-        "Ref scroll wrote no position: its time limit was already spent",
+        "Ref scroll posted nothing: its time limit was already spent",
     );
     for (field, pixels) in [("unmovedScrollX", pixels[0]), ("unmovedScrollY", pixels[1])] {
         let pixels = input::unscrolled_pixels(pixels, 1, 1);
@@ -3358,53 +3361,129 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_position_write_after_the_scroll_time_is_spent_is_not_made() {
-        let mut target = FakeScroll::new(axis(10.0, 0.0), axis(10.0, 0.0));
-        target.after = [Some(100.0), Some(100.0)];
-        let run = |spent| scroll_ref(&target, [-1_000.0, 1_000.0], || spent, || false).unwrap();
-        let first = run(SCROLL_STEP_BUDGET - Duration::from_millis(1));
-        assert!(first.get("error").is_none());
-        assert_eq!(target.writes.borrow().len(), 1);
-        // An `Ok` reply with an error: certain, and it stops the batch.
-        let later = run(SCROLL_STEP_BUDGET);
-        assert_eq!(target.writes.borrow().len(), 1);
-        assert_eq!(later["outcome"], "unknown");
-        assert_eq!(later["error"]["code"], "input_deadline_expired");
-        assert_eq!(
-            later["evidence"],
-            json!({ "deliveredUnits": 0, "unmovedScrollX": -1000, "unmovedScrollY": 1000 })
-        );
-        assert!(stops_batch(&later));
+    /// `timed_scroll` of `target` on a fake `clock` that every element lookup advances
+    /// by `lookup`.
+    fn timed_on(
+        clock: &Cell<Duration>,
+        target: &FakeScroll,
+        requested: [f64; 2],
+        lookup: Duration,
+    ) -> Result<Value, ProtocolError> {
+        let epoch = Instant::now();
+        let scrolled = timed_scroll(
+            requested,
+            || epoch + clock.get(),
+            || {
+                clock.set(clock.get() + lookup);
+                Ok(())
+            },
+            || Ok(Some(target)),
+        )?;
+        Ok(scrolled.unwrap())
     }
 
-    /// Run `targets` as one batch of long ref scrolls down whose every element lookup takes
-    /// `lookup`, on the request's scroll time.
+    /// One action of a request that had spent `carried` scroll time, with lookups that
+    /// take `lookup`; also how long the action took.
+    fn timed_action(
+        target: &FakeScroll,
+        requested: [f64; 2],
+        carried: Duration,
+        lookup: Duration,
+    ) -> (Value, Duration) {
+        // A shutdown test sets `INPUT_CLOSED` under this lock.
+        let _admission = ADMISSION_TEST_LOCK.lock().unwrap();
+        SCROLL_SPENT.set(carried);
+        let clock = Cell::new(Duration::ZERO);
+        let reply = timed_on(&clock, target, requested, lookup).unwrap();
+        (reply, clock.get())
+    }
+
+    /// Only time carried in from earlier actions refuses one: the first scroll of a
+    /// request writes or steps however long its own lookups take.
+    #[test]
+    fn a_ref_scroll_with_time_left_acts_however_long_its_lookups_take() {
+        let almost = SCROLL_STEP_BUDGET - Duration::from_millis(1);
+        for (carried, lookup) in [
+            (Duration::ZERO, SCROLL_STEP_BUDGET),
+            (Duration::ZERO, SCROLL_STEP_BUDGET * 3),
+            (almost, SCROLL_STEP_BUDGET),
+        ] {
+            let long = moving_target();
+            let (reply, _) = timed_action(&long, [0.0, 1_000.0], carried, lookup);
+            assert!(reply.get("error").is_none(), "{reply}");
+            assert_eq!(*long.writes.borrow(), [Write::Percent(None, Some(100.0))]);
+
+            let short = moving_target();
+            let (reply, _) = timed_action(&short, [0.0, 30.0], carried, lookup);
+            assert!(reply.get("error").is_none(), "{reply}");
+            assert_eq!(*short.writes.borrow(), [Write::Step(0.0, 30.0)]);
+            assert_eq!(SCROLL_SPENT.get(), carried + lookup);
+
+            // Later line steps of the same action still stop at the limit.
+            let lines = moving_target();
+            let (reply, _) = timed_action(&lines, [0.0, 90.0], carried, lookup);
+            assert_eq!(reply["error"]["code"], "input_deadline_expired");
+            assert_eq!(reply["evidence"]["deliveredUnits"], 1);
+            assert_eq!(*lines.writes.borrow(), [Write::Step(0.0, 90.0)]);
+        }
+    }
+
+    #[test]
+    fn a_ref_scroll_that_begins_after_the_scroll_time_is_spent_posts_nothing() {
+        for carried in [SCROLL_STEP_BUDGET, SCROLL_STEP_BUDGET * 2] {
+            for (x, y) in [(-1_000_i32, 1_000_i32), (-30, 30)] {
+                let target = FakeScroll::new(axis(10.0, 0.0), axis(10.0, 0.0));
+                let requested = [f64::from(x), f64::from(y)];
+                let (reply, took) =
+                    timed_action(&target, requested, carried, Duration::from_secs(1));
+                // No lookup, read or write.
+                assert_eq!(took, Duration::ZERO);
+                assert!(target.reads.borrow().is_empty());
+                assert!(target.writes.borrow().is_empty());
+                // An `Ok` reply with an error: certain, and it stops the batch.
+                assert_eq!(reply["outcome"], "unknown");
+                assert_eq!(reply["error"]["code"], "input_deadline_expired");
+                assert_eq!(
+                    reply["evidence"],
+                    json!({ "deliveredUnits": 0, "unmovedScrollX": x, "unmovedScrollY": y })
+                );
+                assert!(stops_batch(&reply));
+                assert_eq!(SCROLL_SPENT.get(), carried);
+            }
+        }
+    }
+
+    #[test]
+    fn each_request_starts_with_no_scroll_time_spent() {
+        SCROLL_SPENT.set(SCROLL_STEP_BUDGET);
+        handle_request(&Request {
+            id: "1".to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            cmd: "unknown".to_owned(),
+            args: json!({}),
+        });
+        assert_eq!(SCROLL_SPENT.get(), Duration::ZERO);
+    }
+
+    /// Run `targets` as one batch of ref scrolls down by `pixels`, repeated, whose every
+    /// element lookup takes `lookup`, on the request's scroll time; also how long it took.
     fn scroll_batch(
         targets: &[FakeScroll],
+        pixels: &[f64],
         lookup: Duration,
-    ) -> Result<(Value, ()), ProtocolError> {
+    ) -> Result<(Value, Duration), ProtocolError> {
         let _admission = ADMISSION_TEST_LOCK.lock().unwrap();
         SCROLL_SPENT.set(Duration::ZERO);
-        let (epoch, clock) = (Instant::now(), Cell::new(Duration::ZERO));
+        let clock = Cell::new(Duration::ZERO);
         let actions = vec![json!({}); targets.len()];
-        let mut next = targets.iter();
+        let mut next = targets.iter().zip(pixels.iter().cycle());
         run_batch(
             &actions,
             |_| {
-                let target = next.next().unwrap();
-                let scrolled = timed_scroll(
-                    [0.0, 1_000.0],
-                    || epoch + clock.get(),
-                    || {
-                        clock.set(clock.get() + lookup);
-                        Ok(())
-                    },
-                    || Ok(Some(target)),
-                )?;
-                Ok(scrolled.unwrap())
+                let (target, pixels) = next.next().unwrap();
+                timed_on(&clock, target, [0.0, *pixels], lookup)
             },
-            || Ok(()),
+            || Ok(clock.get()),
         )
     }
 
@@ -3414,21 +3493,41 @@ mod tests {
         target
     }
 
-    /// The first action's lookup alone is within the budget; both together are past it.
+    /// One-step, long and mixed batches stop at the first action that begins after the
+    /// scroll time is spent, without looking it up.
     #[test]
-    fn scroll_time_from_each_lookup_carries_to_the_next_action_of_a_batch() {
-        let targets = [moving_target(), moving_target(), moving_target()];
-        let (response, ()) = scroll_batch(&targets, SCROLL_STEP_BUDGET * 3 / 5).unwrap();
-        assert_eq!(response["stoppedAt"], 1);
-        assert_eq!(response["outcome"], "unknown");
-        assert_eq!(response["steps"][0]["outcome"], "worked");
-        assert_eq!(
-            response["steps"][1]["error"]["code"],
-            "input_deadline_expired"
-        );
-        assert_eq!(response["steps"][1]["evidence"]["unmovedScrollY"], 1_000);
-        let writes: Vec<_> = targets.iter().map(|t| t.writes.borrow().len()).collect();
-        assert_eq!(writes, [1, 0, 0]);
+    fn a_batch_stops_at_the_first_ref_scroll_that_begins_after_the_scroll_time_is_spent() {
+        // Pixels per action (repeated), seconds per lookup, the refused action.
+        for (pixels, lookup, refused) in [
+            (&[30_i32][..], 1, 5),
+            (&[-30], 3, 2),
+            (&[1_000], 1, 5),
+            (&[1_000], 3, 2),
+            (&[1_000], 6, 1),
+            (&[30, 1_000], 2, 3),
+        ] {
+            let targets: Vec<_> = (0..20).map(|_| moving_target()).collect();
+            let deltas: Vec<_> = pixels.iter().map(|&p| f64::from(p)).collect();
+            let lookup = Duration::from_secs(lookup);
+            let (response, took) = scroll_batch(&targets, &deltas, lookup).unwrap();
+            assert_eq!(response["stoppedAt"], refused, "{pixels:?} {lookup:?}");
+            assert_eq!(response["outcome"], "unknown");
+            assert_eq!(response["performed"]["actionCount"], refused + 1);
+            for step in 0..refused {
+                assert!(response["steps"][step].get("error").is_none());
+            }
+            let step = &response["steps"][refused];
+            assert_eq!(step["error"]["code"], "input_deadline_expired");
+            assert_eq!(
+                step["evidence"],
+                json!({ "deliveredUnits": 0, "unmovedScrollY": pixels[refused % pixels.len()] })
+            );
+            let writes: Vec<_> = targets.iter().map(|t| t.writes.borrow().len()).collect();
+            let mut expected = vec![0; targets.len()];
+            expected[..refused].fill(1);
+            assert_eq!(writes, expected);
+            assert_eq!(took, lookup * u32::try_from(refused).unwrap());
+        }
     }
 
     #[test]
@@ -3436,7 +3535,7 @@ mod tests {
         for refused in [0, 1] {
             let mut targets = [moving_target(), moving_target(), moving_target()];
             targets[refused].refuse_after = Some(0);
-            let (response, ()) = scroll_batch(&targets, Duration::ZERO).unwrap();
+            let (response, _) = scroll_batch(&targets, &[1_000.0], Duration::ZERO).unwrap();
             assert_eq!(response["stoppedAt"], refused);
             // Only a refused first step leaves the whole batch without effect.
             let outcome = ["didnt", "unknown"][refused];
@@ -3512,10 +3611,9 @@ mod tests {
             fixture["percentUnconfirmed"]["reply"]
         );
         let late = FakeScroll::new(Ok(None), axis(10.0, 0.0));
-        assert_eq!(
-            scroll_ref(&late, [0.0, 10_000.0], || SCROLL_STEP_BUDGET, || false).unwrap(),
-            fixture["percentOutOfTime"]["reply"]
-        );
+        let spent = SCROLL_STEP_BUDGET;
+        let (reply, _) = timed_action(&late, [0.0, 10_000.0], spent, Duration::ZERO);
+        assert_eq!(reply, fixture["outOfTime"]["reply"]);
         let slow = FakeScroll::new(Ok(None), axis(10.0, -1.0));
         assert_eq!(
             scroll_ref(&slow, [0.0, 300.0], || SCROLL_STEP_BUDGET, || false).unwrap(),
