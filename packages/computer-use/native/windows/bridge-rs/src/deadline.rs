@@ -7,7 +7,7 @@ use std::cell::RefCell;
 
 use crate::error::{ErrorCode, ProtocolError};
 
-/// The refusal text, also how a lookup that returns text reports the deadline.
+/// The refusal text.
 pub const MESSAGE: &str = "The request deadline passed";
 
 type Expired = Box<dyn Fn() -> bool>;
@@ -34,8 +34,8 @@ pub fn refusal() -> ProtocolError {
 }
 
 /// Refuse with `input_deadline_expired` past the deadline. Call it directly before
-/// every effect: a refusal means that effect did not happen. Put it, or a lookup gate,
-/// only where its error reaches the reply unchanged.
+/// every effect: a refusal means that effect did not happen. A step that rewrites errors
+/// keeps this one (`ErrorCode::passes_unchanged`).
 #[track_caller]
 pub fn check() -> Result<(), ProtocolError> {
     if expired() {

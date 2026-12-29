@@ -113,11 +113,8 @@ pub fn walk_bounded_elements<T: Clone, E>(
 }
 
 /// Refuse an element lookup once the request deadline passed.
-pub fn admit_lookup() -> Result<(), String> {
-    if crate::deadline::expired() {
-        return Err(crate::deadline::MESSAGE.to_owned());
-    }
-    Ok(())
+pub fn admit_lookup() -> Result<(), OwnedWalkError> {
+    Ok(crate::deadline::check()?)
 }
 
 /// The walked element whose runtime id is `target`. Each id is a provider call, so the
@@ -128,7 +125,7 @@ pub fn find_runtime_id<T>(
     target: &[i32],
     mut out_of_budget: impl FnMut() -> bool,
     mut runtime_id: impl FnMut(&T) -> Result<Vec<i32>, String>,
-) -> Result<T, String> {
+) -> Result<T, OwnedWalkError> {
     for element in elements {
         admit_lookup()?;
         if out_of_budget() {
@@ -140,7 +137,7 @@ pub fn find_runtime_id<T>(
     }
     // A walk the deadline cut short may have found nothing to scan.
     admit_lookup()?;
-    Err("Element reference is stale".to_owned())
+    Err("Element reference is stale".to_owned().into())
 }
 
 /// Classify and serialize one element, distinguishing COM read errors from
@@ -346,7 +343,7 @@ pub fn extract_elements_from(
     instance: crate::window::WindowInstance,
     runtime_id: &[i32],
     automation_id: &str,
-) -> Result<UiaExtraction, String> {
+) -> Result<UiaExtraction, OwnedWalkError> {
     #[cfg(not(windows))]
     {
         let _ = (store, hwnd, instance, runtime_id, automation_id);
@@ -488,13 +485,39 @@ pub fn annotation_can_set_text(signals: &ElementAnnotationSignals) -> bool {
     signals.value && !signals.value_read_only.unwrap_or(false) || signals.text
 }
 
-/// Why an owner-bound UIA walk produced no usable result.
+/// Why an owner-bound UIA walk or element lookup produced no usable result.
 #[derive(Debug, PartialEq, Eq)]
 pub enum OwnedWalkError {
     /// The HWND stopped being the admitted owner at one of the checks.
     RootStale,
-    /// UIA failed while the admitted owner still held the HWND.
+    /// UIA or the lookup failed while the admitted owner still held the HWND.
     Uia(String),
+    /// A refusal that already has its code, such as a passed request deadline.
+    Refused(crate::ProtocolError),
+}
+
+impl From<String> for OwnedWalkError {
+    fn from(message: String) -> Self {
+        Self::Uia(message)
+    }
+}
+
+impl From<crate::ProtocolError> for OwnedWalkError {
+    fn from(refusal: crate::ProtocolError) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+impl OwnedWalkError {
+    /// The text a caller maps to its own code (owner loss reads as
+    /// [`crate::window::STALE_INSTANCE`]), or the refusal the caller passes on.
+    pub fn into_message(self) -> Result<String, crate::ProtocolError> {
+        match self {
+            Self::RootStale => Ok(crate::window::STALE_INSTANCE.to_owned()),
+            Self::Uia(message) => Ok(message),
+            Self::Refused(refusal) => Err(refusal),
+        }
+    }
 }
 
 /// Acquire and walk the UIA root of `hwnd` only while `owner` reports `admitted`.
@@ -504,12 +527,12 @@ pub enum OwnedWalkError {
 /// is discarded as [`OwnedWalkError::RootStale`]. The helper passes a
 /// [`crate::window::WindowInstance`], so a replacement window that reuses the
 /// exact HWND and PID still differs by its instance tag.
-pub fn walk_owned_root<O: PartialEq, R, T>(
+pub fn walk_owned_root<O: PartialEq, R, T, E: Into<OwnedWalkError>>(
     hwnd: isize,
     admitted: O,
     mut owner: impl FnMut(isize) -> Option<O>,
     acquire: impl FnOnce(isize) -> Result<R, String>,
-    walk: impl FnOnce(R) -> Result<T, String>,
+    walk: impl FnOnce(R) -> Result<T, E>,
 ) -> Result<T, OwnedWalkError> {
     let mut owned = || {
         (owner(hwnd).as_ref() == Some(&admitted))
@@ -522,7 +545,7 @@ pub fn walk_owned_root<O: PartialEq, R, T>(
     owned()?;
     let walked = walk(root.map_err(OwnedWalkError::Uia)?);
     owned()?;
-    walked.map_err(OwnedWalkError::Uia)
+    walked.map_err(Into::into)
 }
 
 // ---------------------------------------------------------------------------
@@ -555,7 +578,7 @@ mod native {
         admit_lookup, build_element_json, collect_elements_with, walk_bounded_elements,
         ElementAnnotationSignals, ElementRead, ElementSource, UiaExtraction,
     };
-    use super::{ScrollAxis, ScrollTarget};
+    use super::{OwnedWalkError, ScrollAxis, ScrollTarget};
     use crate::guard::{Keyboard, Receiver};
     use crate::refs::RefStore;
     use crate::window::WindowInstance;
@@ -732,13 +755,13 @@ mod native {
         instance: WindowInstance,
         runtime_id_target: &[i32],
         automation_id: &str,
-    ) -> Result<UiaExtraction, String> {
+    ) -> Result<UiaExtraction, OwnedWalkError> {
         let (_com, uia, root) = resolve(hwnd, instance, runtime_id_target, automation_id)?;
         let extracted = extract_from_root(store, &uia, &root);
         if crate::window::window_instance(hwnd) != Some(instance) {
-            return Err(crate::window::STALE_INSTANCE.to_owned());
+            return Err(OwnedWalkError::RootStale);
         }
-        extracted
+        Ok(extracted?)
     }
 
     /// windows-rs represents an S_OK/null tree-walker result as Error::empty.
@@ -1001,7 +1024,7 @@ mod native {
         root: UiaRoot,
         runtime_id_target: &[i32],
         automation_id: &str,
-    ) -> Result<String, String> {
+    ) -> Result<String, OwnedWalkError> {
         let element = find_in_root(&root, runtime_id_target, automation_id)?;
         // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
         let ctrl_type = unsafe { element.CurrentControlType() }
@@ -1012,14 +1035,14 @@ mod native {
             .unwrap_or("unknown")
             == "unknown";
         if is_unknown_role {
-            return Err("Secure text is unreadable".to_owned());
+            return Err("Secure text is unreadable".to_owned().into());
         }
         // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
         if unsafe { element.CurrentIsPassword() }
             .map_err(|e| format!("CurrentIsPassword: {e}"))?
             .as_bool()
         {
-            return Err("Secure text is unreadable".to_owned());
+            return Err("Secure text is unreadable".to_owned().into());
         }
         Ok(read_text_from_element(&element))
     }
@@ -1033,7 +1056,7 @@ mod native {
     pub fn live_elements_owned(
         hwnd: isize,
         instance: WindowInstance,
-    ) -> Result<UiaExtraction, String> {
+    ) -> Result<UiaExtraction, OwnedWalkError> {
         walk_instance(hwnd, instance, root_elements)
     }
 
@@ -1061,9 +1084,9 @@ mod native {
         instance: WindowInstance,
         runtime_id_target: &[i32],
         automation_id: &str,
-    ) -> Result<ElementSnapshot, String> {
+    ) -> Result<ElementSnapshot, OwnedWalkError> {
         let (_com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)?;
-        let snapshot = (|| -> Result<ElementSnapshot, String> {
+        let snapshot = (|| -> Result<ElementSnapshot, OwnedWalkError> {
             ensure_actionable(&element)?;
             // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
             let rect = unsafe {
@@ -1082,7 +1105,7 @@ mod native {
             })
         })();
         if crate::window::window_instance(hwnd) != Some(instance) {
-            return Err(crate::window::STALE_INSTANCE.to_owned());
+            return Err(OwnedWalkError::RootStale);
         }
         snapshot
     }
@@ -1214,10 +1237,12 @@ mod native {
     /// Query failures refuse safely; no mutating pattern has been attempted.
     /// Pass it to `map_err` in a closure: by name, `track_caller` reports a `core` line.
     #[track_caller]
-    fn before_delivery(message: String) -> ProtocolError {
-        let code = if message == crate::deadline::MESSAGE {
-            ErrorCode::InputDeadlineExpired
-        } else if message == "Element reference is stale" {
+    fn before_delivery(error: impl Into<OwnedWalkError>) -> ProtocolError {
+        let message = match error.into().into_message() {
+            Ok(message) => message,
+            Err(refusal) => return refusal,
+        };
+        let code = if message == "Element reference is stale" {
             ErrorCode::StaleRef
         } else if message == crate::window::STALE_INSTANCE {
             ErrorCode::RootStale
@@ -1236,7 +1261,7 @@ mod native {
         )
     }
 
-    fn ensure_actionable(element: &IUIAutomationElement) -> Result<(), String> {
+    fn ensure_actionable(element: &IUIAutomationElement) -> Result<(), OwnedWalkError> {
         admit_lookup()?;
         if !unsafe { element.CurrentIsEnabled() }
             .map_err(|e| format!("CurrentIsEnabled: {e}"))?
@@ -1245,7 +1270,9 @@ mod native {
                 .map_err(|e| format!("CurrentIsOffscreen: {e}"))?
                 .as_bool()
         {
-            return Err("Element reference is disabled or offscreen".to_owned());
+            return Err("Element reference is disabled or offscreen"
+                .to_owned()
+                .into());
         }
         Ok(())
     }
@@ -1513,7 +1540,7 @@ mod native {
                 false
             } else if control_type == UIA_EditControlTypeId {
                 let (value, text) = read_only_signals(&focused);
-                crate::guard::writable_signals(value, text).is_some()
+                crate::guard::writable_signals(value, text)?.is_some()
             } else {
                 control_type == UIA_DocumentControlTypeId && editable_document(&focused)?
             };
@@ -1591,25 +1618,23 @@ mod native {
             )
         };
         let (value, text) = read_only_signals(element);
-        Ok(crate::guard::document_editable(
-            focusable.as_bool(),
-            enabled.as_bool(),
-            value,
-            text,
-        ))
+        crate::guard::document_editable(focusable.as_bool(), enabled.as_bool(), value, text)
     }
 
     /// RuntimeId of the window's own UIA element, only while it is `instance`.
-    pub fn window_runtime_id(hwnd: isize, instance: WindowInstance) -> Result<Vec<i32>, String> {
+    pub fn window_runtime_id(
+        hwnd: isize,
+        instance: WindowInstance,
+    ) -> Result<Vec<i32>, OwnedWalkError> {
         walk_instance(hwnd, instance, |root| runtime_id(&root.root))
     }
 
     /// Run `walk` on the window's UIA root only while it is `instance`.
-    fn walk_instance<T>(
+    fn walk_instance<T, E: Into<OwnedWalkError>>(
         hwnd: isize,
         instance: WindowInstance,
-        walk: impl FnOnce(UiaRoot) -> Result<T, String>,
-    ) -> Result<T, String> {
+        walk: impl FnOnce(UiaRoot) -> Result<T, E>,
+    ) -> Result<T, OwnedWalkError> {
         super::walk_owned_root(
             hwnd,
             instance,
@@ -1617,10 +1642,6 @@ mod native {
             acquire_root,
             walk,
         )
-        .map_err(|error| match error {
-            super::OwnedWalkError::RootStale => crate::window::STALE_INSTANCE.to_owned(),
-            super::OwnedWalkError::Uia(message) => message,
-        })
     }
 
     /// A ref's `ScrollPattern`, resolved once so that a long scroll spends its time
@@ -1825,13 +1846,13 @@ mod native {
         instance: WindowInstance,
         runtime_id_target: &[i32],
         automation_id: &str,
-    ) -> Result<(ComGuard, IUIAutomation, IUIAutomationElement), String> {
+    ) -> Result<(ComGuard, IUIAutomation, IUIAutomationElement), OwnedWalkError> {
         if runtime_id_target.is_empty() {
-            return Err("Element reference is stale".to_owned());
+            return Err("Element reference is stale".to_owned().into());
         }
         let (root, element) = walk_instance(hwnd, instance, |root| {
             let element = find_in_root(&root, runtime_id_target, automation_id)?;
-            Ok((root, element))
+            Ok::<_, OwnedWalkError>((root, element))
         })?;
         let UiaRoot { uia, com, .. } = root;
         Ok((com, uia, element))
@@ -1842,9 +1863,9 @@ mod native {
         root: &UiaRoot,
         runtime_id_target: &[i32],
         automation_id: &str,
-    ) -> Result<IUIAutomationElement, String> {
+    ) -> Result<IUIAutomationElement, OwnedWalkError> {
         if runtime_id_target.is_empty() {
-            return Err("Element reference is stale".to_owned());
+            return Err("Element reference is stale".to_owned().into());
         }
         super::admit_lookup()?;
         let _discovery = DiscoveryLease::begin(&root.uia, &root.root)?;
@@ -2013,7 +2034,7 @@ pub fn read_text_in_root(
     root: UiaRoot,
     _runtime_id: &[i32],
     _automation_id: &str,
-) -> Result<String, String> {
+) -> Result<String, OwnedWalkError> {
     match root {}
 }
 /// Uninhabited off Windows: no UIA root can be acquired.
@@ -2039,7 +2060,7 @@ pub fn live_elements(_hwnd: isize) -> Result<UiaExtraction, String> {
 pub fn live_elements_owned(
     _hwnd: isize,
     _instance: crate::window::WindowInstance,
-) -> Result<UiaExtraction, String> {
+) -> Result<UiaExtraction, OwnedWalkError> {
     Ok(UiaExtraction {
         elements: Vec::new(),
         complete: true,
@@ -2051,8 +2072,8 @@ pub fn snapshot(
     _instance: crate::window::WindowInstance,
     _runtime_id: &[i32],
     _automation_id: &str,
-) -> Result<ElementSnapshot, String> {
-    Err("UIA is only supported on Windows".to_owned())
+) -> Result<ElementSnapshot, OwnedWalkError> {
+    Err("UIA is only supported on Windows".to_owned().into())
 }
 #[cfg(not(windows))]
 pub fn press(
@@ -2121,8 +2142,8 @@ pub fn focused_receiver(
 pub fn window_runtime_id(
     _hwnd: isize,
     _instance: crate::window::WindowInstance,
-) -> Result<Vec<i32>, String> {
-    Err("UIA is only supported on Windows".to_owned())
+) -> Result<Vec<i32>, OwnedWalkError> {
+    Err("UIA is only supported on Windows".to_owned().into())
 }
 /// Off Windows no `ScrollPattern` can be resolved, so none exists.
 #[cfg(not(windows))]
@@ -2179,6 +2200,11 @@ pub fn occlusion_ok(
 
 #[cfg(test)]
 mod unit_tests {
+    fn assert_deadline<T: std::fmt::Debug>(result: Result<T, OwnedWalkError>) {
+        let refusal = result.unwrap_err().into_message().unwrap_err();
+        assert_eq!(refusal.code, crate::ErrorCode::InputDeadlineExpired);
+    }
+
     #[test]
     fn the_runtime_id_scan_is_bounded_by_its_budget_and_the_request_deadline() {
         use super::find_runtime_id;
@@ -2190,7 +2216,7 @@ mod unit_tests {
         };
         assert_eq!(find_runtime_id(vec![1, 2, 3], &[2], || false, id), Ok(2));
         assert_eq!(reads.replace(0), 2);
-        let stale = Err("Element reference is stale".to_owned());
+        let stale = Err(OwnedWalkError::Uia("Element reference is stale".to_owned()));
         assert_eq!(find_runtime_id(vec![1, 2], &[3], || false, id), stale);
         assert_eq!(reads.replace(0), 2);
         // Out of time after two reads: no further provider call.
@@ -2201,13 +2227,13 @@ mod unit_tests {
         assert_eq!(reads.replace(0), 2);
         let late =
             crate::deadline::within(|| true, || find_runtime_id(vec![1], &[1], || false, id));
-        assert_eq!(late, Err(crate::deadline::MESSAGE.to_owned()));
+        assert_deadline(late);
         let cut_short =
             crate::deadline::within(|| true, || find_runtime_id(Vec::new(), &[1], || false, id));
-        assert_eq!(cut_short, Err(crate::deadline::MESSAGE.to_owned()));
+        assert_deadline(cut_short);
         assert_eq!(reads.get(), 0);
         let failed = find_runtime_id(vec![1], &[1], || false, |_| Err("gone".to_owned()));
-        assert_eq!(failed, Err("gone".to_owned()));
+        assert_eq!(failed, Err(OwnedWalkError::Uia("gone".to_owned())));
     }
 
     #[test]
@@ -2301,7 +2327,7 @@ mod unit_tests {
                 |_| Ok("root"),
                 |root| {
                     search_ran = true;
-                    Ok((root, "element"))
+                    Ok::<_, String>((root, "element"))
                 },
             );
             assert_eq!(result, Err(OwnedWalkError::RootStale));

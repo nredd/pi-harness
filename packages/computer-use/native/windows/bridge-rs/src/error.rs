@@ -48,6 +48,14 @@ pub enum ErrorCode {
     InputDeadlineExpired,
 }
 
+impl ErrorCode {
+    /// Whether every step that would rewrite a failure into its own refusal must pass this
+    /// one on unchanged: it says why nothing more was done, not what that step found.
+    pub fn passes_unchanged(self) -> bool {
+        matches!(self, ErrorCode::InputDeadlineExpired)
+    }
+}
+
 impl fmt::Display for ErrorCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let s = match self {
@@ -76,7 +84,7 @@ impl fmt::Display for ErrorCode {
 }
 
 /// A typed protocol error with a human-readable message and a machine-readable code.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProtocolError {
     pub message: String,
     pub code: ErrorCode,

@@ -7,7 +7,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 use windows_bridge::guard::{refuse_menu, FocusedWindow, Keyboard};
-use windows_bridge::uia::{Focus, ScrollAxis, ScrollTarget};
+use windows_bridge::uia::{Focus, OwnedWalkError, ScrollAxis, ScrollTarget};
 
 use serde_json::{json, Value};
 use windows_bridge::{
@@ -62,7 +62,7 @@ impl LookRecord {
         &self,
         action: &str,
         reference: &str,
-        window_runtime_id: impl FnOnce(isize, WindowInstance) -> Result<Vec<i32>, String>,
+        window_runtime_id: impl FnOnce(isize, WindowInstance) -> Result<Vec<i32>, OwnedWalkError>,
     ) -> Result<ElementRecord, ProtocolError> {
         if !Keyboard::parse(action).is_some_and(Keyboard::follows_focus)
             || reference != self.root_ref
@@ -2083,11 +2083,13 @@ fn read_text_error_from_uia(message: String) -> ProtocolError {
     }
 }
 
-fn stale_ref_from_uia(message: String) -> ProtocolError {
+fn stale_ref_from_uia(error: impl Into<OwnedWalkError>) -> ProtocolError {
+    let message = match error.into().into_message() {
+        Ok(message) => message,
+        Err(refusal) => return refusal,
+    };
     if message == window::STALE_INSTANCE {
         window::unverified_instance(true)
-    } else if message == deadline::MESSAGE {
-        ProtocolError::new(message, ErrorCode::InputDeadlineExpired)
     } else if message.contains("stale") || message.contains("Element reference") {
         ProtocolError::new("Element reference is stale", ErrorCode::StaleRef)
     } else {
@@ -2330,13 +2332,13 @@ fn handle_read_text(args: &Value) -> Result<Value, ProtocolError> {
 }
 
 /// Read text through the owner-bound walk, with Win32 and UIA access injected.
-fn handle_read_text_with<Root>(
+fn handle_read_text_with<Root, E: Into<OwnedWalkError>>(
     args: &Value,
     state: &Mutex<HelperState>,
     mut owner: impl FnMut(isize) -> Option<WindowInstance>,
     desktop_preflight: impl FnOnce(isize, u64) -> Result<(), ProtocolError>,
     acquire_root: impl FnOnce(isize) -> Result<Root, String>,
-    read_in_root: impl FnOnce(Root, &ElementRecord) -> Result<String, String>,
+    read_in_root: impl FnOnce(Root, &ElementRecord) -> Result<String, E>,
 ) -> Result<Value, ProtocolError> {
     let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(4096) as usize;
@@ -2358,11 +2360,7 @@ fn handle_read_text_with<Root>(
         return Err(if owner(element.hwnd) == Some(instance) {
             refused
         } else {
-            owned_walk_error(
-                windows_bridge::uia::OwnedWalkError::RootStale,
-                "Read",
-                stale_ref_from_uia,
-            )
+            owned_walk_error(OwnedWalkError::RootStale, "Read", stale_ref_from_uia)
         });
     }
     let text = windows_bridge::uia::walk_owned_root(
@@ -2411,16 +2409,17 @@ fn handle_wait_for(args: &Value) -> Result<Value, ProtocolError> {
 
 /// Map an owner-bound UIA walk failure; UIA errors use the caller's mapping.
 fn owned_walk_error(
-    error: windows_bridge::uia::OwnedWalkError,
+    error: OwnedWalkError,
     operation: &str,
     uia_error: impl FnOnce(String) -> ProtocolError,
 ) -> ProtocolError {
     match error {
-        windows_bridge::uia::OwnedWalkError::RootStale => ProtocolError::new(
+        OwnedWalkError::RootStale => ProtocolError::new(
             format!("{operation} target is no longer the admitted window instance; rediscover it with find_roots"),
             ErrorCode::RootStale,
         ),
-        windows_bridge::uia::OwnedWalkError::Uia(message) => uia_error(message),
+        OwnedWalkError::Uia(message) => uia_error(message),
+        OwnedWalkError::Refused(refusal) => refusal,
     }
 }
 
@@ -3391,10 +3390,22 @@ mod tests {
         };
         assert_eq!(act(Some(0)), ErrorCode::InputDeadlineExpired);
         assert_eq!(act(Some(60_000)), ErrorCode::StaleLook);
-        assert_eq!(
-            stale_ref_from_uia(deadline::MESSAGE.to_owned()).code,
-            ErrorCode::InputDeadlineExpired
+    }
+
+    #[test]
+    fn every_error_rewriter_passes_a_deadline_refusal_on() {
+        let refusal = || deadline::within(|| true, deadline::check).unwrap_err();
+        let looked_up = stale_ref_from_uia(OwnedWalkError::from(refusal()));
+        assert_eq!(looked_up.code, ErrorCode::InputDeadlineExpired);
+        let walked = owned_walk_error(refusal().into(), "Read", read_text_error_from_uia);
+        assert_eq!(walked.code, ErrorCode::InputDeadlineExpired);
+        let admitted = admit_keyboard_receiver_with(
+            Keyboard::Text,
+            || None,
+            || Err(refusal()),
+            |_| panic!("admitted past the deadline"),
         );
+        assert_eq!(admitted.unwrap_err().code, ErrorCode::InputDeadlineExpired);
     }
 
     #[test]
@@ -3706,9 +3717,7 @@ mod tests {
             assert_eq!(error.code, ErrorCode::StaleRef, "{action} {reference}");
         }
         let replaced = look
-            .action_element("keypress", "@w1", |_, _| {
-                Err(window::STALE_INSTANCE.to_owned())
-            })
+            .action_element("keypress", "@w1", |_, _| Err(OwnedWalkError::RootStale))
             .unwrap_err();
         assert_eq!(replaced.code, ErrorCode::RootStale);
     }
@@ -4992,7 +5001,9 @@ mod tests {
             |_| Some(owned_by(7)),
             |_, _| Ok(()),
             |_| Ok(()),
-            |_, _| panic!("custom unknown element must be refused before reading text"),
+            |_, _| -> Result<String, String> {
+                panic!("custom unknown element must be refused before reading text")
+            },
         )
         .expect_err("unknown role must refuse read_text");
         assert_eq!(denied.code, ErrorCode::SecureTextUnreadable);

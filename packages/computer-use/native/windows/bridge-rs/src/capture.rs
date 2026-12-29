@@ -111,6 +111,18 @@ use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
 
+/// The refusal of a failed element walk of the window being captured.
+#[cfg(any(windows, test))]
+fn walk_refusal(error: crate::uia::OwnedWalkError) -> ProtocolError {
+    match error.into_message() {
+        Ok(message) if message == crate::window::STALE_INSTANCE => {
+            crate::window::unverified_instance(true)
+        }
+        Ok(message) => ProtocolError::new(message, ErrorCode::InternalError),
+        Err(refusal) => refusal,
+    }
+}
+
 #[cfg(any(windows, test))]
 fn is_effectively_blank_bgra(bits: &[u8]) -> bool {
     let mut sampled = 0usize;
@@ -345,13 +357,7 @@ fn screenshot_impl(
     // 5. Optionally extract UIA accessibility elements.
     if include_elements {
         let extraction = crate::uia::live_elements_owned(hwnd.0 as isize, expected_instance)
-            .map_err(|message| {
-                if message == crate::window::STALE_INSTANCE {
-                    crate::window::unverified_instance(true)
-                } else {
-                    ProtocolError::new(message, ErrorCode::InternalError)
-                }
-            })?;
+            .map_err(walk_refusal)?;
         if let Some(obj) = result.as_object_mut() {
             obj.insert("axComplete".to_owned(), Value::Bool(extraction.complete));
             if !extraction.elements.is_empty() {
@@ -664,6 +670,18 @@ fn encode_png(
 mod unit_tests {
     use super::*;
     use crate::error::ErrorCode;
+
+    #[test]
+    fn a_failed_capture_walk_keeps_a_deadline_refusal() {
+        use crate::uia::OwnedWalkError;
+        let deadline = crate::deadline::within(|| true, crate::deadline::check).unwrap_err();
+        let refused = walk_refusal(deadline.into());
+        assert_eq!(refused.code, ErrorCode::InputDeadlineExpired);
+        let replaced = walk_refusal(OwnedWalkError::RootStale);
+        assert_eq!(replaced.code, ErrorCode::RootStale);
+        let failed = walk_refusal("provider".to_owned().into());
+        assert_eq!(failed.code, ErrorCode::InternalError);
+    }
     #[cfg(windows)]
     use crate::refs::NativeHandle;
     use crate::state::StateId;

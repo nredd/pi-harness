@@ -150,7 +150,8 @@ pub fn deliver_path<T>(
 }
 
 /// Move focus and read it back. No input has been posted yet, so every failure is a
-/// plain refusal: `root_stale` keeps its code, anything else is `focus_not_acquired`.
+/// plain refusal: `root_stale` keeps its code, what `passes_unchanged` is left as it is,
+/// anything else is `focus_not_acquired`.
 pub fn deliver_focus(
     set: impl FnOnce() -> Result<(), ProtocolError>,
     verify: impl FnOnce() -> Result<bool, ProtocolError>,
@@ -162,6 +163,7 @@ pub fn deliver_focus(
         )
     };
     let failed = |error: ProtocolError| match error.code {
+        code if code.passes_unchanged() => error,
         ErrorCode::RootStale => refusal(&error.message, ErrorCode::RootStale),
         _ => refusal(&error.message, ErrorCode::FocusNotAcquired),
     };
@@ -175,16 +177,30 @@ pub fn deliver_focus(
     Ok(())
 }
 
+/// What a control's `ValuePattern` and TextPattern report about being read-only.
+pub type ReadOnlySignals = (Option<bool>, Option<Option<bool>>);
+
 /// The read-only signals of a text control that may take input, or `None`. A read-only
 /// signal from either query refuses, and so does a failed query: input is never posted
 /// on a guess. `value` is `None` without a ValuePattern; `text` is `None` without a
-/// TextPattern, `Some(None)` when it reports no flag.
+/// TextPattern, `Some(None)` when it reports no flag. A query failure that
+/// `passes_unchanged` is returned, not read as read-only.
 pub fn writable_signals(
     value: Result<Option<bool>, ProtocolError>,
     text: Result<Option<Option<bool>>, ProtocolError>,
-) -> Option<(Option<bool>, Option<Option<bool>>)> {
-    let (value, text) = (value.ok()?, text.ok()?);
-    (value != Some(true) && text != Some(Some(true))).then_some((value, text))
+) -> Result<Option<ReadOnlySignals>, ProtocolError> {
+    let failures = [value.as_ref().err(), text.as_ref().err()];
+    if let Some(refusal) = failures
+        .into_iter()
+        .flatten()
+        .find(|error| error.code.passes_unchanged())
+    {
+        return Err(refusal.clone());
+    }
+    let (Ok(value), Ok(text)) = (value, text) else {
+        return Ok(None);
+    };
+    Ok((value != Some(true) && text != Some(Some(true))).then_some((value, text)))
 }
 
 /// Whether a `Document` control takes typed text: it can hold focus, is enabled and
@@ -194,11 +210,11 @@ pub fn document_editable(
     enabled: bool,
     value: Result<Option<bool>, ProtocolError>,
     text: Result<Option<Option<bool>>, ProtocolError>,
-) -> bool {
-    focusable
+) -> Result<bool, ProtocolError> {
+    let signals = writable_signals(value, text)?;
+    Ok(focusable
         && enabled
-        && writable_signals(value, text)
-            .is_some_and(|(value, text)| value.is_some() || text.is_some())
+        && signals.is_some_and(|(value, text)| value.is_some() || text.is_some()))
 }
 
 /// Refuse a `ValuePattern` write to a control whose value is read-only.
@@ -251,11 +267,12 @@ impl FocusedWindow {
     }
 }
 
-/// Map a failed focus query made before any input was posted: `root_stale` keeps its
-/// code, anything else is `focus_not_acquired`.
+/// Map a failed focus query made before any input was posted: `root_stale` and what
+/// `passes_unchanged` keep their code, anything else is `focus_not_acquired`.
 pub fn focus_refusal(error: ProtocolError) -> ProtocolError {
     match error.code {
         ErrorCode::RootStale => error,
+        code if code.passes_unchanged() => error,
         _ => ProtocolError::new(error.message, ErrorCode::FocusNotAcquired),
     }
 }
@@ -272,13 +289,16 @@ pub fn leaf_control(
 
 /// Whether focus is known to be inside the target already. When that read fails, only a
 /// `leaf` target goes on to `SetFocus`: on the window root or a container it could take
-/// focus from the child that has it, so those refuse. `root_stale` always refuses.
+/// focus from the child that has it, so those refuse. `root_stale` and what
+/// `passes_unchanged` always refuse.
 pub fn already_focused(
     probe: Result<bool, ProtocolError>,
     leaf: impl FnOnce() -> Result<bool, ProtocolError>,
 ) -> Result<bool, ProtocolError> {
     match probe {
-        Err(error) if error.code == ErrorCode::RootStale => Err(error),
+        Err(error) if error.code == ErrorCode::RootStale || error.code.passes_unchanged() => {
+            Err(error)
+        }
         Err(error) => match leaf() {
             Ok(true) => Ok(false),
             Ok(false) => Err(focus_refusal(error)),
