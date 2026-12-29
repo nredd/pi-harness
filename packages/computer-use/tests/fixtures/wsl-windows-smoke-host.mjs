@@ -19,15 +19,17 @@ import { createInterface } from "node:readline";
  */
 export function openBridge(bridgeExe, env) {
 	const child = spawn(bridgeExe, [], { cwd: path.dirname(bridgeExe), env, stdio: ["pipe", "pipe", "pipe"] });
-	const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+	const reader = createInterface({ input: child.stdout });
+	const lines = reader[Symbol.asyncIterator]();
 	let err = "";
 	let sent = 0;
 	child.stderr?.on("data", (chunk) => {
 		err += String(chunk);
 	});
-	// A failed start or write ends stdout, which the pending request reports.
+	// The pending request reports a failed start. Bun leaves stdout open after one.
 	child.on("error", (error) => {
 		err += error.message;
+		reader.close();
 	});
 	child.stdin.on("error", (error) => {
 		err += error.message;

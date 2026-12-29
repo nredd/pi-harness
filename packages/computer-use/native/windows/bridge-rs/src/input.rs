@@ -78,6 +78,16 @@ pub fn with_blocklist<T>(
     }
 }
 
+/// Whether this request already posted physical input, so that any error it ends with is
+/// uncertain.
+pub fn has_posted() -> bool {
+    INPUT_POLICY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|p| p.posted_at.is_some())
+    })
+}
+
 /// Preserve uncertainty when a later batch step refuses after an earlier physical post.
 /// A deadline refusal is left plain: it precedes its action's first post (a later one is
 /// a reply), so the batch can still report the steps that ran.
@@ -2038,6 +2048,19 @@ pub(crate) mod tests {
         with_target(1, instance, || {
             post_input_on_sink(&sink, None, false, false, |_| Ok(()))
         })
+    }
+
+    #[test]
+    fn a_request_has_posted_only_after_its_own_first_post() {
+        assert!(!has_posted());
+        with_blocklist(&json!({"blockedApps":["secret.exe"]}), || {
+            assert!(!has_posted());
+            post_once()?;
+            assert!(has_posted());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!has_posted());
     }
 
     #[test]

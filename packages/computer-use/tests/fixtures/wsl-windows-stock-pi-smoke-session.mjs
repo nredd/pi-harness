@@ -10,6 +10,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { windowsRequestBudgetMs } from "../../src/platform/windows/helper.ts";
 import { openBridge, runBridgeOnce, stopOwnScript } from "./wsl-windows-smoke-host.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -67,7 +68,13 @@ async function findWindowsTempRoot() {
 
 /**
  * @typedef {import("../../src/platform/windows/helper.ts").WindowsSessionDiagnostics} BridgeDiagnostics
- * @typedef {{ windowId?: number; isMinimized?: boolean }} BridgeRoot
+ * @typedef {{ windowId?: number; isMinimized?: boolean; rootRef?: string; kind?: string }} BridgeRoot
+ * @typedef {{ title?: string; ref?: string; children: OutlineNode[] }} OutlineNode
+ * @typedef {{ change?: string; kind?: string; ref?: string }} DeltaItem
+ * @typedef {object} DirectReply A helper reply to one of the smoke's direct requests.
+ * @property {boolean} [ok]
+ * @property {{ code?: string }} [error]
+ * @property {{ roots?: BridgeRoot[]; lookId?: string; outline?: OutlineNode; steps?: { error?: { code?: string }; evidence?: unknown }[]; rootDelta?: DeltaItem[] }} [result]
  */
 
 /**
@@ -515,10 +522,11 @@ try {
 		pass("pattern-with-coordinate HID fallback", "non-invokable control delivered via hid -> Clicked: 1");
 
 		// A provider slower than the request deadline, driven over the wire so the client's timeout is the smoke's
-		// own: the helper refuses at `budgetMs`, which the client sets 1.5 s short of that timeout.
+		// own: the helper refuses at the `budgetMs` the client derives from it. The delay is past that budget and
+		// short of UIA's 500 ms call timeout.
 		const clientMs = 1_700;
-		const budgetMs = clientMs - 1_500;
-		const delayMs = 400;
+		const budgetMs = windowsRequestBudgetMs(clientMs);
+		const delayMs = 300;
 		const bridge = openBridge(bridgeExe, { ...process.env, WSL_INTEROP: interop });
 		try {
 			const ask = async (
@@ -527,22 +535,24 @@ try {
 				/** @type {number} */ budget = 8_000,
 			) => {
 				const started = Date.now();
-				const reply = /** @type {Record<string, any>} */ (
+				const reply = /** @type {DirectReply} */ (
 					await bridge.request({ cmd, args: { ...args, blockedApps: ["blocked-fixture.exe"] }, budgetMs: budget })
 				);
 				return { reply, ms: Date.now() - started };
 			};
-			const listed = (await ask("listRoots", { pid: app.pid })).reply.result.roots;
-			const rootRef = listed.find((/** @type {BridgeRoot} */ root) => root.windowId === app.hwnd)?.rootRef;
+			const appRoots = async () => (await ask("listRoots", { pid: app.pid })).reply.result?.roots ?? [];
+			const rootRef = (await appRoots()).find((root) => root.windowId === app.hwnd)?.rootRef;
 			const clickSlow = async () => {
 				const { reply } = await ask("look", { rootRef, windowId: app.hwnd });
 				assert.equal(reply.ok, true, JSON.stringify(reply.error));
-				const find = (/** @type {any} */ node) =>
+				/** @type {(node: OutlineNode) => string | undefined} */
+				const find = (node) =>
 					node.title === "Slow provider control" ? node.ref : node.children.map(find).find(Boolean);
-				const ref = find(reply.result.outline);
+				const outline = reply.result?.outline;
+				const ref = outline && find(outline);
 				assert(ref, "the slow control must be in the outline");
 				return {
-					lookId: reply.result.lookId,
+					lookId: reply.result?.lookId,
 					pid: app.pid,
 					action: "click",
 					policy: "foreground",
@@ -564,10 +574,11 @@ try {
 			assert.equal(step?.error?.code, "input_deadline_expired", JSON.stringify(batch.reply));
 			assert.equal(step.evidence, undefined, JSON.stringify(step));
 			assert(batch.ms < clientMs, `actBatch replied after ${batch.ms} ms`);
+			app.child.stdin.write("slow 0\n");
+			await app.state();
 			// A look already past its deadline is refused, not answered with an empty outline.
 			const late = await ask("look", { rootRef, windowId: app.hwnd, includeImage: false }, 0);
 			assert.equal(late.reply.error?.code, "input_deadline_expired", JSON.stringify(late.reply));
-			app.child.stdin.write("slow 0\n");
 			assert.equal(await slowClicks(), 0, "a refused act must deliver nothing");
 			// The same helper keeps serving: it looks again and the click lands.
 			const served = await ask("act", await clickSlow());
@@ -579,14 +590,8 @@ try {
 			);
 
 			// A right click opens the context menu as a new root, and `Escape` closes it.
-			const appRoots = async () =>
-				/** @type {{ rootRef: string; kind: string }[]} */ (
-					(await ask("listRoots", { pid: app.pid })).reply.result.roots
-				);
-			const delta = (/** @type {Record<string, any>} */ reply, /** @type {string} */ change) =>
-				reply.result?.rootDelta?.find(
-					(/** @type {Record<string, unknown>} */ item) => item.change === change && item.kind === "menu",
-				);
+			const delta = (/** @type {DirectReply} */ reply, /** @type {string} */ change) =>
+				reply.result?.rootDelta?.find((item) => item.change === change && item.kind === "menu");
 			const opened = await ask("act", { ...(await clickSlow()), params: { button: "right" } });
 			const appeared = delta(opened.reply, "appeared");
 			assert(appeared, JSON.stringify(opened.reply));

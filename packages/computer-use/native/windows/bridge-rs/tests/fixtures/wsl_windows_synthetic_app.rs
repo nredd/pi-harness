@@ -589,7 +589,8 @@ mod native {
                 }
                 Ok("close") => break,
                 Ok(command) if command.starts_with("slow ") => {
-                    SLOW_MS.store(command[5..].parse().unwrap_or(0), Ordering::SeqCst);
+                    let delay = command.trim_start_matches("slow ").parse();
+                    SLOW_MS.store(delay.expect("slow <ms>"), Ordering::SeqCst);
                 }
                 Ok(command) if command.starts_with("popup") => {
                     let (name, owner) = command.split_once(' ').unwrap_or((command, ""));

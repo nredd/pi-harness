@@ -434,7 +434,9 @@ again, then restart Pi). Before anything is sent, the native client refuses a ti
 the WSL one refuses a non-finite one or one below 1 ms (it caps the rest at 120 s).
 The search for a target element also has its own 1.5 s bound after the tree walk, whatever the request.
 A `look` whose deadline passed before its tree walk produced any element is refused with `input_deadline_expired`,
-scoped or not. One cut short later returns what it walked, marked truncated (rendered `[truncated]`).
+scoped or not. One cut short later returns what it walked, marked truncated (rendered `[truncated]`), and so does one
+that already posted the Alt hint, even with nothing walked. A provider call that outlasts UIA's 500 ms timeout fails on
+its own, e.g. as a plain `internal_error`, also when the deadline has passed by then.
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
@@ -990,8 +992,9 @@ creation time. Each root ref names one instance:
 - Discovery issues the native root ref (`@w`) per HWND and tag, and `find_roots` issues the `@r` per
   native ref, so a same-HWND replacement is listed under a NEW `@r`. A root ref denotes the instance it
   was issued for; rediscovery never moves an old ref onto the replacement
-- A `rootDelta` item of an `act` or `actBatch` reply carries the same native ref, from the same helper
-  store, so it matches the root `listRoots` listed or will list
+- A `rootDelta` item of an `act` or `actBatch` reply that comes from the before and after window listings carries
+  the same native ref, from the same helper store, so it matches the root `listRoots` listed or will list. An item
+  known only from a window event, and the foreground-app item, carry none
 - Native root refs are namespaced per helper lifetime: each helper process numbers them from a random
   nonzero 32-bit nonce in the high half of the ref number. After a helper restart an old `@r` stays
   `root_stale` even when the same HWND and PID now host an untagged replacement that the new helper

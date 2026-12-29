@@ -763,7 +763,7 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
     }
     // Discard elements captured across a replacement of the observed instance.
     window::ensure_instance(root_hwnd, instance, Ok(()))?;
-    refuse_unwalked_outline(&elements, elements_complete)?;
+    refuse_unwalked_outline(&elements, elements_complete, input::has_posted())?;
 
     let look_id = fresh_look_id()?;
     let describe_started = Instant::now();
@@ -844,9 +844,15 @@ fn handle_look(args: &Value) -> Result<Value, ProtocolError> {
 }
 
 /// Refuse a look whose deadline passed before its tree walk produced any element: an
-/// empty truncated outline would tell the client nothing. One cut short later is returned.
-fn refuse_unwalked_outline(elements: &[Value], complete: bool) -> Result<(), ProtocolError> {
-    if elements.is_empty() && !complete {
+/// empty truncated outline would tell the client nothing. One cut short later is returned,
+/// and so is one that already `posted` input (the focus hint of a foreground transition),
+/// since refusing that one would end the helper as uncertain.
+fn refuse_unwalked_outline(
+    elements: &[Value],
+    complete: bool,
+    posted: bool,
+) -> Result<(), ProtocolError> {
+    if elements.is_empty() && !complete && !posted {
         deadline::check()?;
     }
     Ok(())
@@ -3447,15 +3453,16 @@ mod tests {
         deadline::within(
             || true,
             || {
-                let refused = refuse_unwalked_outline(&[], false).unwrap_err();
+                let refused = refuse_unwalked_outline(&[], false, false).unwrap_err();
                 assert_eq!(refused.code, ErrorCode::InputDeadlineExpired);
                 assert!(!refused.outcome_uncertain());
-                // Cut short mid-walk, or whole and empty: the outline is returned.
-                assert!(refuse_unwalked_outline(&element, false).is_ok());
-                assert!(refuse_unwalked_outline(&[], true).is_ok());
+                // Cut short mid-walk, whole and empty, or after a posted hint: returned.
+                assert!(refuse_unwalked_outline(&element, false, false).is_ok());
+                assert!(refuse_unwalked_outline(&[], true, false).is_ok());
+                assert!(refuse_unwalked_outline(&[], false, true).is_ok());
             },
         );
-        assert!(refuse_unwalked_outline(&[], false).is_ok());
+        assert!(refuse_unwalked_outline(&[], false, false).is_ok());
     }
 
     #[test]
