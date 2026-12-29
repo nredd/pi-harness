@@ -935,8 +935,8 @@ pub fn ensure_instance<T>(
     }
 }
 
-/// Message of the refusal for an admitted window that is gone or replaced; UIA
-/// helpers return it as a string error and callers map it back to `root_stale`.
+/// Message of the refusal for an admitted window that is gone or replaced. UIA helpers
+/// report that as [`crate::uia::OwnedWalkError::RootStale`], never as this text.
 pub const STALE_INSTANCE: &str =
     "Target window is no longer the admitted instance; rediscover it with find_roots";
 

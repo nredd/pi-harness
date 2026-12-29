@@ -506,6 +506,7 @@ impl From<crate::ProtocolError> for OwnedWalkError {
 impl OwnedWalkError {
     /// The failure text a caller maps to its own code, or the refusal it passes on; owner
     /// loss is already `root_stale`.
+    #[track_caller]
     pub fn message_or_refusal(self) -> Result<String, crate::ProtocolError> {
         match self {
             Self::RootStale => Err(crate::window::unverified_instance(true)),
@@ -2190,6 +2191,17 @@ mod unit_tests {
     fn assert_deadline<T: std::fmt::Debug>(result: Result<T, OwnedWalkError>) {
         let refusal = result.unwrap_err().message_or_refusal().unwrap_err();
         assert_eq!(refusal.code, crate::ErrorCode::InputDeadlineExpired);
+    }
+
+    #[test]
+    fn a_replaced_window_refusal_names_the_caller_that_mapped_it() {
+        let line = line!() + 1;
+        let refusal = OwnedWalkError::RootStale.message_or_refusal();
+        let report = refusal.unwrap_err().exit_report("act");
+        assert!(
+            report.contains(&format!("raised=uia.rs:{line} ")),
+            "{report}"
+        );
     }
 
     #[test]

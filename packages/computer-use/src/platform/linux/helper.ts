@@ -58,7 +58,7 @@ export const LINUX_REQUIRED_HELPER_FEATURES = ["snapshot-deadline", "release-jou
  * the line spends in the pipe and the gap between the helper's last check and its post.
  */
 export const LINUX_REQUEST_DEADLINE_MARGIN_MS = 250;
-/** The longest helper command timeout: Node's timers cannot wait longer. */
+/** The Linux client's {@link MAX_TIMER_MS}. */
 export const LINUX_MAX_TIMEOUT_MS = MAX_TIMER_MS;
 export const LINUX_HELPER_PATH =
 	process.env.PI_COMPUTER_USE_LINUX_HELPER_PATH ||

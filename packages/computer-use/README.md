@@ -425,7 +425,8 @@ client's commands are refused; reads need none. It advertises `request-deadline-
 helper without it: the native one sends none of those commands (`helper_capability_missing`; rebuild with
 `npm run build:windows`, then restart Pi: setup reinstalls a `prebuilt/windows/windows-bridge.exe` as it finds it, so a
 stale one must be rebuilt or removed), the WSL one sends nothing but `diagnostics` and closes (provision the helper
-again, then restart Pi). A client timeout outside 1 to 2147483647 ms is refused before anything is sent.
+again, then restart Pi). Before anything is sent, the native client refuses a timeout outside 1 to 2147483647 ms, and
+the WSL one refuses a non-finite one or one below 1 ms (it caps the rest at 120 s).
 The search for a target element also has its own 1.5 s bound after the tree walk, whatever the request.
 A `look` whose deadline has passed by the time it walks the tree can return an outline with no children and its root
 marked truncated (rendered `[truncated]`), while a scoped look in that state is refused with `input_deadline_expired`.
