@@ -2490,8 +2490,10 @@ fn owned_walk_error(
             format!("{operation} target is no longer the admitted window instance; rediscover it with find_roots"),
             ErrorCode::RootStale,
         ),
-        OwnedWalkError::Uia(message) => uia_error(message),
-        OwnedWalkError::Refused(refusal) => refusal,
+        other => match other.message_or_refusal() {
+            Ok(message) => uia_error(message),
+            Err(refusal) => refusal,
+        },
     }
 }
 
@@ -3453,6 +3455,9 @@ mod tests {
         let looked_up = stale_ref_from_uia(OwnedWalkError::from(refusal()));
         assert_eq!(looked_up.code, ErrorCode::InputDeadlineExpired);
         let walked = owned_walk_error(refusal().into(), "Read", read_text_error_from_uia);
+        assert_eq!(walked.code, ErrorCode::InputDeadlineExpired);
+        let failed = OwnedWalkError::Uia("provider failure".to_owned());
+        let walked = deadline::within(|| true, || owned_walk_error(failed, "Wait", internal));
         assert_eq!(walked.code, ErrorCode::InputDeadlineExpired);
         let admitted = admit_keyboard_receiver_with(
             Keyboard::Text,

@@ -505,12 +505,17 @@ impl From<crate::ProtocolError> for OwnedWalkError {
 
 impl OwnedWalkError {
     /// The failure text a caller maps to its own code, or the refusal it passes on; owner
-    /// loss is already `root_stale`.
+    /// loss is already `root_stale`. Every failed UIA lookup or read is converted here, so
+    /// one that fails past the request deadline, e.g. on UIA's own call timeout, is the
+    /// deadline refusal.
     #[track_caller]
     pub fn message_or_refusal(self) -> Result<String, crate::ProtocolError> {
         match self {
             Self::RootStale => Err(crate::window::unverified_instance(true)),
-            Self::Uia(message) => Ok(message),
+            Self::Uia(message) => {
+                crate::deadline::check()?;
+                Ok(message)
+            }
             Self::Refused(refusal) => Err(refusal),
         }
     }
@@ -2201,6 +2206,23 @@ mod unit_tests {
         assert!(
             report.contains(&format!("raised=uia.rs:{line} ")),
             "{report}"
+        );
+    }
+
+    #[test]
+    fn a_uia_failure_past_the_deadline_is_the_deadline_refusal() {
+        let failed = || OwnedWalkError::from("UIA tree-walker provider failure".to_owned());
+        // With time left it keeps its own text, for the caller's code.
+        let message = crate::deadline::within(|| false, || failed().message_or_refusal());
+        assert_eq!(message, Ok("UIA tree-walker provider failure".to_owned()));
+        crate::deadline::within(
+            || true,
+            || {
+                assert_deadline::<()>(Err(failed()));
+                // A replaced window is still what the lookup found.
+                let replaced = OwnedWalkError::RootStale.message_or_refusal();
+                assert_eq!(replaced.unwrap_err().code, crate::ErrorCode::RootStale);
+            },
         );
     }
 

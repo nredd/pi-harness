@@ -172,7 +172,8 @@ covering bounded UIA discovery/reads, `setText`/`press` actions, pattern-with-co
 fallback, minimize/restore screenshot capture, `blocked_apps` refusal, concurrent session lock
 queueing, and retained-lease preservation. A slow-provider case (`#2096`) delays the UIA provider of one synthetic
 control past the deadline: `act` and `actBatch` reply `input_deadline_expired` before the client's timeout with
-nothing delivered, and the same helper then clicks the control. Keyboard cases (`#2046`) type into the entry field through
+nothing delivered, also when UIA's own call timeout fails the call (`#2108`), and the same helper then clicks the
+control. Keyboard cases (`#2046`) type into the entry field through
 the outline root ref and through current focus without a ref, before and after a click, and show that a
 refused `typeText` on a button keeps the helper and releases the lease. A menu-bar case (`#2068`) opens the `File`
 drop-down with `Alt+F`, shows from the fixture's own state that `Down` and `Escape` arrived and closed the menu without
@@ -437,8 +438,9 @@ the WSL one refuses a non-finite one or one below 1 ms (it caps the rest at 120 
 The search for a target element also has its own 1.5 s bound after the tree walk, whatever the request.
 A `look` whose deadline passed before its tree walk produced any element is refused with `input_deadline_expired`,
 scoped or not. One cut short later returns what it walked, marked truncated (rendered `[truncated]`). After a posted Alt
-hint a walk that comes up empty is returned the same way. A provider call that outlasts UIA's 500 ms timeout fails on
-its own, e.g. as a plain `internal_error`, also when the deadline has passed by then.
+hint a walk that comes up empty is returned the same way. A UIA lookup or read that fails, e.g. a provider call that
+outlasts UIA's 500 ms timeout, is `input_deadline_expired` once the deadline has passed, and until then keeps its own
+code, e.g. `internal_error`.
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
