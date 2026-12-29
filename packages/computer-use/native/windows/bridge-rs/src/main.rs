@@ -3361,16 +3361,15 @@ mod tests {
         }
     }
 
-    /// One action of a request that had spent `carried` scroll time, with lookups that
-    /// take `lookup`; also how long the action took.
-    fn timed_action(
+    /// `timed_scroll` of `target` on a fake `clock` that every element lookup advances
+    /// by `lookup`.
+    fn timed_on(
+        clock: &Cell<Duration>,
         target: &FakeScroll,
         requested: [f64; 2],
-        carried: Duration,
         lookup: Duration,
-    ) -> (Value, Duration) {
-        SCROLL_SPENT.set(carried);
-        let (epoch, clock) = (Instant::now(), Cell::new(Duration::ZERO));
+    ) -> Result<Value, ProtocolError> {
+        let epoch = Instant::now();
         let scrolled = timed_scroll(
             requested,
             || epoch + clock.get(),
@@ -3379,8 +3378,24 @@ mod tests {
                 Ok(())
             },
             || Ok(Some(target)),
-        );
-        (scrolled.unwrap().unwrap(), clock.get())
+        )?;
+        Ok(scrolled.unwrap())
+    }
+
+    /// One action of a request that had spent `carried` scroll time, with lookups that
+    /// take `lookup`; also how long the action took.
+    fn timed_action(
+        target: &FakeScroll,
+        requested: [f64; 2],
+        carried: Duration,
+        lookup: Duration,
+    ) -> (Value, Duration) {
+        // A shutdown test sets `INPUT_CLOSED` under this lock.
+        let _admission = ADMISSION_TEST_LOCK.lock().unwrap();
+        SCROLL_SPENT.set(carried);
+        let clock = Cell::new(Duration::ZERO);
+        let reply = timed_on(&clock, target, requested, lookup).unwrap();
+        (reply, clock.get())
     }
 
     /// Only time carried in from earlier actions refuses one: the first scroll of a
@@ -3459,23 +3474,14 @@ mod tests {
     ) -> Result<(Value, Duration), ProtocolError> {
         let _admission = ADMISSION_TEST_LOCK.lock().unwrap();
         SCROLL_SPENT.set(Duration::ZERO);
-        let (epoch, clock) = (Instant::now(), Cell::new(Duration::ZERO));
+        let clock = Cell::new(Duration::ZERO);
         let actions = vec![json!({}); targets.len()];
         let mut next = targets.iter().zip(pixels.iter().cycle());
         run_batch(
             &actions,
             |_| {
                 let (target, pixels) = next.next().unwrap();
-                let scrolled = timed_scroll(
-                    [0.0, *pixels],
-                    || epoch + clock.get(),
-                    || {
-                        clock.set(clock.get() + lookup);
-                        Ok(())
-                    },
-                    || Ok(Some(target)),
-                )?;
-                Ok(scrolled.unwrap())
+                timed_on(&clock, target, [0.0, *pixels], lookup)
             },
             || Ok(clock.get()),
         )
