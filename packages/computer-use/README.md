@@ -888,12 +888,10 @@ An app, a page or a helper chooses the result and error text listed here. It can
 text has a bound, `evaluate_browser` values excepted (#2057, #2080, #2070, #2085, #2086):
 
 - Quoted text (element labels, values and identifiers, change-line fields, the `find_roots` browser-page title, the
-  `evaluate_browser` value) is JSON, so a line break inside a string reads `\n`; U+0085, U+2028, U+2029 and the other
-  C1 controls read `\uXXXX`
-- In unquoted text (roles, subroles, actions, titles, app names and ids, URLs, console entries, helper and CDP error
-  messages) and in the note header, note labels, browser result title and the titles of root-change lines, successor
-  and modal notes (quoted after the collapse), each run of control characters (U+2028 and U+2029 included) collapses
-  to one space
+  note header, browser result, root-change line, successor and modal note titles, the `evaluate_browser` value) is
+  JSON, so a line break inside a string reads `\n`; U+0085, U+2028, U+2029 and the other C1 controls read `\uXXXX`
+- In unquoted text (roles, subroles, actions, titles, app names and ids, URLs, note labels, console entries, helper and
+  CDP error messages), each run of control characters (U+2028 and U+2029 included) collapses to one space
 - A count, index, pixel size or version a helper reports is shown only if it is a non-negative integer, and `unknown`
   otherwise; `desktop_screenshot` frame coordinates are rounded to numbers, and a macOS helper protocol number is
   truncated to an integer, `0` if it is not a number

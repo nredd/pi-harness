@@ -122,7 +122,9 @@ import type { PermissionStatus } from "./permissions.ts";
 import {
 	boundedInteger,
 	MAX_CONSOLE_CHARS,
+	MAX_LABEL_CHARS,
 	quotedText,
+	quotedTitle,
 	refusalGuidance,
 	renderedElementText,
 	renderedErrorCode,
@@ -1781,15 +1783,14 @@ function targetLabel(target: Pick<ResolvedTarget, "appName" | "windowTitle">): s
 
 function rootDeltaLines(execution: ExecutionTrace): string[] {
 	return (execution.rootDelta ?? []).map(renderedRootDelta).map((delta) => {
-		const title = renderedText(delta.title);
-		const quotedTitle = title ? ` ${JSON.stringify(title)}` : "";
+		const title = typeof delta.title === "string" && delta.title ? ` ${quotedTitle(delta.title)}` : "";
 		const ref = delta.ref ? ` (${delta.ref.startsWith("@") ? delta.ref : `@${delta.ref}`})` : "";
 		const rawSheets = delta.metadata?.sheetCount;
 		const sheetCount = typeof rawSheets === "number" ? boundedInteger(Math.trunc(rawSheets), 999) : undefined;
 		const flags = [delta.isModal ? "modal" : undefined, sheetCount ? `sheets=${sheetCount}` : undefined]
 			.filter(Boolean)
 			.join(", ");
-		const suffix = `${quotedTitle}${flags ? ` (${flags})` : ""}${ref}`;
+		const suffix = `${title}${flags ? ` (${flags})` : ""}${ref}`;
 		if (delta.change === "appeared") return `New root: ${delta.kind}${suffix}`;
 		if (delta.change === "closed") return `Root closed: ${delta.kind}${suffix}`;
 		if (delta.change === "focused") return `Root focused: ${delta.kind}${suffix}`;
@@ -2139,7 +2140,7 @@ function browserObservationResult(
 		content: [
 			{
 				type: "text",
-				text: `${tool} completed for ${root.ref} ${JSON.stringify(renderedText(browser.title, 512))}. State ${browser.snapshotId}.\n${warning ? "Warning: authentication_required (possible login wall). Ask the user before any sign-in; credentials are not authorized by this observation.\n" : ""}${viewText}`,
+				text: `${tool} completed for ${root.ref} ${quotedTitle(browser.title, MAX_LABEL_CHARS)}. State ${browser.snapshotId}.\n${warning ? "Warning: authentication_required (possible login wall). Ask the user before any sign-in; credentials are not authorized by this observation.\n" : ""}${viewText}`,
 			},
 		],
 		details,
@@ -3490,7 +3491,7 @@ async function foregroundModalNote(target: ResolvedTarget): Promise<string | und
 			.filter((root) => shouldPreferForegroundModalWindow(current, root))
 			.sort((a, b) => scoreWindow(b) - scoreWindow(a))[0];
 		return modal
-			? `Note: ${renderedRootKind(modal.kind)} ${JSON.stringify(renderedText(modal.title) || "(untitled)")} is now a foreground modal in front of this root. Call find_roots, then observe_ui it.`
+			? `Note: ${renderedRootKind(modal.kind)} ${quotedTitle(modal.title || "(untitled)")} is now a foreground modal in front of this root. Call find_roots, then observe_ui it.`
 			: undefined;
 	} catch {
 		return undefined;
@@ -3646,7 +3647,7 @@ export async function terminalDesktopActionResult(
 	};
 	const successorText =
 		successors.length > 0
-			? ` It was replaced by ${successors.map((item) => `${item.kind} ${JSON.stringify(renderedText(item.title))}${item.isModal ? " (modal)" : ""}`).join(", ")}.`
+			? ` It was replaced by ${successors.map((item) => `${item.kind} ${quotedTitle(item.title)}${item.isModal ? " (modal)" : ""}`).join(", ")}.`
 			: "";
 	const root = targetLabel(target);
 	const rootFate = targetClosed

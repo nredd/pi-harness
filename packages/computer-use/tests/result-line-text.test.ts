@@ -295,7 +295,7 @@ test("a browser result keeps the title and page fields on their lines", async ({
 	const text = fake.text(await fake.call(fake.bridge.executeObserve, { root }));
 
 	assert.ok(
-		text.startsWith(`observe_ui completed for ${root} "Page ${"t".repeat(507)}". State next.\n`),
+		text.startsWith(`observe_ui completed for ${root} "Page\\u2028${"t".repeat(507)}". State next.\n`),
 		`${stateId}: ${text}`,
 	);
 	assert.doesNotMatch(text, /\u2028/);

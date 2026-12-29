@@ -77,8 +77,13 @@ export function renderedPosted(count: number, noun: string): string {
 	return `${bounded ?? "Unknown number of"} ${noun}${bounded === 1 ? "" : "s"}`;
 }
 
-/** The default bound on app or window title text; a root change's note label stays within 512 characters. */
+/** The default bound on app or window title text. */
 const MAX_TITLE_CHARS = 240;
+/**
+ * The bound on the title of the note header or of a browser result, and on a note region label (a root change's holds
+ * its kind and a title within the default bound).
+ */
+export const MAX_LABEL_CHARS = 512;
 /**
  * The bound on one outline element field in result text: role, subrole, action name, identifier, label or value.
  * Far past the model text limit on purpose: the output envelope cuts a result there and keeps the rest under an `@o`
@@ -126,6 +131,16 @@ const RAW_IN_JSON = /[\u0080-\u009f\u2028\u2029]/g;
 export function quotedText(value: unknown, max = MAX_ELEMENT_CHARS): string {
 	const json = JSON.stringify(value, (_key, item: unknown) => (typeof item === "string" ? item.slice(0, max) : item));
 	return String(json).replace(RAW_IN_JSON, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+/**
+ * A window, root or page title as a quoted literal on one line.
+ * @param title The title as the helper or page sent it.
+ * @param max The most characters kept; the default is the title bound.
+ * @returns The literal `quotedText` gives, or `""` for anything but a string.
+ */
+export function quotedTitle(title: unknown, max = MAX_TITLE_CHARS): string {
+	return quotedText(typeof title === "string" ? title : "", max);
 }
 
 const ROOT_CHANGES = new Set(["appeared", "closed", "focused"]);
