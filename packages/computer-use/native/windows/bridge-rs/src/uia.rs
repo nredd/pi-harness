@@ -754,7 +754,7 @@ mod native {
         }
     }
 
-    /// The time budget of one tree walk, and of the runtime-id scan after it.
+    /// The time budget of one tree walk, and of each pass over the elements it found.
     const WALK_BUDGET: std::time::Duration = std::time::Duration::from_millis(1500);
 
     /// Walk one selected subtree, never an unbounded provider-side FindAll.
@@ -788,7 +788,7 @@ mod native {
         let (found, truncated) = bounded_elements(uia, root)?;
         // SAFETY: caller holds COM initialization and the automation interface.
         let walker = unsafe { uia.RawViewWalker() }.map_err(|e| format!("RawViewWalker: {e}"))?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        let deadline = std::time::Instant::now() + WALK_BUDGET;
         collect_elements_with(
             store,
             super::BoundedWalk {

@@ -402,12 +402,10 @@ over 1 or a right or middle `button`):
     position, and one delta is at least the element's width or height on that axis. It covers all of those axes and
     reads each back once; an unreadable one has no `after`. The outcome is `worked` only when every requested axis
     moved toward its request, or was at that end and still is; otherwise `unknown`.
-  - One request's ref scrolls share 5 s, counting each action's element lookups from the first one, its live-target
-    check: any ref scroll that begins after earlier ones used them up, also on an element without `ScrollPattern` or
-    with a stale ref, looks nothing up, posts nothing and stops the transaction with `input_deadline_expired`,
-    `deliveredUnits: 0` and the whole request left, while any other makes its position write or first line step
-    however long its own lookups take unless the request deadline passes first, and line steps cut short by the limit stop it too, with
-    `evidence.deliveredUnits`.
+  - Line steps run until the delta is done or the [request deadline](#windows-native-helper-safety) passes; a
+    scroll cut short stops the transaction with `input_deadline_expired`, `evidence.deliveredUnits` and what is left.
+    A later action of the batch that starts past the deadline is a plain refusal. Ref scrolls have no time limit of
+    their own.
   - A requested axis the element cannot scroll is reported as not scrolled. When it can scroll none of them, the act
     is refused with `invalid_request` and nothing changes: target the scrolling container.
   - The element is looked up once. Its identity, enabled and offscreen state, the window and shutdown are checked

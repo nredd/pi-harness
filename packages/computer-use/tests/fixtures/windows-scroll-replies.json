@@ -17,19 +17,6 @@
 			"evidence": { "scrollPercent": { "y": { "before": 0.0, "written": 100.0, "after": 0.0 } } }
 		}
 	},
-	"outOfTime": {
-		"request": { "scrollX": 0, "scrollY": 10000 },
-		"line": "10000 px down not scrolled.",
-		"reply": {
-			"outcome": "unknown",
-			"performed": { "grounding": "description", "delivery": "ax" },
-			"evidence": { "deliveredUnits": 0, "unmovedScrollY": 10000 },
-			"error": {
-				"code": "input_deadline_expired",
-				"message": "Ref scroll posted nothing: its time limit was already spent"
-			}
-		}
-	},
 	"lineStepPartial": {
 		"request": { "scrollX": 0, "scrollY": 300 },
 		"line": "posted 1 scroll step down; the app decides the distance. 267 px down not scrolled.",
@@ -39,7 +26,7 @@
 			"evidence": { "postedScrollSteps": { "x": 0, "y": 1 }, "deliveredUnits": 1, "unmovedScrollY": 267 },
 			"error": {
 				"code": "input_deadline_expired",
-				"message": "Ref scroll posted 1 of 9 line steps before its time limit"
+				"message": "Ref scroll posted 1 of 9 line steps before the request deadline passed"
 			}
 		}
 	},
