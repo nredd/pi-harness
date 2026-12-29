@@ -72,11 +72,10 @@ fn input_eof_drains_the_readiness_frame_then_stops() {
     #[cfg(not(windows))]
     assert_eq!(response["ok"], true, "portable diagnostics must succeed");
     if response["ok"] == true {
-        assert!(response["result"]["capabilities"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|cap| cap == "fail-closed-live-target-v1"));
+        let capabilities = response["result"]["capabilities"].as_array().unwrap();
+        for required in ["fail-closed-live-target-v1", "request-deadline-v1"] {
+            assert!(capabilities.iter().any(|cap| cap == required), "{required}");
+        }
     } else {
         assert!(response.get("result").is_none());
         assert!(response["error"]["code"].is_string());

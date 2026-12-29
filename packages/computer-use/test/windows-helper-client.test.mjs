@@ -16,6 +16,7 @@ import {
 } from "../tests/support/fake-helper.mjs";
 
 const clients = [];
+const CAPABILITIES = ["fail-closed-live-target-v1", "request-deadline-v1", "effect-time-blocklist-v1"];
 
 afterEach(() => {
 	for (const client of clients.splice(0)) client.dispose();
@@ -30,7 +31,7 @@ async function clientFor(handlers) {
 		protocolVersion: 7,
 		handlers,
 		platform: "Windows",
-		diagnostics: { capabilities: ["fail-closed-live-target-v1", "effect-time-blocklist-v1"] },
+		diagnostics: { capabilities: CAPABILITIES },
 	});
 	const children = [];
 	const spawn = createFakeSpawn({
@@ -55,10 +56,20 @@ test("Windows session diagnostics capability is available to transport clients",
 });
 
 describe("Windows physical-input admission", () => {
-	for (const capabilities of [undefined, [], ["fail-closed-live-target-v1"], ["effect-time-blocklist-v1"]]) {
+	// The last is a helper built before `request-deadline-v1`, which would post with no deadline.
+	for (const capabilities of [
+		undefined,
+		[],
+		["fail-closed-live-target-v1"],
+		["effect-time-blocklist-v1"],
+		["fail-closed-live-target-v1", "effect-time-blocklist-v1"],
+	]) {
 		test(`refuses missing capability ${JSON.stringify(capabilities)}`, async () => {
 			const { client, engine } = await clientFor({ diagnostics: ok({ capabilities }), act: ok() });
-			await assert.rejects(client.command("act", {}), (error) => error.code === "helper_capability_missing");
+			await assert.rejects(client.command("act", {}), {
+				code: "helper_capability_missing",
+				message: /Update the helper/,
+			});
 			assert.deepEqual(
 				engine.requests.map((request) => request.cmd),
 				["diagnostics"],
@@ -81,12 +92,7 @@ describe("Windows physical-input admission", () => {
 		const { client, children, engine } = await clientFor({ act: ok() });
 		engine.script(
 			"diagnostics",
-			effect(
-				() => children[0].emit("exit", 0, null),
-				ok({
-					capabilities: ["fail-closed-live-target-v1", "effect-time-blocklist-v1"],
-				}),
-			),
+			effect(() => children[0].emit("exit", 0, null), ok({ capabilities: CAPABILITIES })),
 		);
 		await assert.rejects(client.command("act", {}), (error) => error.code === "helper_capability_missing");
 		assert.equal(
@@ -150,6 +156,16 @@ describe("Windows request deadline (#2094)", () => {
 			[28_500, 0],
 		);
 	});
+});
+
+describe("Windows command timeout (#2099)", () => {
+	for (const timeoutMs of [Number.NaN, Number.POSITIVE_INFINITY, 0, -1]) {
+		test(`refuses a timeout of ${timeoutMs} before the helper starts`, async () => {
+			const { client, spawn } = await clientFor({ act: ok() });
+			await assert.rejects(client.command("act", {}, { timeoutMs }), /timeout must be a positive finite number/);
+			assert.equal(spawn.calls.length, 0);
+		});
+	}
 });
 
 describe("Windows helper post-write cancellation (#750)", () => {

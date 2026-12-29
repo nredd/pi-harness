@@ -11,6 +11,7 @@ import {
 	WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
 	WINDOWS_HELPER_PROTOCOL_VERSION,
 	WINDOWS_LIVE_TARGET_CAPABILITY,
+	WINDOWS_REQUEST_DEADLINE_CAPABILITY,
 	WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
 } from "../helper-contract.mjs";
 import { replyLost } from "../reply-lost.ts";
@@ -41,6 +42,7 @@ export {
 	WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
 	WINDOWS_HELPER_PROTOCOL_VERSION,
 	WINDOWS_LIVE_TARGET_CAPABILITY,
+	WINDOWS_REQUEST_DEADLINE_CAPABILITY,
 	WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
 };
 
@@ -266,9 +268,13 @@ export class WindowsHelperClient {
 				if (
 					!Array.isArray(capabilities) ||
 					!capabilities.includes(WINDOWS_LIVE_TARGET_CAPABILITY) ||
-					!capabilities.includes(WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY)
+					!capabilities.includes(WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY) ||
+					!capabilities.includes(WINDOWS_REQUEST_DEADLINE_CAPABILITY)
 				) {
-					throw new WindowsHelperCapabilityError("Windows helper lacks required physical-input capabilities.");
+					throw new WindowsHelperCapabilityError(
+						"Windows helper lacks required physical-input capabilities. Update the helper " +
+							"(`npm run build:windows` in the package), then restart Pi.",
+					);
 				}
 				if (this.child !== child || child.exitCode !== null || child.killed) {
 					throw new WindowsHelperCapabilityError("Windows helper changed during physical-input admission.");
@@ -285,6 +291,10 @@ export class WindowsHelperClient {
 		options?: { timeoutMs?: number; signal?: AbortSignal },
 	): Promise<T> {
 		const signal = options?.signal;
+		const timeoutMs = options?.timeoutMs ?? COMMAND_TIMEOUT_MS;
+		// The helper's request deadline is counted from this: `NaN` would be sent as `null`.
+		if (!Number.isFinite(timeoutMs) || timeoutMs < 1)
+			throw new Error("Windows helper command timeout must be a positive finite number.");
 		// A signal that is already aborted never fires again: refuse before installing, spawning or sending.
 		throwIfAborted(signal);
 		const child = await this.process(signal);
@@ -301,7 +311,6 @@ export class WindowsHelperClient {
 		const requestArgs = WINDOWS_INPUT_COMMANDS.has(cmd)
 			? { ...args, blockedApps: effectiveWindowsBlockedApps() }
 			: args;
-		const timeoutMs = options?.timeoutMs ?? COMMAND_TIMEOUT_MS;
 		const budgetMs = WINDOWS_INPUT_COMMANDS.has(cmd) ? windowsRequestBudgetMs(timeoutMs) : undefined;
 		return await new Promise<T>((resolve, reject) => {
 			// Every completion path owns the same cleanup, including abort and failed writes.

@@ -172,6 +172,7 @@ try {
 		const { interop, diagnostics } = resolved;
 		resolvedInterop = interop;
 		assert.equal(diagnostics.capabilities.includes("effect-time-blocklist-v1"), true);
+		assert.equal(diagnostics.capabilities.includes("request-deadline-v1"), true);
 		pass(
 			"WSL interop diagnostics",
 			`session=${diagnostics.session_id} desktop=${diagnostics.window_station}\\${diagnostics.input_desktop} integrity=${diagnostics.integrity_level}`,

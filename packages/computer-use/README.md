@@ -117,6 +117,9 @@ Only a new Pi process, or a session reset (`/new`,
 A reset that finds it busy, or closed by a helper exit or fault, a lost reply or a failed diagnostics
 check, leaves it closed. The first diagnostics response must match the Windows protocol and architecture and
 advertise `fail-closed-live-target-v1`: an old helper is refused even if its digest is pinned.
+So is one without `request-deadline-v1` (`provision a compatible helper`): it would accept a command
+with no [request deadline](#windows-native-helper-safety). Provision it again (the `--platform wsl-windows`
+command above and `harness-config`, or your dotfiles update), then restart Pi.
 The helper must also advertise `read-only-session-diagnostics-v1`
 and report a nonzero process and session, `WinSta0`, the `Default` input desktop and a nonzero
 integrity level before UI commands. Those sampled diagnostics are advisory and can become stale:
@@ -194,8 +197,8 @@ opt-in WSL transport (#981), not a second transport. It does not enable WSL inte
 install a helper, change accessibility settings or grant privileges. #673 remains release-gating.
 
 - Protocol `7` (from `6`: adds explicit `isPassword` protected-node outline signaling; `6` made native root refs per window instance and required `rootRef` on `uiaWaitFor` without a look; `5` added admitted `pid` and `windowId` to `uiaReadText` and `uiaWaitFor`; older helpers or clients fail the version check) and architecture `1`. Diagnostics advertise
-  `capabilities: ["fail-closed-live-target-v1"]`. The coordinated WSL client must require this
-  capability before accepting a helper; an owner-pinned SHA alone does not make an older executable safe.
+  `capabilities: ["fail-closed-live-target-v1", "request-deadline-v1"]`. The coordinated WSL client must require
+  both capabilities before accepting a helper; an owner-pinned SHA alone does not make an older executable safe.
   Native Windows diagnostics also advertise `read-only-session-diagnostics-v1` and return `pid`,
   `session_id` (Windows session ID), `window_station` and `input_desktop` (names), and
   `integrity_level` (numeric mandatory integrity RID). These fields are **advisory only**, never authorization:
@@ -417,8 +420,14 @@ or raise, UIA write, scroll step or input unit, and releases of what it pressed 
 (`evidence.deliveredUnits`, `unmovedScrollX`/`Y`). A batch keeps the steps that ran (`stoppedAt`). Two cases end as
 uncertain, without a reply: `openBrowserLocation` cut short after typing, and a foreground transition cut short after
 its Alt hint. What this cannot cover: a UIA call or input already handed to Windows may still take effect, an abort
-stops only the client's waiting, and a request the helper reads more than 1.5 s late gets a deadline that late. A
-helper built before `budgetMs` ignores it, and an older client sends none: both behave as before, with no deadline.
+stops only the client's waiting, and a request the helper reads more than 1.5 s late gets a deadline that late.
+Nothing posts or writes without a deadline. The helper refuses `look`, `screenshot`, `focusWindow`, `act`,
+`actBatch` and `openBrowserLocation` with `invalid_request` when `budgetMs` is missing or unusable, so an older
+client's commands are refused; reads need none. It advertises `request-deadline-v1`, and both clients refuse a
+helper without it: the native one sends none of those commands (`helper_capability_missing`; rebuild with
+`npm run build:windows` or restart Pi with `cargo` available, so setup rebuilds it), the WSL one sends nothing but
+`diagnostics` and closes (provision the helper again, then restart Pi). A client timeout that is not a positive
+finite number is refused before anything is sent.
 The search for a target element also has its own 1.5 s bound after the tree walk, whatever the request.
 A `look` whose deadline has passed by the time it walks the tree can return an outline with no children and its root
 marked truncated (rendered `[truncated]`), while a scoped look in that state is refused with `input_deadline_expired`.
@@ -426,7 +435,7 @@ marked truncated (rendered `[truncated]`), while a scoped look in that state is 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
 Before sending `look`, `screenshot`, `focusWindow`, `act`, `actBatch`, or `openBrowserLocation`, a client
-must require `fail-closed-live-target-v1` and `effect-time-blocklist-v1` from the same helper process (and WSL hosts also require `read-only-session-diagnostics-v1` via `assertWslHostDiagnostics`) and attach `args.blockedApps: string[]` with
+must require `fail-closed-live-target-v1`, `request-deadline-v1` and `effect-time-blocklist-v1` from the same helper process (and WSL hosts also require `read-only-session-diagnostics-v1` via `assertWslHostDiagnostics`) and attach `args.blockedApps: string[]` with
 its effective Windows executable basenames, including mandatory entries. Missing, empty or malformed lists
 refuse physical input. Immediately before each cursor move, key-down or mouse input, the helper checks the
 selected target and foreground owners and, for pointer input, the owner at the point; unreadable or blocked
@@ -3850,13 +3859,13 @@ Discovery uses a selected-subtree UIA event registration and a bounded raw-view 
 
 Open evidence (#983): no native wrong-desktop, wrong-session or integrity refusal evidence; no production post-activation freshness, stale-frame, DPI-scaled or negative-origin acceptance; no two-session input queueing evidence; no Windows run at this source or Windows ARM64/WSL2 desktop acceptance.
 
-Window/session/desktop and mandatory-integrity checks precede mutation. Every single action delivery, including semantic UIA admission, takes a session-local named Win32 mutex, as do complete foreground batches. A five-second wait or abandoned owner refuses without replay. This kernel lease is not the WSL transport's persistent uncertain-delivery fence. Diagnostics advertise `fail-closed-live-target-v1`, `read-only-session-diagnostics-v1`, and `effect-time-blocklist-v1`; protocol `7` (window-instance-bound roots, looks, owner-bound `uiaReadText`/`uiaWaitFor`, and `isPassword` protected-node outline signaling) and architecture `1`.
+Window/session/desktop and mandatory-integrity checks precede mutation. Every single action delivery, including semantic UIA admission, takes a session-local named Win32 mutex, as do complete foreground batches. A five-second wait or abandoned owner refuses without replay. This kernel lease is not the WSL transport's persistent uncertain-delivery fence. Diagnostics advertise `fail-closed-live-target-v1`, `request-deadline-v1`, `read-only-session-diagnostics-v1`, and `effect-time-blocklist-v1`; protocol `7` (window-instance-bound roots, looks, owner-bound `uiaReadText`/`uiaWaitFor`, and `isPassword` protected-node outline signaling) and architecture `1`.
 
 Root deltas are baselined at act time. The helper polls a cheap top-level HWND signature for early settle (`deltaSource: "win-poll"`), then takes short catch-up snapshots before returning the final full before/after diff. If no change is seen before the cap, it returns the full snapshot timeout path (`"snapshot"`).
 
 ## Protocol
 
-Request envelope (`budgetMs`, on requests that can post or write, is the time left until the helper's deadline; see "Windows native helper safety"):
+Request envelope (`budgetMs` is the time left until the helper's deadline, required on requests that can post or write; see "Windows native helper safety"):
 
 ```json
 { "protocolVersion": 7, "id": "req_1", "cmd": "listRoots", "args": {} }

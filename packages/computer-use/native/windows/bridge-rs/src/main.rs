@@ -403,25 +403,27 @@ fn handle_request(request: &Request, received: Instant) -> Response {
         return Response::err(&request.id, ProtocolError::new(format!("Unsupported Windows helper protocol {}; expected {}. Restart Pi to use the installed helper.", request.protocol_version, PROTOCOL_VERSION), ErrorCode::InvalidRequest));
     }
 
+    let by = request.deadline(received);
     let run = || {
         SCROLL_SPENT.set(Duration::ZERO);
         match request.cmd.as_str() {
             "diagnostics" => diagnostics(),
             "listRoots" | "listWindows" => handle_list_roots(&request.args),
-            "look" | "screenshot" => handle_look(&request.args),
-            "focusWindow" => handle_focus_window(&request.args),
-            "act" => handle_act(&request.args),
-            "actBatch" => handle_act_batch(&request.args),
+            "look" | "screenshot" => under_deadline(by, || handle_look(&request.args)),
+            "focusWindow" => under_deadline(by, || handle_focus_window(&request.args)),
+            "act" => under_deadline(by, || handle_act(&request.args)),
+            "actBatch" => under_deadline(by, || handle_act_batch(&request.args)),
             "uiaReadText" | "axReadText" => handle_read_text(&request.args),
             "uiaWaitFor" | "axWaitFor" => handle_wait_for(&request.args),
-            "openBrowserLocation" => handle_open_browser_location(&request.args),
+            "openBrowserLocation" => {
+                under_deadline(by, || handle_open_browser_location(&request.args))
+            }
             other => Err(ProtocolError::new(
                 format!("Unknown command '{other}'"),
                 ErrorCode::UnsupportedCommand,
             )),
         }
     };
-    let by = request.deadline(received);
     let result = deadline::within(
         move || by.is_some_and(|by| Instant::now() >= by),
         || input::with_blocklist(&request.args, run),
@@ -431,6 +433,18 @@ fn handle_request(request: &Request, received: Instant) -> Response {
         Ok(value) => Response::ok(&request.id, value),
         Err(error) => Response::err(&request.id, error),
     }
+}
+
+/// Run a command that can post, raise or write only when the request carries a
+/// deadline: without one it could act after the client reported its reply lost.
+fn under_deadline(
+    by: Option<Instant>,
+    work: impl FnOnce() -> Result<Value, ProtocolError>,
+) -> Result<Value, ProtocolError> {
+    if by.is_none() {
+        return Err(invalid("This command requires a valid `budgetMs`"));
+    }
+    work()
 }
 
 fn diagnostics() -> Result<Value, ProtocolError> {
@@ -446,7 +460,7 @@ fn diagnostics_with_session(
     session: Result<Option<windows_bridge::desktop::SessionDiagnostics>, ProtocolError>,
 ) -> Result<Value, ProtocolError> {
     let session = session?;
-    let mut capabilities = vec!["fail-closed-live-target-v1"];
+    let mut capabilities = vec!["fail-closed-live-target-v1", "request-deadline-v1"];
     if session.is_some() {
         capabilities.push("read-only-session-diagnostics-v1");
         capabilities.push("effect-time-blocklist-v1");
@@ -3505,11 +3519,59 @@ mod tests {
         };
         assert_eq!(act(Some(0)), ErrorCode::InputDeadlineExpired);
         assert_eq!(act(Some(60_000)), ErrorCode::StaleLook);
-        assert_eq!(act(None), ErrorCode::StaleLook);
         assert_eq!(
             stale_ref_from_uia(deadline::MESSAGE.to_owned()).code,
             ErrorCode::InputDeadlineExpired
         );
+    }
+
+    #[test]
+    fn only_commands_that_cannot_post_or_write_run_without_a_deadline() {
+        let reply = |cmd: &str, budget_ms| {
+            handle_request(
+                &Request {
+                    protocol_version: PROTOCOL_VERSION,
+                    id: "1".to_owned(),
+                    cmd: cmd.to_owned(),
+                    args: json!({}),
+                    budget_ms,
+                },
+                Instant::now(),
+            )
+        };
+        let missing = "This command requires a valid `budgetMs`";
+        for cmd in [
+            "look",
+            "screenshot",
+            "focusWindow",
+            "act",
+            "actBatch",
+            "openBrowserLocation",
+        ] {
+            let error = reply(cmd, None).error.unwrap();
+            assert_eq!(error.code, ErrorCode::InvalidRequest, "{cmd}");
+            assert_eq!(error.message, missing, "{cmd}");
+            assert!(!error.outcome_uncertain(), "{cmd}");
+            let bounded = reply(cmd, Some(60_000)).error;
+            assert_ne!(bounded.map(|error| error.message).as_deref(), Some(missing));
+        }
+        for cmd in [
+            "diagnostics",
+            "listRoots",
+            "listWindows",
+            "uiaReadText",
+            "axReadText",
+            "uiaWaitFor",
+            "axWaitFor",
+            "unknown",
+        ] {
+            let error = reply(cmd, None).error;
+            assert_ne!(
+                error.map(|error| error.message).as_deref(),
+                Some(missing),
+                "{cmd}"
+            );
+        }
     }
 
     /// Only time carried in from earlier actions refuses one: the first scroll of a
@@ -4118,6 +4180,7 @@ mod tests {
             value["capabilities"],
             json!([
                 "fail-closed-live-target-v1",
+                "request-deadline-v1",
                 "read-only-session-diagnostics-v1",
                 "effect-time-blocklist-v1"
             ])
@@ -4130,7 +4193,7 @@ mod tests {
         let unavailable = diagnostics_with_session(Ok(None)).unwrap();
         assert_eq!(
             unavailable["capabilities"],
-            json!(["fail-closed-live-target-v1"])
+            json!(["fail-closed-live-target-v1", "request-deadline-v1"])
         );
         assert!(unavailable.get("session_id").is_none());
         let refusal = diagnostics_with_session(Err(internal("session query failed"))).unwrap_err();

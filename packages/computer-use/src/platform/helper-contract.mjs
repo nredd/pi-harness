@@ -22,6 +22,8 @@ export const REQUIRED_PLATFORM_INVARIANTS = Object.freeze([
 export const WINDOWS_HELPER_PROTOCOL_VERSION = 7;
 /** Capability confirming fail-closed target validation before input or UIA reads. */
 export const WINDOWS_LIVE_TARGET_CAPABILITY = "fail-closed-live-target-v1";
+/** The helper refuses a command that can post, raise or write when it carries no `budgetMs` (#2099). */
+export const WINDOWS_REQUEST_DEADLINE_CAPABILITY = "request-deadline-v1";
 /** Capability confirming interactive WinSta0/Default session diagnostics. */
 export const WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY = "read-only-session-diagnostics-v1";
 /** Capability confirming blocklist enforcement at effect time inside the Windows helper. */
@@ -524,6 +526,12 @@ export function assertWslHostDiagnostics(rawDiagnostics, options = {}) {
 	) {
 		throw new WslHelperContractError(
 			"WSL host helper requires diagnostics capability fail-closed-live-target-v1; provision a compatible helper.",
+		);
+	}
+	if (!capabilities.includes(WINDOWS_REQUEST_DEADLINE_CAPABILITY)) {
+		throw new WslHelperContractError(
+			"WSL host helper requires diagnostics capability request-deadline-v1; provision a compatible helper " +
+				"(update it with `setup-helper.mjs --platform wsl-windows`, then restart Pi).",
 		);
 	}
 	if (

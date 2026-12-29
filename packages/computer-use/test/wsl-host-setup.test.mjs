@@ -14,6 +14,7 @@ import {
 	WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
 	WINDOWS_HELPER_PROTOCOL_VERSION,
 	WINDOWS_LIVE_TARGET_CAPABILITY,
+	WINDOWS_REQUEST_DEADLINE_CAPABILITY,
 	WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
 	WSL_HOST_MINGW_GCC,
 	WSL_HOST_WINDOWS_TARGET,
@@ -35,6 +36,7 @@ function makeValidDiagnostics(overrides = {}) {
 		integrity_level: 8192,
 		capabilities: [
 			WINDOWS_LIVE_TARGET_CAPABILITY,
+			WINDOWS_REQUEST_DEADLINE_CAPABILITY,
 			WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
 			WINDOWS_EFFECT_TIME_BLOCKLIST_CAPABILITY,
 		],
@@ -209,7 +211,11 @@ function makeWslHost(options = {}) {
 			const result =
 				mode === "missing_blocklist"
 					? makeValidDiagnostics({
-							capabilities: [WINDOWS_LIVE_TARGET_CAPABILITY, WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY],
+							capabilities: [
+								WINDOWS_LIVE_TARGET_CAPABILITY,
+								WINDOWS_REQUEST_DEADLINE_CAPABILITY,
+								WINDOWS_SESSION_DIAGNOSTICS_CAPABILITY,
+							],
 						})
 					: makeValidDiagnostics();
 			const wire = `${JSON.stringify({ protocolVersion: WINDOWS_HELPER_PROTOCOL_VERSION, id: req.id, ok: true, result })}\n`;
