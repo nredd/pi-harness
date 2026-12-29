@@ -112,7 +112,10 @@ digest, and lease directory.
 The executable must be an explicit canonical regular file at most 64 MiB and match the pin before
 the helper process starts. It is not checked again while that process runs: Windows refuses writes to
 a running executable, and a file swapped in by renaming is never started by that session's transport.
-A new session or a session reset starts a new helper and verifies again. The first diagnostics response must match the Windows protocol and architecture and
+Only a new Pi process, or a session reset (`/new`,
+`/resume`, `/reload`) that finds the transport open and idle, starts a new helper and verifies again.
+A reset that finds it busy, or closed by a helper exit or fault, a lost reply or a failed diagnostics
+check, leaves it closed. The first diagnostics response must match the Windows protocol and architecture and
 advertise `fail-closed-live-target-v1`: an old helper is refused even if its digest is pinned.
 The helper must also advertise `read-only-session-diagnostics-v1`
 and report a nonzero process and session, `WinSta0`, the `Default` input desktop and a nonzero
