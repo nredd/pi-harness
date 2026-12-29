@@ -27,7 +27,7 @@ Do NOT report formatting, style, naming nitpicks, missing comments, or correctne
 7. **Copy-paste script/infra bloat**: duplicated CI, build, or tooling scripts, configs, or boilerplate copied across files instead of parameterizing or reusing an existing target or helper.
 8. **Misplaced package ownership / cross-boundary duplication**: package-specific runtime, setup, CLI, config, or state behavior implemented as a new root script (under `scripts/`) or parallel subsystem outside its owning package, or constants, paths, schemas, or setup logic duplicated across a package/root or package/package boundary; distinguish genuinely repository-wide build, contract, coverage, checkout-installation, or read-only doctor tooling from single-package behavior, and cite the owning package seam (`path:line`). Repository-wide tooling passes only this check: what breaches "Extend before adding" in `codebase-design` is a `Parallel mechanism` unless your prompt quotes the owner's approval. `review-standards` reports a missing approval.
 
-For every shipping review, include a round binding as the first non-empty line of your final message, matching the invocation (40- or 64-character lowercase SHA hex): `Mode: whole; Original base: <sha>; Review base: <sha>; HEAD: <sha>`. For standalone reviews this binding is not required.
+For every shipping review, include a round binding as the first non-empty line of your final message, matching the invocation (40- or 64-character lowercase SHA hex): `Mode: <mode>; Original base: <sha>; Review base: <sha>; HEAD: <sha>`. For standalone reviews this binding is not required.
 
 Disposition bar:
 

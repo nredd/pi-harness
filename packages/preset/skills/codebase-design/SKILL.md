@@ -22,7 +22,7 @@ A repo's tooling is one deep module. The Makefile, or the task runner the repo a
 - Define each check once. OS and version matrices live in the CI workflow, and every cell runs the same target
 - Tooling for one package lives in that package
 - A script that only wraps or checks another script fails the deletion test
-- Get the owner's explicit approval before adding a repository-level script, workflow, action, setup module or other entry point. Everything is repository-level except what serves one package of a multi-package repo and lives in it. Say what you tried to extend and why it doesn't fit. The owner's own request, or a plan the owner approved, is approval if it names the addition. Make targets and edits to existing files need none. A delegated worker asks its parent. Until the answer comes, finish the rest without it. Quote the approval in the PR
+- Get the owner's explicit approval before adding a repository-level script, workflow, action, setup module or other tooling entry point. Everything is repository-level except what serves one package of a multi-package repo and lives in it. Product source and tests don't count, a standalone script does. Say what you tried to extend and why it doesn't fit. The owner's own request, or a plan the owner approved, is approval if it names the addition or its kind. Targets in an existing Makefile and edits to existing files need none. A delegated worker asks its parent. Until the answer comes, finish the rest without it. Quote the approval in the PR
 
 ## Deep modules
 
@@ -36,11 +36,11 @@ Use these terms exactly: don't substitute "component", "service", "API", or "bou
 
 **Interface**: everything a caller must know to use the module: the type signature, but also invariants, ordering constraints, error modes, required configuration, and performance. A module has exactly one. _Avoid_: signature, or a TypeScript `interface` (too narrow).
 
-**Implementation**: the code inside a module. Distinct from **Adapter**: a thing can be a small adapter with a large implementation (a Postgres repo) or a large adapter with a small implementation (an in-memory fake). Reach for "adapter" when the seam is the topic; "implementation" otherwise.
+**Implementation**: the code inside a module. Distinct from **Adapter**: a thing can be a small adapter with a large implementation (a Postgres repo) or a large adapter with a small implementation (an in-memory fake).
 
 **Depth**: leverage at the interface. The behaviour a caller (or test) can exercise per unit of interface they learn, not a ratio of lines. A module is **deep** when a large amount of behaviour sits behind a small interface, **shallow** when the interface is nearly as complex as the implementation.
 
-**Seam** _(Michael Feathers)_: a place where you can alter behaviour without editing in that place; the *location* at which a module's interface lives. Where to put it is its own decision, distinct from what goes behind it. _Avoid_: boundary (overloaded with DDD's bounded context).
+**Seam** _(Michael Feathers)_: a place where you can alter behaviour without editing in that place; the *location* at which a module's interface lives. Where to put it is its own decision. _Avoid_: boundary (overloaded with DDD's bounded context).
 
 **Adapter**: a concrete thing that satisfies an interface at a seam. Describes *role*, not substance.
 

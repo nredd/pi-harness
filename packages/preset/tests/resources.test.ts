@@ -720,7 +720,7 @@ test("critic ships the 3-SHA round binding without evidence bundle dependencies"
 	assert.ok(critic.includes("**Review scope:**"));
 	assert.ok(critic.includes("first non-empty line"));
 	assert.ok(!critic.includes("evidence.mjs"));
-	assert.ok(critic.includes("`Mode: whole; Original base: <sha>; Review base: <sha>; HEAD: <sha>`"));
+	assert.ok(critic.includes("`Mode: <mode>; Original base: <sha>; Review base: <sha>; HEAD: <sha>`"));
 });
 
 test("review-coherence ships read-only git tools, round binding, refute-before-reporting, 4-field output, and disposition bar", () => {
@@ -740,7 +740,7 @@ test("review-coherence ships read-only git tools, round binding, refute-before-r
 	assert.equal(frontmatter.prompt_mode, "replace");
 	assert.ok(body.includes("**Review scope:**"));
 	assert.ok(body.includes("first non-empty line"));
-	assert.ok(body.includes("`Mode: whole; Original base: <sha>; Review base: <sha>; HEAD: <sha>`"));
+	assert.ok(body.includes("`Mode: <mode>; Original base: <sha>; Review base: <sha>; HEAD: <sha>`"));
 	assert.ok(body.includes("Refute before reporting"));
 	assert.ok(body.includes("No findings."));
 	for (const check of [
@@ -1019,7 +1019,7 @@ test("orchestrator is an autonomous fleet driver preloading single-sourced skill
 test("the original-base rule is pinned across code-review, get-it-merged and ship-issue", () => {
 	const review = readText("skills/code-review/SKILL.md");
 	for (const phrase of [
-		"export GIT_NO_REPLACE_OBJECTS=1",
+		"put `GIT_NO_REPLACE_OBJECTS=1` before each one",
 		"GIT_NO_REPLACE_OBJECTS=1 git merge-base <target> <head>",
 		"the merge-base recorded before its first shipping review round",
 		"never overwritten",
@@ -1316,6 +1316,7 @@ const missingReviewerClauses = (review: string): string[] => {
 			"Options 1 to 3 count only if the harness itself blocks writes, also through a shell (running the repo's tests is fine). A name or a brief alone makes it option 4.",
 		),
 		"an option that can't start is skipped": step4.includes("An option your harness can't start at all"),
+		"an option that can't read the diff is skipped": step4.includes("or one that can't read the diff"),
 		"general agent checked": step4.includes(
 			"Check afterwards that `HEAD` and the worktree are unchanged; otherwise its report does not count",
 		),
@@ -1953,7 +1954,7 @@ test("both axis prompts use the pinned commit range and carry the original base 
 	assert.ok(dispatch);
 	assert.ok(
 		dispatch.includes(
-			"Both axis prompts include the repository path, the selected mode, the full `Original base`, `Review base`, and `Reviewed HEAD` SHAs, and the selected mode's diff command and commit list from step 1.",
+			"Every reviewer prompt includes the repository path, the selected mode, the full `Original base`, `Review base`, and `Reviewed HEAD` SHAs, and the selected mode's diff command and commit list from step 1.",
 		),
 	);
 	assert.match(dispatch, /\*\*Standards prompt\*\* \(`Axis: Standards`\)/);
@@ -2501,6 +2502,7 @@ test("codebase-design is the only home of the design and repo tooling rules (#21
 	// A repo that is itself one package gets no exemption.
 	const scope = "Everything is repository-level except what serves one package of a multi-package repo and lives in it";
 	assert.ok(section(skill, "Repo tooling").includes(scope));
+	assert.ok(section(skill, "Repo tooling").includes("Product source and tests don't count, a standalone script does"));
 	// Reviewers get the file by path, because only Pi can preload a skill into a named agent.
 	const review = readText("skills/code-review/SKILL.md");
 	const sources = subsection(review, "3. Identify the standards sources");
@@ -2526,7 +2528,10 @@ test("codebase-design is the only home of the design and repo tooling rules (#21
 	]) {
 		assert.ok(rule?.includes(clause), clause);
 	}
-	assert.ok(section(readText("skills/ship-issue/SKILL.md"), "3. Read the repo's rules").includes("`codebase-design`"));
+	assert.match(contract, /^- \*\*Implementer\*\*[^\n]*each owner approval, quoted/m);
+	const ship = readText("skills/ship-issue/SKILL.md");
+	assert.ok(section(ship, "3. Read the repo's rules").includes("`codebase-design`"));
+	assert.ok(section(ship, "8. Open the PR").includes("Quote the owner's approval"));
 	// Copies that moved here must not come back.
 	const coding = readText("skills/coding-like-redd/SKILL.md");
 	assert.ok(!/coverage-check\.sh|Matrix testing/.test(coding));
