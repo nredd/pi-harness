@@ -2163,18 +2163,23 @@ fn combined_root_delta(
     events: Vec<Value>,
 ) -> Vec<Value> {
     let mut delta = root_delta(before, after, target_pid);
+    let listed = delta.len();
     for event in events {
-        let duplicate = delta.iter().any(|item| {
-            // One window's kind can differ: its styles may change after the event read them.
-            let same_window =
-                item.get("windowId").is_some() && item.get("windowId") == event.get("windowId");
+        // A window is its id, as in `root_identity`: its kind and title can change between reads.
+        let duplicate = delta.iter().position(|item| {
             item.get("change") == event.get("change")
-                && (same_window || item.get("kind") == event.get("kind"))
-                && item.get("title") == event.get("title")
-                && item.get("pid") == event.get("pid")
+                && match (item.get("windowId"), event.get("windowId")) {
+                    (Some(item_id), Some(event_id)) => item_id == event_id,
+                    _ => ["kind", "title", "pid"]
+                        .iter()
+                        .all(|key| item.get(key) == event.get(key)),
+                }
         });
-        if !duplicate {
-            delta.push(event);
+        match duplicate {
+            None => delta.push(event),
+            // The later event read the window more recently; a listed root beats both.
+            Some(index) if index >= listed => delta[index] = event,
+            Some(_) => {}
         }
     }
     // The window id only matches the two sources; it is not part of the reply.
@@ -4870,19 +4875,50 @@ mod tests {
         assert_eq!(delta[0]["change"], "appeared");
         assert_eq!(delta[1]["change"], "closed");
 
-        // A window that took the dialog frame after its create event is listed once.
         let mut dialog = root(2, 1, "Options", false);
         dialog["kind"] = json!("dialog");
-        let after = snap(vec![root(1, 1, "Editor", true), dialog], Some(1));
-        let event = |id: i64| json!({"change":"appeared","kind":"popover","title":"Options","pid":1,"windowId":id});
-        let delta = combined_root_delta(&before, &after, 1, vec![event(2)]);
-        assert_eq!(delta.len(), 1);
-        assert_eq!(delta[0]["kind"], "dialog");
-        assert!(delta[0].get("windowId").is_none());
-        // Another window of the same title is its own change.
-        let delta = combined_root_delta(&before, &after, 1, vec![event(3)]);
-        assert_eq!(delta.len(), 2);
-        assert!(delta[1].get("windowId").is_none());
+        let listed = snap(vec![root(1, 1, "Editor", true), dialog], Some(1));
+        let event = |change: &str, kind: &str, title: &str, id: i64| json!({"change":change,"kind":kind,"title":title,"pid":1,"windowId":id});
+        let summary = |after: &RootSnapshot, events: Vec<Value>| -> Vec<String> {
+            combined_root_delta(&before, after, 1, events)
+                .iter()
+                .map(|item| {
+                    assert!(item.get("windowId").is_none(), "{item}");
+                    let text = |key: &str| item[key].as_str().unwrap_or("").to_owned();
+                    format!("{} {} {}", text("change"), text("kind"), text("title"))
+                })
+                .collect()
+        };
+        let popover = event("appeared", "popover", "Options", 2);
+        // (a) A window that took the dialog frame after its create event: the listed root wins.
+        assert_eq!(
+            summary(&listed, vec![popover.clone()]),
+            ["appeared dialog Options"]
+        );
+        // (b) Gone before the listing: the later event is the later reading.
+        let events = vec![popover, event("appeared", "dialog", "Options", 2)];
+        assert_eq!(summary(&before, events), ["appeared dialog Options"]);
+        // (c) Retitled between its event and the listing.
+        let events = vec![event("appeared", "dialog", "", 2)];
+        assert_eq!(summary(&listed, events), ["appeared dialog Options"]);
+        // (d) Two windows alike in everything but the id are two changes.
+        let events = vec![event("appeared", "dialog", "Options", 3)];
+        assert_eq!(
+            summary(&listed, events),
+            ["appeared dialog Options", "appeared dialog Options"]
+        );
+        // (e) An event without an id matches on change, kind, title and pid.
+        let events = vec![json!({"change":"appeared","kind":"dialog","title":"Options","pid":1})];
+        assert_eq!(summary(&listed, events), ["appeared dialog Options"]);
+        // (f) One window appearing and closing is two changes.
+        let events = vec![
+            event("appeared", "menu", "File", 4),
+            event("closed", "menu", "File", 4),
+        ];
+        assert_eq!(
+            summary(&before, events),
+            ["appeared menu File", "closed menu File"]
+        );
     }
 
     #[test]
