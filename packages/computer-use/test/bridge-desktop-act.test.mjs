@@ -8,12 +8,12 @@ afterEach(() => {
 	vi.unstubAllEnvs();
 });
 
-/** `observed` options for the Windows backend, which requires an executable identity. */
-function windowsDesktop() {
+/** `observed` options for the Windows backend, or Linux, which require an executable identity. */
+function windowsDesktop(platform = "windows") {
 	const root = desktopRoot({ appId: "fixture-app.exe" });
 	const identity = { appName: root.appName, appId: root.appId, pid: root.pid };
 	return {
-		platform: "windows",
+		platform,
 		roots: [root],
 		setup: (fake) => {
 			fake.apps = [{ ...identity, isFrontmost: true }];
@@ -1069,14 +1069,22 @@ test.for([
 		error: thrown("Element reference is stale", { code: "stale_ref" }),
 		platform: "windows",
 	},
-	{ exit: "a stale look on macOS", error: thrown("Look is no longer available", { code: "stale_look" }) },
-	{ exit: "an occluded target", error: thrown("Covered", { code: "occluded_target" }) },
-	{ exit: "a daemon gone before the send", error: thrown("connect ENOENT /tmp/s", { code: "helper_not_listening" }) },
-	{ exit: "a failed stdin write", error: thrown("write EPIPE", { code: "EPIPE" }) },
+	{
+		exit: "a stale look on macOS",
+		error: thrown("Look is no longer available", { code: "stale_look" }),
+		platform: "macos",
+	},
+	{ exit: "an occluded target", error: thrown("Covered", { code: "occluded_target" }), platform: "macos" },
+	{
+		exit: "a daemon gone before the send",
+		error: thrown("connect ENOENT /tmp/s", { code: "helper_not_listening" }),
+		platform: "macos",
+	},
+	{ exit: "a failed stdin write", error: thrown("write EPIPE", { code: "EPIPE" }), platform: "windows" },
 ])(
 	"$exit at action 2 names action 1 and says action 2 did not run",
 	async ({ error, platform }, { onTestFinished }) => {
-		const { fake, act } = await observed(onTestFinished, platform === "windows" ? windowsDesktop() : {});
+		const { fake, act } = await observed(onTestFinished, platform === "windows" ? windowsDesktop() : { platform });
 		currentPlatformBackend.act = async (request) => {
 			fake.actCalls.push(request);
 			if (fake.actCalls.length === 1) return { outcome: "worked", performed: { delivery: "pid" } };
@@ -1205,3 +1213,66 @@ test.for([
 		);
 	},
 );
+
+// A Linux fallback can refuse after the AT-SPI call it replaces was already sent, so no refusal proves anything.
+test("a Linux refusal at action 2 never says that action did not run", async ({ onTestFinished }) => {
+	const { fake, act } = await observed(onTestFinished, windowsDesktop("linux"));
+	currentPlatformBackend.act = async (request) => {
+		fake.actCalls.push(request);
+		if (fake.actCalls.length === 1) return { outcome: "worked", performed: { delivery: "ax" } };
+		throw thrown("No coordinates for this root", { code: "coordinate_unavailable_for_root" });
+	};
+	const result = await act([press, press]);
+	assert.ok(
+		fake
+			.text(result)
+			.startsWith(
+				`Stopped at action 2 (coordinate_unavailable_for_root); whether the transaction was delivered is unknown.${RAN} Do not replay the transaction:`,
+			),
+		fake.text(result),
+	);
+});
+
+// macOS posts pointer input before these: they report a failure, not a refusal.
+test.for([
+	{ code: "input_failed", message: "Failed to create mouse drag event", at: 0 },
+	{ code: "input_failed", message: "Failed to create mouse drag event", at: 1 },
+	{ code: "internal_error", message: "The operation was cancelled.", at: 1 },
+])("a $code at index $at is unknown delivery, never a refusal", async ({ code, message, at }, { onTestFinished }) => {
+	const { fake, act } = await observed(onTestFinished, { platform: "macos" });
+	currentPlatformBackend.act = async (request) => {
+		fake.actCalls.push(request);
+		if (fake.actCalls.length <= at) return { outcome: "worked", performed: { delivery: "pid" } };
+		throw thrown(message, { code });
+	};
+	const result = await act([press, press, press]);
+	const { execution } = result.details;
+	assert.equal(fake.actCalls.length, at + 1);
+	assert.equal(execution.outcome, "unknown");
+	assert.equal(execution.steps[at].outcome, "unknown");
+	assert.deepEqual(execution.error, { code, message });
+	assert.deepEqual(execution.evidence, { deliveryUncertain: true });
+	assert.ok(
+		fake
+			.text(result)
+			.startsWith(
+				`Stopped at action ${at + 1} (${code}). More input may have been delivered.${at ? RAN : ""} Cause: "${message}". Do not replay the transaction:`,
+			),
+		fake.text(result),
+	);
+});
+
+test("an abort on a non-Error rejection still records a message", async ({ onTestFinished }) => {
+	const { fake, act } = await observed(onTestFinished);
+	const abort = new AbortController();
+	currentPlatformBackend.act = async (request) => {
+		fake.actCalls.push(request);
+		if (fake.actCalls.length === 1) return { outcome: "worked", performed: { delivery: "pid" } };
+		abort.abort();
+		throw "cancelled by the host";
+	};
+	await assert.rejects(act([press, press], {}, abort.signal), (error) => {
+		assert.deepEqual(error.execution.error, { code: "aborted", message: "cancelled by the host" });
+		return true;
+	});
+});

@@ -1277,17 +1277,21 @@ index only as a bounded integer, a root change's words and ref only from their k
 text of a stopped transaction, else which actions ran (`Actions 1-N ran.`), then that the observation was aborted, and
 not to replay unless nothing was posted.
 
-Once an action ran, nothing thrown by a later one hides it, coded or not: the transaction stops there (#2111, #2112).
-A refusal code, or an abort before the send (`aborted`), records that action as `didnt` and the text adds `Action N did
-not run.`, unless the refusal carries evidence of delivery. Any other failure is `unknown` with code `action_failed`
-and its message as `Cause: "..."`. A written request whose answer settles nothing (a lost reply, a protocol mismatch, a
-reply without an outcome or checked steps, a WSL2 input lease that could not be released) is `reply_lost`, at the first
-action too. With no earlier action, no lost reply and no evidence of delivery, the call fails with the plain error.
+Once an action ran, nothing thrown by a later one hides it, coded or not: the transaction stops there (#2111).
+A refusal code, or an abort before the send (`aborted`), records that action as `didnt`. The text adds `Action N did
+not run.` for a later action that posted nothing: after an abort, or a `didnt` with a code from the macOS or Windows
+helper, never from the Linux one, whose fallback can refuse after the AT-SPI call it replaces was sent. Any other
+failure is `unknown`, with its message as `Cause: "..."` and the code `action_failed` if it has none. The helper codes
+`input_failed` and `internal_error` are such failures, at the first action too: macOS can raise them after posting. A
+written request whose answer settles nothing (no usable reply, a step reply without an outcome, a batch reply without
+checked steps) is `reply_lost`, also at the first action. Otherwise, with no earlier action and no evidence of delivery,
+the call fails with the plain error.
 
 A browser-state `act_ui` throws these stops with the same wording and an `execution` trace. It checks for an abort before
 each action. Any action that fails, the first included, is `action_failed`: the page may have received it before a CDP
 timeout or close. When every action ran and `expect` or the successor snapshot then fails, the error reads
 `Actions 1-N ran.`, says not to replay, and puts the failure on its own line. A revoked state stays a revocation error.
+A `drag` with fewer than two points is refused before any input.
 
 Root-change lines and `successors` name roots as [Ref lifecycle](#ref-lifecycle) describes. A terminal result is also:
 

@@ -668,6 +668,7 @@ test.for([
 		);
 		assert.ok(error.message.endsWith(`". ${AGAIN}`), error.message);
 		assert.equal(error.code, "action_failed");
+		assert.ok(error.cause instanceof Error, "the original error is kept");
 		assert.equal(error.execution.outcome, "unknown");
 		assert.equal(error.execution.stoppedAt, 1);
 		assert.deepEqual(

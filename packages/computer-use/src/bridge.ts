@@ -227,8 +227,6 @@ interface ExecutionTrace {
 	error?: HelperActResult["error"];
 	rootDelta?: HelperActResult["rootDelta"];
 	steps?: ExecutionTrace[];
-	/** This stop step's action was refused or aborted before anything of it was delivered. */
-	notRun?: true;
 	actionCount?: number;
 	stoppedAt?: number;
 	backgroundFirst?: boolean;
@@ -3287,7 +3285,7 @@ async function dispatchUiTransaction(
 			}
 			// Whatever else was thrown, coded or not, never hides the steps that ran. With none, and no evidence of
 			// delivery, nothing ran and nothing is waiting for a reply: a plain error.
-			if (steps.length === 0 && !failure?.evidence) throw error;
+			if (steps.length === 0 && !failure?.evidence && !HELPER_FAILURE_CODES.has(failure?.code ?? "")) throw error;
 			steps.push(thrownStep(error, signal));
 			return stoppedTransaction(steps);
 		}
@@ -3295,30 +3293,36 @@ async function dispatchUiTransaction(
 	return aggregateExecutions(steps);
 }
 
+/** Helper codes that report a failure, not a refusal: macOS can raise both after posting part of an action. */
+const HELPER_FAILURE_CODES = new Set(["input_failed", "internal_error"]);
+
+function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
 /**
  * The stop step of an action that threw anything but `reply_lost`. Every client rejects a written request it cannot
- * answer for as `reply_lost`, so a code here is a refusal and a codeless abort came before the send.
+ * answer for as `reply_lost`, so a refusal code is the helper's answer and a codeless abort came before the send.
  */
 function thrownStep(error: unknown, signal?: AbortSignal): ExecutionTrace {
 	const failure = error as { code?: unknown; evidence?: Record<string, unknown> } | undefined;
 	const code =
 		typeof failure?.code === "string" && failure.code ? failure.code : signal?.aborted ? "aborted" : undefined;
-	if (code === undefined) return failedStep(error);
-	const message = (error as Error).message;
-	const step = executionTraceFromAct(
-		{ outcome: "didnt", error: { code, message }, evidence: failure?.evidence },
+	if (code === undefined || HELPER_FAILURE_CODES.has(code)) return failedStep(error, code, failure?.evidence);
+	return executionTraceFromAct(
+		{ outcome: "didnt", error: { code, message: errorMessage(error) }, evidence: failure?.evidence },
 		"foreground",
 	);
-	// Evidence is how a partial delivery is reported, so only a failure without any proves the action did not run.
-	if (!failure?.evidence) step.notRun = true;
-	return step;
 }
 
-/** The stop step of an action that failed for no known reason: it may have run, in part or in full. */
-function failedStep(error: unknown): ExecutionTrace {
-	const message = error instanceof Error ? error.message : String(error);
+/** The stop step of an action that failed rather than refused: it may have run, in part or in full. */
+function failedStep(error: unknown, code = "action_failed", evidence?: Record<string, unknown>): ExecutionTrace {
 	return executionTraceFromAct(
-		{ outcome: "unknown", error: { code: "action_failed", message }, evidence: { deliveryUncertain: true } },
+		{
+			outcome: "unknown",
+			error: { code, message: errorMessage(error) },
+			evidence: { ...evidence, deliveryUncertain: true },
+		},
 		"foreground",
 	);
 }
@@ -3717,12 +3721,9 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 	// The wording describes the Windows helper's refusals, native or over WSL2.
 	const guidance = currentPlatformBackend.name === "windows" ? refusalGuidance(code) : undefined;
 	const hint = guidance === undefined ? "" : ` ${guidance}`;
-	const nothingPosted =
-		index === 0 &&
-		execution.outcome === "didnt" &&
-		!uncertain &&
-		!stuck &&
-		(postedCount === 0 || (postedCount === undefined && code !== undefined));
+	// The stop step posted nothing: no count above zero or uncertainty, and a refusal code or an explicit zero.
+	const unposted = !uncertain && !stuck && (postedCount === 0 || (postedCount === undefined && code !== undefined));
+	const nothingPosted = index === 0 && execution.outcome === "didnt" && unposted;
 	if (nothingPosted)
 		return {
 			opening: `Stopped at action 1${refusal}: nothing was posted, so a retry is safe.${hint}`,
@@ -3730,10 +3731,20 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 			check: "it",
 		};
 	const atAction = index === undefined ? "" : ` at action ${index + 1}`;
-	const notRun = execution.steps?.[index!]?.notRun ? ` Action ${index! + 1} did not run.` : "";
+	// Said of a later action only, and never for a Linux refusal: a fallback can refuse after the AT-SPI call it
+	// replaces was sent. An abort is this process's own, before the send.
+	const notRun =
+		index &&
+		unposted &&
+		execution.steps?.[index]?.outcome === "didnt" &&
+		!HELPER_FAILURE_CODES.has(code!) &&
+		(code === "aborted" || currentPlatformBackend.name !== "linux")
+			? ` Action ${index + 1} did not run.`
+			: "";
 	const prefix = !index ? "" : ` ${ranActions(index)} before it and may have delivered input.${notRun}`;
-	// An uncoded failure has no code to explain it, so its message is shown.
-	const cause = code === "action_failed" ? ` Cause: ${quotedTitle(execution.error!.message, MAX_MESSAGE_CHARS)}.` : "";
+	// A failure's code, if it has one, does not say what happened, so its message is shown.
+	const failed = code === "action_failed" || HELPER_FAILURE_CODES.has(code!);
+	const cause = failed ? ` Cause: ${quotedTitle(execution.error!.message, MAX_MESSAGE_CHARS)}.` : "";
 	if (keyboard) {
 		const posted =
 			typeof units === "number"
@@ -4082,7 +4093,7 @@ async function performBrowserTransaction(
 			} catch (error) {
 				if (error instanceof StateRevokedError) throw error;
 				// The page may have received it: a CDP timeout or close can follow delivery.
-				throw browserStop([...steps, failedStep(error)]);
+				throw browserStop([...steps, failedStep(error)], error);
 			}
 			steps.push(executionTraceFromAct({ outcome: "worked" }, "foreground"));
 		}
@@ -4128,7 +4139,7 @@ async function performBrowserTransaction(
 			const again = observeAgainGuidance(REPLAY_UNSAFE);
 			const message = signal?.aborted
 				? `${ran} The follow-up observation was aborted. ${again}`
-				: `${ran} ${again}\n${renderedText((error as Error).message, MAX_MESSAGE_CHARS)}`;
+				: `${ran} ${again}\n${renderedText(errorMessage(error), MAX_MESSAGE_CHARS)}`;
 			throw Object.assign(
 				new ComputerUseError(signal?.aborted ? "aborted" : "post_action_observation_failed", message),
 				{
@@ -4141,11 +4152,12 @@ async function performBrowserTransaction(
 }
 
 /** The error of a browser transaction stopped at its last step, worded like a desktop stop. */
-function browserStop(steps: ExecutionTrace[]): Error {
+function browserStop(steps: ExecutionTrace[], cause?: unknown): Error {
 	const execution = stoppedTransaction(steps);
 	const stop = stopReport(execution)!;
 	return Object.assign(new ComputerUseError(execution.error!.code!, `${stop.opening} ${observeAgainGuidance(stop)}`), {
 		execution,
+		cause,
 	});
 }
 
