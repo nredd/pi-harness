@@ -372,7 +372,7 @@ pub const WS_EX_CLICK_THROUGH: u32 = 0x0008_0020;
 /// `WS_EX_DLGMODALFRAME`: the double border of a modal dialog.
 pub const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
 
-/// Whether a window of this class and extended style is a dialog.
+/// Dialog class or modal frame; feeds `isModal` and popup exclusion.
 pub fn is_dialog(class: &str, ex_style: u32) -> bool {
     class == "#32770" || ex_style & WS_EX_DLGMODALFRAME != 0
 }
@@ -397,7 +397,7 @@ pub enum RootKind {
 pub fn root_kind(class: &str, ex_style: u32, owned: bool) -> RootKind {
     if class == "#32768" {
         RootKind::Menu
-    } else if class == "#32770" || owned && is_dialog(class, ex_style) {
+    } else if is_dialog(class, ex_style) && (owned || class == "#32770") {
         RootKind::Dialog
     } else if owned {
         RootKind::Popover

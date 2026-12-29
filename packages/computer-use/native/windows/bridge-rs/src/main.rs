@@ -2165,13 +2165,22 @@ fn combined_root_delta(
     let mut delta = root_delta(before, after, target_pid);
     for event in events {
         let duplicate = delta.iter().any(|item| {
+            // One window's kind can differ: its styles may change after the event read them.
+            let same_window =
+                item.get("windowId").is_some() && item.get("windowId") == event.get("windowId");
             item.get("change") == event.get("change")
-                && item.get("kind") == event.get("kind")
+                && (same_window || item.get("kind") == event.get("kind"))
                 && item.get("title") == event.get("title")
                 && item.get("pid") == event.get("pid")
         });
         if !duplicate {
             delta.push(event);
+        }
+    }
+    // The window id only matches the two sources; it is not part of the reply.
+    for item in &mut delta {
+        if let Some(item) = item.as_object_mut() {
+            item.remove("windowId");
         }
     }
     delta
@@ -2221,6 +2230,9 @@ fn delta_item(change: &str, root: &Value) -> Value {
     });
     if let Some(is_modal) = root.get("isModal").and_then(Value::as_bool) {
         item["isModal"] = json!(is_modal);
+    }
+    if let Some(window_id) = root.get("windowId") {
+        item["windowId"] = window_id.clone();
     }
     if let Some(metadata) = root.get("metadata") {
         item["metadata"] = metadata.clone();
@@ -4857,6 +4869,20 @@ mod tests {
         assert_eq!(delta.len(), 2);
         assert_eq!(delta[0]["change"], "appeared");
         assert_eq!(delta[1]["change"], "closed");
+
+        // A window that took the dialog frame after its create event is listed once.
+        let mut dialog = root(2, 1, "Options", false);
+        dialog["kind"] = json!("dialog");
+        let after = snap(vec![root(1, 1, "Editor", true), dialog], Some(1));
+        let event = |id: i64| json!({"change":"appeared","kind":"popover","title":"Options","pid":1,"windowId":id});
+        let delta = combined_root_delta(&before, &after, 1, vec![event(2)]);
+        assert_eq!(delta.len(), 1);
+        assert_eq!(delta[0]["kind"], "dialog");
+        assert!(delta[0].get("windowId").is_none());
+        // Another window of the same title is its own change.
+        let delta = combined_root_delta(&before, &after, 1, vec![event(3)]);
+        assert_eq!(delta.len(), 2);
+        assert!(delta[1].get("windowId").is_none());
     }
 
     #[test]

@@ -1,6 +1,5 @@
 // The scroll contract: one meaning for `scrollX`/`scrollY` and closed-form result lines (nredd/pi-harness#2082).
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test, vi } from "vitest";
 import { scrollDelta } from "../src/actions.ts";
 import { executeDesktopInput } from "../src/desktop.ts";
@@ -173,15 +172,46 @@ test.for([false, true])("each form is one line per scroll action (batch %s)", as
 	);
 });
 
-// The Windows helper's own tests build each of these replies, so both sides agree on their shape.
+/** Pixels a wheel line accounts for, by direction: its `about` amounts and what it says was not scrolled. */
+function linePixels(line: string): Record<string, number> {
+	const ways = [...line.matchAll(/wheel notch(?:es)? (up|down|left|right)/g)].map((match) => match[1]!);
+	const [, about = "", rest = ""] = /\(about ([^;]*);(.*)$/.exec(line) ?? [];
+	const total: Record<string, number> = {};
+	const add = (way: string, px: string) => {
+		total[way] = (total[way] ?? 0) + Number(px);
+	};
+	// `about` names no direction for a single amount; it is in the order of the notches.
+	for (const [index, match] of [...about.matchAll(/(\d+) px/g)].entries()) add(ways[index]!, match[1]!);
+	for (const match of rest.matchAll(/(\d+) px (up|down|left|right)/g)) add(match[2]!, match[1]!);
+	return total;
+}
+
+/** The pixels a request asks for, by direction. */
+function askedPixels({ scrollX, scrollY }: { scrollX: number; scrollY: number }): Record<string, number> {
+	const asked: [string, number][] = [
+		[scrollY > 0 ? "down" : "up", Math.abs(scrollY)],
+		[scrollX > 0 ? "right" : "left", Math.abs(scrollX)],
+	];
+	return Object.fromEntries(asked.filter(([, px]) => px));
+}
+
+// Each helper's own tests build its replies, so both sides agree on their shape.
 test.for(Object.entries(windowsReplies))(
 	"a Windows %s reply renders its line",
 	async ([, { request, reply, line }], { onTestFinished }) => {
 		const action = scroll(request.scrollX, request.scrollY);
 		const text = await act(onTestFinished, false, [action], [reply as HelperActResult]);
 		assert.deepEqual(lines(text), [`Action 1: ${line}`]);
+		// A wheel line's pixels, at this side's notch size, add up to the request.
+		if (line.includes("(about ")) assert.deepEqual(linePixels(lines(text)[0]!), askedPixels(request));
 	},
 );
+
+test.for(Object.entries(linuxReplies))("a Linux %s reply renders its line", ([, { request, reply, line }]) => {
+	const shown = scrollReport({ x: request.scrollX, y: request.scrollY }, reply, false);
+	assert.equal(shown, line);
+	assert.deepEqual(linePixels(shown), askedPixels(request));
+});
 
 test("an action with nothing to report adds no line", async ({ onTestFinished }) => {
 	const worked: HelperActResult = { outcome: "worked", performed: { delivery: "ax" } };
@@ -255,20 +285,6 @@ test("an unconfirmed position that reads unchanged is not shown as a move", () =
 	assert.equal(report({ before: 5, written: 9, after: 5.01 }), `${shown} 5% to 5%.`);
 	assert.equal(report({ before: 100, written: 100, after: 100 }), `${shown} 100% to 100%.`);
 	assert.equal(report({ before: 5, written: 9, after: 5 }, "worked"), `${shown} 5% to 5%.`);
-});
-
-// The Linux helper does not build this fixture, so its wheel data is held to the helper's constants in the source.
-test("the Linux wheel reply renders the pixels that were asked for", () => {
-	const source = readFileSync(new URL("../native/linux/bridge-rs/src/x11.rs", import.meta.url), "utf8");
-	const constant = (name: string) => {
-		const value = new RegExp(`^const ${name}: \\w+ = ([\\d_.]+);$`, "m").exec(source)?.[1];
-		assert.ok(value, name);
-		return Number(value.replaceAll("_", ""));
-	};
-	const units = (pixels: number) => (pixels / constant("PIXELS_PER_WHEEL_CLICK")) * constant("WHEEL_DATA_PER_CLICK");
-	const { request, reply, line } = linuxReplies.wheel;
-	assert.deepEqual(reply.evidence.postedWheel, { x: units(request.scrollX), y: -units(request.scrollY) });
-	assert.equal(scrollReport({ x: request.scrollX, y: request.scrollY }, reply, false), line);
 });
 
 test("only a delivery known to have happened is said to be sent", () => {

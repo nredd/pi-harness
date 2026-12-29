@@ -3075,14 +3075,6 @@ pub(crate) mod tests {
             run_act(&sink, &args, "coordinates").unwrap(),
             fixture["pointerShortStop"]["reply"]
         );
-        // The line's pixels are the reply's posted notches at this helper's notch size.
-        let short = &fixture["pointerShortStop"];
-        let posted = short["reply"]["evidence"]["postedWheel"]["y"].as_f64();
-        let about = format!(
-            "(about {} px;",
-            posted.unwrap().abs() / WHEEL_DELTA_UNITS * PIXELS_PER_NOTCH
-        );
-        assert!(short["line"].as_str().unwrap().contains(&about), "{about}");
     }
 
     #[test]

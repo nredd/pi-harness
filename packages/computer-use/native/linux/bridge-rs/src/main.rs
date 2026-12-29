@@ -6183,6 +6183,20 @@ mod tests {
         assert!(result["evidence"].get("postedWheel").is_none());
     }
 
+    /// The replies `tests/scroll-contract.test.ts` renders are the ones this path builds.
+    #[test]
+    fn scroll_replies_are_the_ones_the_result_text_is_tested_on() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/linux-scroll-replies.json"
+        ))
+        .unwrap();
+        for (name, case) in fixture.as_object().unwrap() {
+            let request = case["request"].clone();
+            let reply = deliver(RecordingSink::default(), "scroll", request).unwrap();
+            assert_eq!(reply, case["reply"], "{name}");
+        }
+    }
+
     #[test]
     fn an_unconfirmed_post_is_unknown_even_with_nothing_confirmed() {
         // The first press is applied but unacknowledged and its cleanup is rejected.

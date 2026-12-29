@@ -257,6 +257,7 @@ unsafe extern "system" fn root_event_callback(
         "kind": root.get("kind").and_then(Value::as_str).unwrap_or("window"),
         "title": root.get("title").and_then(Value::as_str).unwrap_or(""),
         "pid": pid,
+        "windowId": raw,
         "isModal": root.get("isModal").and_then(Value::as_bool).unwrap_or(false),
         "metadata": root.get("metadata").cloned().unwrap_or_else(|| json!({}))
     });

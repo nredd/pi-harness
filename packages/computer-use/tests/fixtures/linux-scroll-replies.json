@@ -1,11 +1,32 @@
 {
-	"wheel": {
-		"request": { "scrollX": -200, "scrollY": 300 },
-		"line": "posted 3 wheel notches down and 2 wheel notches left (about 300 px down and 200 px left; the app decides the distance).",
+	"wheelDownLeft": {
+		"request": { "scrollX": -300, "scrollY": 600 },
+		"line": "posted 6 wheel notches down and 3 wheel notches left (about 600 px down and 300 px left; the app decides the distance).",
 		"reply": {
 			"outcome": "unknown",
-			"performed": { "grounding": "coordinates", "delivery": "hid", "mechanism": "xtest" },
-			"evidence": { "mechanism": "xtest", "postedWheel": { "x": -240, "y": -360 } }
+			"performed": {
+				"grounding": "coordinates",
+				"delivery": "hid",
+				"mechanism": "xtest",
+				"deltaSource": "snapshot",
+				"windowId": 7
+			},
+			"evidence": { "mechanism": "xtest", "windowId": 7, "postedWheel": { "x": -360, "y": -720 } }
+		}
+	},
+	"wheelUpRight": {
+		"request": { "scrollX": 100, "scrollY": -100 },
+		"line": "posted 1 wheel notch up and 1 wheel notch right (about 100 px up and 100 px right; the app decides the distance).",
+		"reply": {
+			"outcome": "unknown",
+			"performed": {
+				"grounding": "coordinates",
+				"delivery": "hid",
+				"mechanism": "xtest",
+				"deltaSource": "snapshot",
+				"windowId": 7
+			},
+			"evidence": { "mechanism": "xtest", "windowId": 7, "postedWheel": { "x": 120, "y": 120 } }
 		}
 	}
 }
