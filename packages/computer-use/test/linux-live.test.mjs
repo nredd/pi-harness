@@ -33,6 +33,10 @@ const LIVE_POLL_INTERVAL_MS = 150;
 // Bound desktop service startup separately from application readiness; the CI timeout cause is unconfirmed.
 const LIVE_SERVICE_TIMEOUT_MS = 60_000;
 const LIVE_PROBE_TIMEOUT_MS = 5000;
+// How much of each desktop service's latest output a service timeout prints.
+const LIVE_SERVICE_OUTPUT_BYTES = 4096;
+/** @type {WeakMap<import('node:child_process').ChildProcess, {output: Buffer, spawnError?: Error}>} */
+const serviceLogs = new WeakMap();
 const execFileAsync = promisify(execFile);
 
 test("refuses the inherited WSLg display before starting input", () => {
@@ -169,6 +173,28 @@ test("selects exactly one Cargo library test artifact inside the isolated target
 	assert.throws(() => journalExecutable("invalid", "/private/target"), SyntaxError);
 });
 
+test("a service report gives each service's state and the tail of its output", async () => {
+	const script = (body) => start(process.execPath, ["-e", body], process.env);
+	const exited = script(
+		`process.stdout.write("x".repeat(${2 * LIVE_SERVICE_OUTPUT_BYTES}) + "out-end\\n", () => process.exit(3))`,
+	);
+	const running = script('process.stderr.write("err-line\\n"); setInterval(() => {}, 1000)');
+	const killed = script("setInterval(() => {}, 1000)");
+	const missing = start("/nonexistent/service", [], process.env);
+	onTestFinished(() => stop(running));
+	const closed = (child) => new Promise((resolve) => child.once("close", resolve));
+	const gone = Promise.all([exited, killed, missing].map(closed));
+	killed.kill("SIGKILL");
+	await within(gone, "finished services");
+	await waitFor(() => serviceLogs.get(running).output.length > 0, "running service output");
+	const report = describeServices([exited, running, killed, missing]);
+	assert.match(report, /\(pid \d+\): exited with code 3\n\s+x+out-end/);
+	assert.match(report, /\(pid \d+\): still running\n\s+err-line/);
+	assert.match(report, /\(pid \d+\): killed by SIGKILL\n\s+\(no output\)/);
+	assert.match(report, /service \(pid undefined\): failed to start: .*ENOENT/);
+	assert(report.length < 2 * LIVE_SERVICE_OUTPUT_BYTES, "output tail was not bounded");
+});
+
 test.skipIf(process.platform !== "linux")(
 	"interrupting the launcher stops the build before deleting its home",
 	async () => {
@@ -268,9 +294,7 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 						stdio: ["ignore", "ignore", "pipe", "pipe"],
 					},
 				);
-				xvfb.stderr.on("data", (chunk) => {
-					if (process.env.PI_CU_LIVE_DEBUG === "1") process.stderr.write(chunk);
-				});
+				captureOutput(xvfb);
 				processes.push(xvfb);
 				onTestFinished(() => stop(xvfb));
 				const display = await xvfbDisplay(xvfb);
@@ -344,11 +368,12 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 					assert.equal(foreignInput, false, "foreign display reached input");
 					stop(foreign);
 					const retainedDebt = await runLiveJournal(env, checkedInput);
-					processes.push(start("/usr/libexec/at-spi-bus-launcher", ["--launch-immediately", "--a11y=1"], env));
-					processes.push(start("/usr/bin/xfwm4", ["--replace", "--compositor=off"], env));
+					const busLauncher = start("/usr/libexec/at-spi-bus-launcher", ["--launch-immediately", "--a11y=1"], env);
+					const windowManager = start("/usr/bin/xfwm4", ["--replace", "--compositor=off"], env);
+					processes.push(busLauncher, windowManager);
 					// Wait on real service readiness before launching windows, so the root polls below only
 					// measure the application, not cold desktop services.
-					await waitForDesktopServices(env);
+					await waitForDesktopServices(env, [windowManager, busLauncher, xvfb]);
 
 					processes.push(start("/usr/bin/xfce4-appfinder", ["--disable-server"], env));
 					const appFinder = await waitForRoot(
@@ -903,17 +928,55 @@ function journalExecutable(output, targetDir) {
  * @param {string[]} args Executable arguments.
  * @param {NodeJS.ProcessEnv} env Isolated desktop environment.
  * @returns {import('node:child_process').ChildProcess} Spawned fixture.
- * @throws {Error} On invalid spawn arguments; asynchronous errors surface on the child.
+ * @throws {Error} On invalid spawn arguments; asynchronous errors are recorded for the service report.
  */
 function start(command, args, env) {
 	const child = spawn(command, args, {
 		env,
-		stdio: ["ignore", "ignore", "pipe"],
+		stdio: ["ignore", "pipe", "pipe"],
 	});
-	child.stderr.on("data", (chunk) => {
-		if (process.env.PI_CU_LIVE_DEBUG === "1") process.stderr.write(chunk);
-	});
+	captureOutput(child);
 	return child;
+}
+
+/**
+ * Drain a fixture's piped output, so it never blocks on a full pipe, and keep the tail for a service report.
+ * @param {import('node:child_process').ChildProcess} child Owned fixture.
+ * @returns {void} Listeners are attached.
+ * @throws {never} Spawn errors are recorded, not thrown.
+ */
+function captureOutput(child) {
+	const log = { output: Buffer.alloc(0), spawnError: undefined };
+	serviceLogs.set(child, log);
+	child.on("error", (error) => {
+		log.spawnError = error;
+	});
+	for (const stream of [child.stdout, child.stderr]) {
+		stream?.on("data", (chunk) => {
+			log.output = Buffer.concat([log.output, chunk]).subarray(-LIVE_SERVICE_OUTPUT_BYTES);
+			if (process.env.PI_CU_LIVE_DEBUG === "1") process.stderr.write(chunk);
+		});
+	}
+}
+
+/**
+ * Describe whether each service is running, exited, was signalled or never started, with its latest output.
+ * @param {import('node:child_process').ChildProcess[]} services Fixtures passed through `captureOutput`.
+ * @returns {string} One entry per service.
+ * @throws {TypeError} If a service's output was not captured.
+ */
+function describeServices(services) {
+	return services
+		.map((child) => {
+			const { output, spawnError } = serviceLogs.get(child);
+			let state = "still running";
+			if (spawnError) state = `failed to start: ${spawnError.message}`;
+			else if (child.signalCode !== null) state = `killed by ${child.signalCode}`;
+			else if (child.exitCode !== null) state = `exited with code ${child.exitCode}`;
+			const tail = output.toString("utf8").trimEnd() || "(no output)";
+			return `${path.basename(child.spawnfile)} (pid ${child.pid}): ${state}\n  ${tail.replaceAll("\n", "\n  ")}`;
+		})
+		.join("\n");
 }
 
 /**
@@ -1013,10 +1076,25 @@ async function probe(command, args, env, deadline) {
 /**
  * Block until the window manager, AT-SPI bus and Xfconf service are actually answering.
  * @param {NodeJS.ProcessEnv} env Isolated desktop environment.
+ * @param {import('node:child_process').ChildProcess[]} services Started services, reported on failure.
+ * @returns {Promise<void>} Readiness of every service.
+ * @throws {Error} If a service never becomes ready; the label names it and every service is described.
+ */
+async function waitForDesktopServices(env, services) {
+	try {
+		await desktopServicesReady(env);
+	} catch (error) {
+		throw new Error(`${error.message}\n${describeServices(services)}`, { cause: error });
+	}
+}
+
+/**
+ * Poll the three desktop services under one shared deadline.
+ * @param {NodeJS.ProcessEnv} env Isolated desktop environment.
  * @returns {Promise<void>} Readiness of every service.
  * @throws {Error} If a service never becomes ready; the label names it.
  */
-async function waitForDesktopServices(env) {
+async function desktopServicesReady(env) {
 	const deadline = Date.now() + LIVE_SERVICE_TIMEOUT_MS;
 	const remaining = () => Math.max(0, deadline - Date.now());
 	await waitFor(
