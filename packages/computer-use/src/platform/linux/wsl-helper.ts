@@ -287,7 +287,7 @@ export class WslHelperClient implements WindowsHelperTransport {
 					acquired = true;
 				} catch (error) {
 					if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-					await delay(25, undefined, { signal });
+					await bounded(delay(25), signal);
 				}
 			}
 			this.check(signal);

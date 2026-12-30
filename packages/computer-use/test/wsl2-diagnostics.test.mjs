@@ -905,6 +905,24 @@ test("two WSL sessions queue on one lease, including complete actBatch requests"
 	});
 });
 
+// The bridge tells an unsent action from a sent one by this: a codeless abort, like every other client's.
+test("an abort while another session holds the WSL lease carries no code and writes nothing", async () => {
+	await withClient(async (_client, config, actual) => {
+		await actual.command("listRoots");
+		await mkdir(config.lock);
+		const frames = spawnFault.frames.length;
+		const abort = new AbortController();
+		const queued = actual.command("act", {}, { signal: abort.signal }).catch((error) => error);
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		abort.abort();
+		const error = await queued;
+		assert.equal(error.message, "Operation aborted.");
+		assert.equal(error.code, undefined);
+		assert.equal(spawnFault.frames.length, frames);
+		await rm(config.lock, { recursive: true });
+	});
+});
+
 test("WSL provenance refuses changed, linked and nonexecutable helpers before spawning", async () => {
 	await withClient(async (client, config) => {
 		const abort = AbortSignal.abort();
