@@ -1068,7 +1068,9 @@ for (const command of [
 ]) {
 	test(`WSL retains the lease and closes permanently after uncertain ${command}`, async () => {
 		await withClient(async (client, config) => {
-			await assert.rejects(client.command(command, {}, { timeoutMs: command === "hang" ? 150 : 3000 }), {
+			// The timeout must hit a written command: a slow diagnostics exchange before it is a plain error.
+			await client.command("echo");
+			await assert.rejects(client.command(command, {}, { timeoutMs: command === "hang" ? 1000 : 3000 }), {
 				code: "reply_lost",
 			});
 			assert.ok((await stat(config.lock)).isDirectory());
