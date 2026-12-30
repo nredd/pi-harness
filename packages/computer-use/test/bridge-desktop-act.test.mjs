@@ -1062,15 +1062,16 @@ test("an input_unsafe thrown before any step ran still throws: nothing was deliv
 /** A `HelperCommandError`, `HelperTransportError` or plain `Error` with the fields a client gives it. */
 const thrown = (message, fields = {}) => Object.assign(new Error(message), fields);
 
-// Every way a later action can throw: what ran is named, whatever the error's code. Only the Windows helper, which
-// exits without replying after a possible mutation, proves that the refused action did not run.
+// Every way a later action can throw: what ran is named, whatever the error's code. A helper's answer proves a request
+// was written, so no refusal says the action did not run: it may have moved focus or fallen back after a sent call.
 test.for([
-	{ exit: "a stale ref on Windows", code: "stale_ref", platform: "windows", proven: true },
-	{ exit: "a failed stdin write on Windows", code: "EPIPE", platform: "windows", proven: true },
+	{ exit: "a stale ref on Windows", code: "stale_ref", platform: "windows" },
+	{ exit: "a focus refusal on Windows", code: "focus_not_acquired", platform: "windows" },
+	{ exit: "a failed stdin write on Windows", code: "EPIPE", platform: "windows" },
 	{ exit: "a stale look on macOS", code: "stale_look", platform: "macos" },
 	{ exit: "a daemon gone before the send", code: "helper_not_listening", platform: "macos" },
 	{ exit: "a refusal on Linux", code: "coordinate_unavailable_for_root", platform: "linux" },
-])("$exit at action 2 names action 1", async ({ code, platform, proven }, { onTestFinished }) => {
+])("$exit at action 2 names action 1", async ({ code, platform }, { onTestFinished }) => {
 	const { fake, act } = await observed(onTestFinished, platform === "macos" ? { platform } : windowsDesktop(platform));
 	currentPlatformBackend.act = async (request) => {
 		fake.actCalls.push(request);
@@ -1091,7 +1092,7 @@ test.for([
 		text.startsWith(`Stopped at action 2 (${rendered}); whether the transaction was delivered is unknown.${RAN}`),
 		text,
 	);
-	assert.equal(text.includes("Action 2 did not run."), proven === true, text);
+	assert.doesNotMatch(text, /did not run/);
 	assert.match(text, / Do not replay the transaction:/);
 });
 
@@ -1174,29 +1175,56 @@ test("an abort before the next send says that action did not run", async ({ onTe
 	assert.equal(fake.actCalls.length, 1);
 });
 
-test("an abort while waiting for the desktop lock says that action did not run", async ({ onTestFinished }) => {
-	const { fake, act } = await observed(onTestFinished);
-	const { withDesktopLock } = await import("../src/desktop.ts");
-	const abort = new AbortController();
-	const gate = Promise.withResolvers();
-	let holder;
-	currentPlatformBackend.act = async (request) => {
-		fake.actCalls.push(request);
-		if (fake.actCalls.length === 1) return { outcome: "worked", performed: { delivery: "pid" } };
-		// Another desktop tool takes the lock, so the foreground retry of action 2 has to wait for it.
-		holder = withDesktopLock(() => gate.promise);
-		setTimeout(() => {
-			abort.abort();
-			gate.resolve();
-		}, 0);
-		throw thrown("Needs the foreground", { code: "foreground_required" });
-	};
-	await assert.rejects(act([press, press], {}, abort.signal), {
-		message: `Stopped at action 2 (aborted); whether the transaction was delivered is unknown.${RAN} Action 2 did not run. The follow-up observation was aborted. ${AGAIN}`,
-	});
-	await holder;
-	assert.equal(fake.actCalls.length, 2, "the foreground retry is never sent");
-});
+// The foreground retry follows a background request that was written and answered, so an abort before the retry is sent
+// cannot mean the action did not run: it is an unknown delivery, at the first action too.
+const refusedInBackground = () => {
+	throw thrown("Needs the foreground", { code: "foreground_required" });
+};
+const postedNothing = () => ({ outcome: "didnt", evidence: { postedUnits: 0 } });
+const keypress = { action: "keypress", ref: "@e2", keys: ["Enter"] };
+test.for([
+	{ answer: "foreground_required", platform: "linux", action: press, background: refusedInBackground, at: 1 },
+	{ answer: "foreground_required", platform: "macos", action: press, background: refusedInBackground, at: 0 },
+	{ answer: "a didnt that posted nothing", platform: "macos", action: keypress, background: postedNothing, at: 1 },
+])(
+	"an abort waiting to retry $answer on $platform at index $at is unknown delivery",
+	async ({ platform, action, background, at }, { onTestFinished }) => {
+		const { fake, act } = await observed(
+			onTestFinished,
+			platform === "macos" ? { platform } : windowsDesktop(platform),
+		);
+		const { withDesktopLock } = await import("../src/desktop.ts");
+		const abort = new AbortController();
+		const gate = Promise.withResolvers();
+		let holder;
+		currentPlatformBackend.act = async (request) => {
+			fake.actCalls.push(request);
+			if (fake.actCalls.length <= at) return { outcome: "worked", performed: { delivery: "pid" } };
+			// Another desktop tool takes the lock, so the foreground retry has to wait for it.
+			holder = withDesktopLock(() => gate.promise);
+			setTimeout(() => {
+				abort.abort();
+				gate.resolve();
+			}, 0);
+			return background();
+		};
+		await assert.rejects(act([press, action].slice(1 - at), {}, abort.signal), (error) => {
+			assert.equal(error.execution.outcome, "unknown");
+			assert.equal(error.execution.steps[at].outcome, "unknown");
+			assert.equal(error.execution.error.code, "action_failed");
+			assert.ok(
+				error.message.startsWith(
+					`Stopped at action ${at + 1} (action_failed). More input may have been delivered.${at ? RAN : ""} Cause: "Operation aborted.".`,
+				),
+				error.message,
+			);
+			assert.doesNotMatch(error.message, /did not run|retry is safe/);
+			return true;
+		});
+		await holder;
+		assert.equal(fake.actCalls.length, at + 1, "the foreground retry is never sent");
+	},
+);
 
 test.for([
 	{ at: 0, ran: "" },
@@ -1221,25 +1249,6 @@ test.for([
 		);
 	},
 );
-
-// A Linux fallback can refuse after the AT-SPI call it replaces was already sent, so no refusal proves anything.
-test("a Linux refusal at action 2 never says that action did not run", async ({ onTestFinished }) => {
-	const { fake, act } = await observed(onTestFinished, windowsDesktop("linux"));
-	currentPlatformBackend.act = async (request) => {
-		fake.actCalls.push(request);
-		if (fake.actCalls.length === 1) return { outcome: "worked", performed: { delivery: "ax" } };
-		throw thrown("No coordinates for this root", { code: "coordinate_unavailable_for_root" });
-	};
-	const result = await act([press, press]);
-	assert.ok(
-		fake
-			.text(result)
-			.startsWith(
-				`Stopped at action 2 (coordinate_unavailable_for_root); whether the transaction was delivered is unknown.${RAN} Do not replay the transaction:`,
-			),
-		fake.text(result),
-	);
-});
 
 // macOS posts pointer input before these: they report a failure, not a refusal.
 test.for([

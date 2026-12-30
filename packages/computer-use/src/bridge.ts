@@ -1685,6 +1685,14 @@ async function helperAct(
 			() => currentPlatformBackend.act(helperActRequest(target, action, "foreground"), { signal, timeoutMs }),
 			signal,
 		).catch(timedOut);
+	// A retry follows a written background request, so its uncoded failure, an abort included, is an unknown delivery.
+	const retryInForeground = () =>
+		actInForeground().catch((error: unknown) => {
+			if (typeof (error as { code?: unknown } | undefined)?.code === "string") throw error;
+			throw Object.assign(new Error(errorMessage(error), { cause: error }), {
+				evidence: { deliveryUncertain: true },
+			});
+		});
 	if ((action.usesCurrentFocus || action.needsForeground) && !headless) {
 		const foreground = checked(await actInForeground());
 		const trace = executionTraceFromAct(foreground, "foreground");
@@ -1699,7 +1707,7 @@ async function helperAct(
 				.catch(timedOut),
 		);
 		if (canRetryInForeground(action, result, headless)) {
-			const foreground = checked(await actInForeground());
+			const foreground = checked(await retryInForeground());
 			const trace = executionTraceFromAct(foreground, "foreground");
 			trace.backgroundFirst = true;
 			trace.escalatedToForeground = true;
@@ -1716,7 +1724,7 @@ async function helperAct(
 	} catch (error) {
 		const code = (error as Error & { code?: string })?.code;
 		if (code !== "foreground_required" || headless) throw error;
-		const foreground = checked(await actInForeground());
+		const foreground = checked(await retryInForeground());
 		const trace = executionTraceFromAct(foreground, "foreground");
 		trace.backgroundFirst = true;
 		trace.escalatedToForeground = true;
@@ -3302,12 +3310,13 @@ function errorMessage(error: unknown): string {
 
 /**
  * The stop step of an action that threw anything but `reply_lost`. Every client rejects a written request it cannot
- * answer for as `reply_lost`, so a refusal code is the helper's answer and a codeless abort came before the send.
+ * answer for as `reply_lost`, so a refusal code is the helper's answer and a codeless abort without evidence came
+ * before the action's first send: `helperAct` adds evidence to what a foreground retry throws.
  */
 function thrownStep(error: unknown, signal?: AbortSignal): ExecutionTrace {
 	const failure = error as { code?: unknown; evidence?: Record<string, unknown> } | undefined;
-	const code =
-		typeof failure?.code === "string" && failure.code ? failure.code : signal?.aborted ? "aborted" : undefined;
+	const unsent = signal?.aborted && !failure?.evidence;
+	const code = typeof failure?.code === "string" && failure.code ? failure.code : unsent ? "aborted" : undefined;
 	if (code === undefined || HELPER_FAILURE_CODES.has(code)) return failedStep(error, code, failure?.evidence);
 	return executionTraceFromAct(
 		{ outcome: "didnt", error: { code, message: errorMessage(error) }, evidence: failure?.evidence },
@@ -3690,8 +3699,12 @@ interface StopReport {
  * step, a keyboard stop, or any other defined `stoppedAt`. Undefined for an unstopped transaction.
  *
  * Only a first action that stopped as `didnt` with a refusal code (not from Linux, not a failure code) or `0` posted
- * units, no uncertain delivery and no unconfirmed release, establishes that nothing was posted. An errorless `didnt` does not: e.g. a scroll posts
- * events and then sees no change. Every other stop may have delivered input and is never replayed.
+ * units, no uncertain delivery and no unconfirmed release, establishes that nothing was posted. An errorless `didnt`
+ * does not: e.g. a scroll posts events and then sees no change. Every other stop may have delivered input and is never
+ * replayed.
+ *
+ * A later action is said not to have run only after an abort before its first send (`aborted`). A helper's answer
+ * never proves that: the action may have moved focus, set a selection or fallen back after a sent call.
  */
 function stopReport(execution: ExecutionTrace): StopReport | undefined {
 	const unknownIndex = indeterminateStepIndex(execution);
@@ -3721,18 +3734,18 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 	// The wording describes the Windows helper's refusals, native or over WSL2.
 	const guidance = currentPlatformBackend.name === "windows" ? refusalGuidance(code) : undefined;
 	const hint = guidance === undefined ? "" : ` ${guidance}`;
-	// The stop step posted nothing: no uncertainty, and a count of zero or, with no count, a refusal code. Not a
+	// A first action posted nothing: no uncertainty, and a count of zero or, with no count, a refusal code. Not a
 	// failure code's, nor a Linux refusal's: a fallback there can refuse after the AT-SPI call it replaces was sent.
-	const unposted =
+	const nothingPosted =
+		index === 0 &&
+		execution.outcome === "didnt" &&
 		!uncertain &&
 		!stuck &&
-		(code === "aborted" ||
-			postedCount === 0 ||
+		(postedCount === 0 ||
 			(postedCount === undefined &&
 				code !== undefined &&
 				!HELPER_FAILURE_CODES.has(code) &&
 				currentPlatformBackend.name !== "linux"));
-	const nothingPosted = index === 0 && execution.outcome === "didnt" && unposted;
 	if (nothingPosted)
 		return {
 			opening: `Stopped at action 1${refusal}: nothing was posted, so a retry is safe.${hint}`,
@@ -3740,15 +3753,7 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 			check: "it",
 		};
 	const atAction = index === undefined ? "" : ` at action ${index + 1}`;
-	// Said of a later action only where it is guaranteed: an abort before the send, or the Windows helper, which
-	// exits without replying after a possible mutation. A macOS or Linux refusal can follow an effect of its action.
-	const notRun =
-		index &&
-		unposted &&
-		execution.steps?.[index]?.outcome === "didnt" &&
-		(code === "aborted" || currentPlatformBackend.name === "windows")
-			? ` Action ${index + 1} did not run.`
-			: "";
+	const notRun = index && code === "aborted" ? ` Action ${index + 1} did not run.` : "";
 	const prefix = !index ? "" : ` ${ranActions(index)} before it and may have delivered input.${notRun}`;
 	// A failure's code, if it has one, does not say what happened, so its message is shown.
 	const failed = code === "action_failed" || HELPER_FAILURE_CODES.has(code!);

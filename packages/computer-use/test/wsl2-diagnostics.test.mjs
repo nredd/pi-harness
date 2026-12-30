@@ -721,7 +721,7 @@ for (const [code, rendered] of [
 			// A keyboard stop (`app_blocked`) has its own opening; every stop names what ran and adds any fixed guidance.
 			const unknown = rendered === "app_blocked" ? "." : "; whether the transaction was delivered is unknown.";
 			const guidance = Object.hasOwn(GUIDANCE, rendered) ? ` ${GUIDANCE[rendered]}` : "";
-			const opening = `Stopped at action 2 (${rendered})${unknown} Action 1 ran before it and may have delivered input. Action 2 did not run.${guidance} Do not replay the transaction`;
+			const opening = `Stopped at action 2 (${rendered})${unknown} Action 1 ran before it and may have delivered input.${guidance} Do not replay the transaction`;
 			assert.equal(fake.text(result).slice(0, opening.length), opening);
 			assert.doesNotMatch(JSON.stringify(result), /private app title/);
 			assert.equal(result.details.execution.stoppedAt, 1);

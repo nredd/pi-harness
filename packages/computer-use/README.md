@@ -1279,10 +1279,11 @@ text of a stopped transaction, else which actions ran (`Actions 1-N ran.`), then
 not to replay unless nothing was posted.
 
 Once an action ran, nothing thrown by a later one hides it, coded or not: the transaction stops there (#2111).
-A refusal code, or an abort before the send (`aborted`), records that action as `didnt`. The text adds `Action N did
-not run.` only where that is guaranteed: after such an abort, or for a refusal by the Windows helper, native or over
-WSL2, which exits without replying after a possible mutation. macOS and Linux refusals never claim it, since one can
-follow an effect of the same action.
+A refusal code, or an abort before the action's first request was written (`aborted`), records that action as `didnt`.
+The text adds `Action N did not run.` only for that abort: our own, the desktop lock wait included, before any request
+for the action was written. No helper refusal says it, since the action may have moved focus, set a selection or fallen
+back after a sent call. An abort or other uncoded failure of a foreground retry, after its background request was
+answered, is an uncoded failure like any other.
 Any other failure is `unknown`, with its message as `Cause: "..."` and the code `action_failed` if it has none. The helper codes
 `input_failed` and `internal_error` are such failures, at the first action too: macOS can raise them after posting. A
 written request whose answer settles nothing (no usable reply, a step reply without an outcome, a batch reply without
