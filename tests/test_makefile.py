@@ -2,7 +2,7 @@
 Run the root Makefile's `install` recipe in real checkouts with controlled tools.
 
 References:
-    https://prek.j178.dev/cli/#prek-install
+    https://prek.j178.dev/reference/cli/#prek-install
 """
 
 from __future__ import annotations
