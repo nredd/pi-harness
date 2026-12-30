@@ -1,34 +1,35 @@
-"""Run the root Makefile's `install` recipe in real checkouts with controlled tools."""
+"""
+Run the root Makefile's `install` recipe in real checkouts with controlled tools.
+
+References:
+    https://prek.j178.dev/cli/#prek-install
+"""
 
 from __future__ import annotations
 
 import os
 import shutil
 import subprocess
-import textwrap
 from pathlib import Path
+from typing import TypedDict
 
 import pytest
 
 MAKEFILE = Path(__file__).resolve().parents[1] / "Makefile"
+GIT = "/usr/bin/git"
+MAKE = "/usr/bin/make"
 
-# prek's scope rule: without `--scope`, a linked worktree gets worktree scope, which
-# older Git can't register. https://github.com/j178/prek/blob/v0.6.2/crates/prek/src/cli/install/mod.rs
-PREK = textwrap.dedent(
-    """\
-    #!/bin/sh
-    echo "$*" >> "$CALLS"
-    [ -z "$PREK_BROKEN" ] || exit 2
-    case "$*" in *"--scope repo"*) exit 0 ;; esac
-    common="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
-    [ "$(git rev-parse --absolute-git-dir)" = "$common" ] && exit 0
-    [ "$GIT_MINOR" -ge 54 ] || exit 2
-    """
-)
+
+class Workspace(TypedDict):
+    """A repository with two checkouts, and the log of the calls to prek."""
+
+    main: Path
+    linked: Path
+    calls: Path
 
 
 @pytest.fixture
-def checkouts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Workspace:
     """
     Build a repository with a linked worktree and stand-ins for the installing tools.
 
@@ -37,23 +38,27 @@ def checkouts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path
         monkeypatch: pytest.MonkeyPatch
 
     Returns:
-        dict[str, Path]: the `main` and `linked` checkouts and the `calls` log of prek
+        Workspace: the `main` and `linked` checkouts and the `calls` log of prek
     """
     tools = tmp_path / "tools"
     tools.mkdir()
-    for name, script in {"npm": "#!/bin/sh\n", "uv": "#!/bin/sh\n", "prek": PREK}.items():
-        (tools / name).write_text(script)
+    scripts = {"npm": "", "uv": "", "prek": 'echo "$*" >> "$CALLS"\nexit "$PREK_STATUS"\n'}
+    for name, body in scripts.items():
+        (tools / name).write_text(f"#!/bin/sh\n{body}")
         (tools / name).chmod(0o755)
     for name in [name for name in os.environ if name.startswith(("GIT_", "MAKE", "MFLAGS"))]:
         monkeypatch.delenv(name)
+    # The developer's signing and hook settings must not reach the fixture's commit.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("CALLS", str(tmp_path / "calls"))
-    monkeypatch.setenv("PREK_BROKEN", "")
-    main = tmp_path.resolve() / "main"
-    linked = tmp_path.resolve() / "linked"
+    monkeypatch.setenv("PREK_STATUS", "0")
+    main = tmp_path / "main"
+    linked = tmp_path / "linked"
     main.mkdir()
     shutil.copy(MAKEFILE, main)
-    git = ["git", "-C", str(main), "-c", "user.name=t", "-c", "user.email=t@t.invalid"]
+    git = [GIT, "-C", str(main), "-c", "user.name=t", "-c", "user.email=t@t.invalid"]
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "add", "Makefile"], check=True)
     subprocess.run([*git, "commit", "-qm", "init"], check=True)
@@ -71,27 +76,20 @@ def install(checkout: Path) -> subprocess.CompletedProcess[str]:
     Returns:
         subprocess.CompletedProcess[str]: exit status and output of Make
     """
-    return subprocess.run(["make", "install"], check=False, cwd=checkout, capture_output=True, text=True)
+    return subprocess.run([MAKE, "install"], check=False, cwd=checkout, capture_output=True, text=True)
 
 
-@pytest.mark.parametrize("git_minor", ["53", "54"])
 @pytest.mark.parametrize("checkout", ["main", "linked"])
-def test_install_registers_hooks(
-    checkouts: dict[str, Path], monkeypatch: pytest.MonkeyPatch, checkout: str, git_minor: str
-) -> None:
-    """Hooks register for the whole repository from any checkout, on either side of Git 2.54."""
-    monkeypatch.setenv("GIT_MINOR", git_minor)
-    result = install(checkouts[checkout])
+def test_install_registers_hooks(workspace: Workspace, checkout: str) -> None:
+    """Every checkout asks for repository scope, whatever the Git version."""
+    result = install(workspace["main"] if checkout == "main" else workspace["linked"])
     assert result.returncode == 0, result.stderr
-    assert checkouts["calls"].read_text() == "install --scope repo -c .pre-commit-config.yml\n"
+    assert workspace["calls"].read_text() == "install --scope repo -c .pre-commit-config.yml\n"
 
 
-@pytest.mark.parametrize("checkout", ["main", "linked"])
-def test_install_fails_without_hooks(
-    checkouts: dict[str, Path], monkeypatch: pytest.MonkeyPatch, checkout: str
-) -> None:
+def test_install_fails_without_hooks(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> None:
     """A hook registration that fails fails the target."""
-    monkeypatch.setenv("PREK_BROKEN", "1")
-    result = install(checkouts[checkout])
+    monkeypatch.setenv("PREK_STATUS", "2")
+    result = install(workspace["linked"])
     assert result.returncode != 0
     assert "install] Error 2" in result.stderr

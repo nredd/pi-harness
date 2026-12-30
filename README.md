@@ -168,7 +168,7 @@ Use the same commands on macOS arm64, Linux x64 and Linux arm64, including arm64
 
 If a host package manager installs newer versions, check `command -v node npm bun uv` and each tool's `--version`. Put the pinned binaries first on `PATH` before running Make; you don't need to replace the host installations. uv refuses a version that doesn't match `required-version`, while npm can warn about an engine mismatch and continue.
 
-Install Git, Make, tar, ripgrep, fd, prek, actionlint, ShellCheck, Rust with rustfmt and Clippy, and cargo-nextest. The macOS desktop helper uses the Swift and macOS SDK tools from Xcode. Linux x64 coverage also needs llvm-tools-preview and cargo-llvm-cov. The Linux desktop scenario runs in CI with Xvfb, D-Bus, AT-SPI and XFCE. It never drives a developer's desktop as part of `make check`.
+Install Git, Make, tar, ripgrep, fd, prek 0.6.1 or later, actionlint, ShellCheck, Rust with rustfmt and Clippy, and cargo-nextest. The macOS desktop helper uses the Swift and macOS SDK tools from Xcode. Linux x64 coverage also needs llvm-tools-preview and cargo-llvm-cov. The Linux desktop scenario runs in CI with Xvfb, D-Bus, AT-SPI and XFCE. It never drives a developer's desktop as part of `make check`.
 
 ```sh
 make install
@@ -177,7 +177,7 @@ make check-integration
 make check
 ```
 
-`make install` installs and builds the working tree, syncs Python and registers [the prek configuration](.pre-commit-config.yml) with `prek install --scope repo`, and fails if it can't. The hooks are registered once for the main checkout and all its linked worktrees, from whichever one you run it in, so it also works on Git older than 2.54. Every commit runs the configuration of its own checkout, so run `make install` in each checkout you commit from. Rebuild after changing a library consumed through its compiled exports. Git checks staged files. To check edited files run `prek run -c .pre-commit-config.yml --files path/to/file`. The package hook always checks the whole layout, including deletion-only commits.
+`make install` installs and builds the working tree, syncs Python and registers [the prek configuration](.pre-commit-config.yml), and fails if it can't. The hooks are registered once for the main checkout and all its linked worktrees, from whichever one you run it in. Every commit runs the configuration of its own checkout, so run `make install` in each checkout you commit from. Rebuild after changing a library consumed through its compiled exports. Git checks staged files. To check edited files run `prek run -c .pre-commit-config.yml --files path/to/file`. The package hook always checks the whole layout, including deletion-only commits.
 
 | Root command | What runs |
 | --- | --- |
@@ -186,7 +186,7 @@ make check
 | `make check-packages` | Package tests and an external install of each tarball, in sequence |
 | `make check-integration` | On Node and Bun, load all checkout package directories together in stock Pi and check workspace coverage configurations |
 | `make check-context` | On Node and Bun, check that a simulated `/orchestrator` fleet uses context without waste |
-| `make check-scripts` | Python unit tests for the commands in `scripts/`, and for the live compaction test against a fake model server |
+| `make check-scripts` | Python unit tests for the commands in `scripts/`, for the `make install` recipe, and for the live compaction test against a fake model server |
 | `make check-coverage` | Check all local reports from packages, integration and Python scripts |
 | `make check` | All of the above, reusing the archives checked by prek |
 | `make fold-changelog PACKAGE=todo` | Apply validated fragments to that package's changelog |
