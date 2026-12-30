@@ -18,7 +18,7 @@ omp install ./packages/deferred-context-engine
 ```
 
 
-**No config file required.** On first run only `search_tools` is forced active; everything else starts deferred. Use `search_tools` or `/deferred` to promote, demote, pin, or block.
+**No config file required.** By default DCE forces only `search_tools` active. See [Pi discovery](#pi-099-exposure) for host-managed activation. Use `search_tools` or `/deferred` to promote, demote, pin, or block.
 
 ```text
 /deferred status
@@ -132,6 +132,9 @@ declarations) pass through. The `tool_call` guard also denies **nested** calls
 through the host dispatcher. This blocks named host tools, not equivalent
 capabilities inside an allowed tool (such as Supernova's owned file operations).
 
+`deferByDefault` leaves Pi's `codemode` discovery tool as it finds it: inactive until activated, then active across runs.
+An explicit `alwaysActive` pin can still activate it. Explicit deferrals and blocks still apply.
+
 DCE does not enable native codemode, tool search, or MCP, and does not rewrite
 other packages' exposures. Native tool-search promotions are not DCE pins:
 DCE's configured run/session policy still applies at request and settlement
@@ -210,7 +213,7 @@ are covered in `tests/config.test.ts`.
 | Setting | Default | Notes |
 |---------|---------|--------|
 | `enabled` | `true` | `false` restores the full tool set |
-| `deferByDefault` | `true` | Defer unpinned tools |
+| `deferByDefault` | `true` | Defer unpinned tools by default. See [Pi discovery](#pi-099-exposure) |
 | `deferSkills` | `true` | Skill index via search |
 | `activeSkills` | `[]` | Always keep named visible skills in the prompt index |
 | `activeSkillDirs` | `[]` | Keep visible skills whose `realpath` resides inside these directories (`~` expanded) in the prompt index; symlinked package skills pointing outside stay governed by `activeSkills` |

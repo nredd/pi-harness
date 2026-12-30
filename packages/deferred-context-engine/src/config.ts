@@ -245,16 +245,16 @@ export function loadConfig(
 	}
 }
 
-/**
- * Auto-defer policy only. neverDefer blocks auto-deferral.
- * alwaysActive is NOT consulted here -- pin force is synchronize's job (distinct DCE-D1 semantics).
- * Blocked tools are handled separately via isBlocked (not deferred).
- */
 function policyName(name: unknown): name is string {
 	return isString(name) && name.length > 0 && !SPINE_NAMES.has(name);
 }
 
-export function shouldDefer(name: unknown, config: Partial<Config>): boolean {
+/**
+ * Apply auto-deferral only. neverDefer wins over explicit names and prefixes, which
+ * in turn override the default exemption for Pi's codemode tool with reachesTools.
+ * The controller enforces alwaysActive pins and blocks separately.
+ */
+export function shouldDefer(name: unknown, config: Partial<Config>, reachesTools?: unknown): boolean {
 	if (!config.enabled || !policyName(name)) return false;
 
 	if ((config.neverDefer || []).includes(name)) return false;
@@ -262,6 +262,9 @@ export function shouldDefer(name: unknown, config: Partial<Config>): boolean {
 	if ((config.deferredNames || []).includes(name)) return true;
 
 	if ((config.deferredPrefixes || []).some((prefix) => name.startsWith(prefix))) return true;
+
+	// MCP reactivates Pi's discovery tool before each run. Leave activation to the host.
+	if (name === "codemode" && typeof reachesTools === "function") return false;
 
 	return Boolean(config.deferByDefault);
 }

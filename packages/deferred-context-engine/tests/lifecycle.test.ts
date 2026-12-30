@@ -31,6 +31,35 @@ const recorded = (h: FakeHost) => {
 	return fs.existsSync(file) ? Object.keys(JSON.parse(fs.readFileSync(file, "utf8")).pins) : [];
 };
 
+describe("MCP discovery", () => {
+	const codemode = { ...tool("codemode"), reachesTools: () => "all" as const };
+
+	it("keeps MCP's activation stable across two runs without activating codemode itself", async () => {
+		const h = await host({ deferByDefault: true }, [codemode, tool("other")], { start: false });
+		h.active = h.active.filter((name) => name !== "codemode");
+		await h.emit("session_start");
+		expect(h.active).not.toContain("codemode");
+		// MCP activates discovery at session start and would restore it before each run.
+		h.active.push("codemode");
+		const expected = [...h.active];
+		const messages = [{ role: "system", tools: [tool("codemode")] }];
+
+		for (let run = 0; run < 2; run++) {
+			await h.emit("before_agent_start", { systemPrompt: "base" });
+			expect(h.active).toEqual(expected);
+			expect(await h.emit("context_with_system", { messages })).toBeUndefined();
+			expect(h.active).toEqual(expected);
+			await h.emit("agent_settled");
+			expect(h.active).toEqual(expected);
+		}
+	});
+
+	it("still defers a namesake or an explicitly deferred discovery tool", async () => {
+		expect((await host({}, [tool("codemode")])).active).not.toContain("codemode");
+		expect((await host({ deferredNames: ["codemode"] }, [codemode])).active).not.toContain("codemode");
+	});
+});
+
 describe("prompt options resolution", () => {
 	it("falls back to the host helper for prompt options, tolerating bad helpers", async () => {
 		const skills = [{ name: "s", description: "d", filePath: "/s/SKILL.md" }];
