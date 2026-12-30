@@ -221,6 +221,10 @@ export function createDeferredController(pi: HostTools, initialConfig: Config) {
 		return settleTransition(restored, done);
 	}
 
+	function configuredForDeferral(tool: ToolLike): boolean {
+		return shouldDefer(tool.name, config, tool.reachesTools) || manuallyDeferred.has(tool.name);
+	}
+
 	function refreshDeferred(
 		tools: ToolLike[],
 		hidden: Set<string>,
@@ -228,7 +232,8 @@ export function createDeferredController(pi: HostTools, initialConfig: Config) {
 		guards: Set<string>,
 		blocked: Set<string>,
 	): void {
-		for (const { name, reachesTools } of tools) {
+		for (const tool of tools) {
+			const { name } = tool;
 			if (blocked.has(name) || hidden.has(name)) {
 				// Hidden tools are not deferred: clear promotion / manual-defer residue.
 				promoted.delete(name);
@@ -238,9 +243,7 @@ export function createDeferredController(pi: HostTools, initialConfig: Config) {
 
 			// Pins are re-forced active below; never auto-defer them even if only alwaysActive.
 			// Guards (neverDefer) never auto-defer. Promoted stay active until lifetime ends.
-			const configuredForDeferral = shouldDefer(name, config, reachesTools) || manuallyDeferred.has(name);
-
-			if (configuredForDeferral && !guards.has(name) && !pins.has(name) && !promoted.has(name)) {
+			if (configuredForDeferral(tool) && !guards.has(name) && !pins.has(name) && !promoted.has(name)) {
 				deferred.add(name);
 			}
 		}
@@ -252,7 +255,7 @@ export function createDeferredController(pi: HostTools, initialConfig: Config) {
 		const tool = allTools().find((candidate) => candidate.name === name);
 		if (!tool) return false;
 
-		return shouldDefer(name, config, tool.reachesTools) || manuallyDeferred.has(name);
+		return configuredForDeferral(tool);
 	}
 
 	/** Registered names the policy would defer; one registry pass for request filters. */
@@ -268,7 +271,7 @@ export function createDeferredController(pi: HostTools, initialConfig: Config) {
 			const name = tool.name;
 
 			if (promoted.has(name) || pins.has(name) || guards.has(name)) continue;
-			if (shouldDefer(name, config, tool.reachesTools) || manuallyDeferred.has(name)) names.add(name);
+			if (configuredForDeferral(tool)) names.add(name);
 		}
 
 		return names;
