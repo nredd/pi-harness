@@ -222,13 +222,13 @@ export function createDeferredController(pi: HostTools, initialConfig: Config) {
 	}
 
 	function refreshDeferred(
-		names: string[],
+		tools: ToolLike[],
 		hidden: Set<string>,
 		pins: Set<string>,
 		guards: Set<string>,
 		blocked: Set<string>,
 	): void {
-		for (const name of names) {
+		for (const { name, reachesTools } of tools) {
 			if (blocked.has(name) || hidden.has(name)) {
 				// Hidden tools are not deferred: clear promotion / manual-defer residue.
 				promoted.delete(name);
@@ -238,7 +238,7 @@ export function createDeferredController(pi: HostTools, initialConfig: Config) {
 
 			// Pins are re-forced active below; never auto-defer them even if only alwaysActive.
 			// Guards (neverDefer) never auto-defer. Promoted stay active until lifetime ends.
-			const configuredForDeferral = shouldDefer(name, config) || manuallyDeferred.has(name);
+			const configuredForDeferral = shouldDefer(name, config, reachesTools) || manuallyDeferred.has(name);
 
 			if (configuredForDeferral && !guards.has(name) && !pins.has(name) && !promoted.has(name)) {
 				deferred.add(name);
@@ -249,9 +249,10 @@ export function createDeferredController(pi: HostTools, initialConfig: Config) {
 	function deferredByPolicy(name: string): boolean {
 		if (!config.enabled || pinNames().has(name) || demoteGuardNames().has(name) || promoted.has(name)) return false;
 
-		if (!allNames().includes(name)) return false;
+		const tool = allTools().find((candidate) => candidate.name === name);
+		if (!tool) return false;
 
-		return shouldDefer(name, config) || manuallyDeferred.has(name);
+		return shouldDefer(name, config, tool.reachesTools) || manuallyDeferred.has(name);
 	}
 
 	/** Registered names the policy would defer; one registry pass for request filters. */
@@ -267,7 +268,7 @@ export function createDeferredController(pi: HostTools, initialConfig: Config) {
 			const name = tool.name;
 
 			if (promoted.has(name) || pins.has(name) || guards.has(name)) continue;
-			if (shouldDefer(name, config) || manuallyDeferred.has(name)) names.add(name);
+			if (shouldDefer(name, config, tool.reachesTools) || manuallyDeferred.has(name)) names.add(name);
 		}
 
 		return names;
@@ -293,7 +294,7 @@ export function createDeferredController(pi: HostTools, initialConfig: Config) {
 
 		// Reconcile lost host activation before promotions can suppress deferral.
 		reconcileSets(new Set(current), known, blocked);
-		refreshDeferred(names, hidden, pins, guards, blocked);
+		refreshDeferred(tools, hidden, pins, guards, blocked);
 
 		// Keep currently active non-deferred, non-blocked tools; force pins into the set.
 		const next = current.filter((name) => !deferred.has(name) && !blocked.has(name) && !hidden.has(name));

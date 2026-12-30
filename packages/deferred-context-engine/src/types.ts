@@ -58,6 +58,7 @@ export interface ToolLike {
 	promptGuidelines?: string[];
 	parameters?: unknown;
 	exposure?: string;
+	reachesTools?: unknown;
 }
 
 /** The host surface the controller needs; both sync and Promise-returning `setActiveTools` are supported. */

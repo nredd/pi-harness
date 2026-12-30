@@ -254,7 +254,7 @@ function policyName(name: unknown): name is string {
 	return isString(name) && name.length > 0 && !SPINE_NAMES.has(name);
 }
 
-export function shouldDefer(name: unknown, config: Partial<Config>): boolean {
+export function shouldDefer(name: unknown, config: Partial<Config>, reachesTools?: unknown): boolean {
 	if (!config.enabled || !policyName(name)) return false;
 
 	if ((config.neverDefer || []).includes(name)) return false;
@@ -262,6 +262,9 @@ export function shouldDefer(name: unknown, config: Partial<Config>): boolean {
 	if ((config.deferredNames || []).includes(name)) return true;
 
 	if ((config.deferredPrefixes || []).some((prefix) => name.startsWith(prefix))) return true;
+
+	// MCP reactivates Pi's discovery tool before each run. Leave activation to the host.
+	if (name === "codemode" && typeof reachesTools === "function") return false;
 
 	return Boolean(config.deferByDefault);
 }

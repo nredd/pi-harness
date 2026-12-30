@@ -5,6 +5,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Entries from `
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep Pi's active `codemode` discovery tool across runs so MCP doesn't have to re-add it and resend tool definitions.
+
 ## 0.5.3
 
 ### Changed

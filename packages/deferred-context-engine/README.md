@@ -132,6 +132,9 @@ declarations) pass through. The `tool_call` guard also denies **nested** calls
 through the host dispatcher. This blocks named host tools, not equivalent
 capabilities inside an allowed tool (such as Supernova's owned file operations).
 
+DCE leaves Pi's `codemode` discovery tool under host control even with `deferByDefault`.
+It doesn't activate the tool or undo MCP's activation between runs. Explicit deferrals and blocks still apply.
+
 DCE does not enable native codemode, tool search, or MCP, and does not rewrite
 other packages' exposures. Native tool-search promotions are not DCE pins:
 DCE's configured run/session policy still applies at request and settlement
