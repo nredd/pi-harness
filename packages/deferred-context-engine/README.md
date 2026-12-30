@@ -18,7 +18,7 @@ omp install ./packages/deferred-context-engine
 ```
 
 
-**No config file required.** On first run only `search_tools` is forced active; everything else starts deferred. Use `search_tools` or `/deferred` to promote, demote, pin, or block.
+**No config file required.** By default DCE forces only `search_tools` active and defers other tools except [Pi's `codemode` discovery tool](#pi-099-exposure). Use `search_tools` or `/deferred` to promote, demote, pin, or block.
 
 ```text
 /deferred status
@@ -132,8 +132,8 @@ declarations) pass through. The `tool_call` guard also denies **nested** calls
 through the host dispatcher. This blocks named host tools, not equivalent
 capabilities inside an allowed tool (such as Supernova's owned file operations).
 
-DCE leaves Pi's `codemode` discovery tool under host control even with `deferByDefault`.
-It doesn't activate the tool or undo MCP's activation between runs. Explicit deferrals and blocks still apply.
+`deferByDefault` leaves Pi's `codemode` discovery tool as it finds it: inactive until activated, then active across runs.
+An explicit `alwaysActive` pin can still activate it. Explicit deferrals and blocks still apply.
 
 DCE does not enable native codemode, tool search, or MCP, and does not rewrite
 other packages' exposures. Native tool-search promotions are not DCE pins:
