@@ -18,7 +18,7 @@ Each axis gets its own reviewer, so they don't pollute each other's context, the
 
 Whatever the user said is the fixed point (a commit SHA, branch name, tag, `main`, `HEAD~5`, etc.). If they didn't specify one, ask for it.
 
-Disable replacement objects (`export GIT_NO_REPLACE_OBJECTS=1`) for every caller-side Git command from base selection through final verification. Resolve the fixed point and capture the final full reviewed HEAD SHA before dispatch: `git rev-parse <fixed-point>` and `git rev-parse HEAD`. For a non-PR review, use the resolved fixed point as `<reviewed-base>`.
+Disable replacement objects for every caller-side Git command from base selection through final verification: put `GIT_NO_REPLACE_OBJECTS=1` before each one, because an `export` may not last until your next command. Resolve the fixed point and capture the final full reviewed HEAD SHA before dispatch: `git rev-parse <fixed-point>` and `git rev-parse HEAD`. For a non-PR review, use the resolved fixed point as `<reviewed-base>`.
 
 **Original base rule.** For a PR or intended PR, `<reviewed-base>` is the original base: the merge-base recorded before its first shipping review round. For a lane of an `Integration batch` the target is the integration branch. The base is authoritative and never overwritten. Only when no base is recorded and no review round exists yet, compute `GIT_NO_REPLACE_OBJECTS=1 git merge-base <target> <head>` once against the PR or intended target base and immediately record its full SHA as `<reviewed-base>`, and preserve it across every later HEAD change, carrying it into PR receipts and handback. Accept a caller-supplied base only if it equals the record; a conflict stops the round. If a prior round exists but its record is missing, keep the round pending and recover it from PR receipts or an earlier handback; never recompute. Verify HEAD descends from it and stop otherwise.
 
@@ -42,6 +42,8 @@ Look for the originating spec, in this order:
 
 Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list.
 
+The `codebase-design` skill is always on the list too. Resolve its folder like the role texts in step 4, `cd -P <this skill's folder>/../codebase-design`, and give reviewers the absolute path of its `SKILL.md`; if it is not there, the slots that need it stay `PENDING`. List every addition that needs the owner's approval under its `Repo tooling` section, each with that approval, quoted with who gave it and where, or `no approval found`.
+
 On top of whatever the repo documents, the `review-standards` role text carries the built-in 12-item Fowler **smell baseline** (_Refactoring_, ch.3, including unused config knobs and fallback branches under `Speculative Generality`). Two rules bind it:
 
 - **The repo overrides.** A documented repo standard always wins; where it endorses something the baseline would flag, suppress the smell.
@@ -52,11 +54,11 @@ On top of whatever the repo documents, the `review-standards` role text carries 
 **Who may review.** Every slot needs a fresh context that didn't write the change and must not edit it, never the author's own. Use the first option your harness has:
 
 1. A named review agent: `review-standards`, `review-spec`, `critic` or `review-coherence`.
-2. A sub-agent that can't write (a read-only agent type or mode), with the role text as its brief.
+2. A sub-agent that can't write (a read-only agent type or mode) but can read the diff, with the role text as its brief.
 3. A separate headless session of your own harness in its read-only mode, briefed the same way.
 4. A general sub-agent told not to edit, with the role text as its brief. Check afterwards that `HEAD` and the worktree are unchanged; otherwise its report does not count.
 
-Options 1 to 3 count only if the harness itself blocks writes, also through a shell (running the repo's tests is fine). A name or a brief alone makes it option 4. An option your harness can't start at all, such as a nested session its sandbox blocks, is one it doesn't have.
+Options 1 to 3 count only if the harness itself blocks writes, also through a shell (running the repo's tests is fine). A name or a brief alone makes it option 4. An option your harness can't start at all, such as a nested session its sandbox blocks, or one that can't read the diff, is one it doesn't have. Paste into the prompt what the reviewer can't reach, such as the issue if it has no network.
 
 None of them: the slot stays `PENDING`. A delegated worker hands such a slot to its parent, which dispatches it on the worker's `HEAD`. A quota-parked or failed reviewer keeps it `PENDING` too: wait or retry, never move down the list, silently substitute a model or tier, or invent a receipt. An agent that your allowed-subagent list leaves out is the parent's to dispatch. Record the model your harness reports, else `not reported`.
 
@@ -64,15 +66,16 @@ The `Parent design critic` gets the strongest model your harness lets you choose
 
 Pi: call `Agent` with that name as `subagent_type`, `run_in_background: true` (blocking calls in Plan mode) and no `model` override, so `agentModels` picks the reviewer. Only the `Parent design critic` slot passes `model: "@frontier"`.
 
-The role texts are `agents/<name>.md`, beside the `skills/` folder this file really lives in. This skill's folder may be a link, so follow it: `cd -P <this skill's folder>/../../agents`. If the role text is not there, the slot stays `PENDING`. Tell the reviewer that the tool names in it are Pi's, and that this replaces its ban on a shell: use your own read tools, and a shell only to read (e.g. `git diff`, `gh issue view`).
+The role texts are `agents/<name>.md`, beside the `skills/` folder this file really lives in. This skill's folder may be a link, so follow it: `cd -P <this skill's folder>/../../agents`. If the role text is not there, the slot stays `PENDING`. Pass the body without its frontmatter, which describes Pi's agent; the body says how to read in another harness.
 
 Start both axes in one message, in the background if their completion wakes you, also in a delegated session. Otherwise use blocking calls. Wait for both reports without polling before you return: end the turn to wait only if you will be woken. Reviewers still running when your run ends are cancelled. To hand slots to your parent, return once your own reviewers are done, with their reports and every open slot by name with its pins. The parent runs all of them and resumes you with their reports, or starts a new worker on your branch with the whole round; that worker adjudicates it.
 
 For every invocation, record axis, mode, original base, review base, HEAD, identity and model.
 
-Both axis prompts include the repository path, the selected mode, the full `Original base`, `Review base`, and `Reviewed HEAD` SHAs, and the selected mode's diff command and commit list from step 1.
+Every reviewer prompt includes the repository path, the selected mode, the full `Original base`, `Review base`, and `Reviewed HEAD` SHAs, and the selected mode's diff command and commit list from step 1.
 
-- **Standards prompt** (`Axis: Standards`): include the standards file paths/excerpts and any repo overrides found in step 3.
+- **Standards prompt** (`Axis: Standards`): include the standards file paths/excerpts, the `codebase-design` path, the list of additions and any repo overrides, all from step 3.
+- **Design critic prompt** (`review-coherence`): include the `codebase-design` path and the same list.
 - **Spec prompt** (`Axis: Spec`): include the spec text or issue details with clear line/section references.
 
 Always run the Spec review. When absence is verified in step 2, explicitly supply "No spec available." and the full SHAs so it returns the no-spec receipt. An unlocated spec without confirmation is not verified absence; ask before dispatch (a delegated worker asks its parent).
@@ -94,7 +97,7 @@ Verify each returned report on substance before accepting. Never accept a self-r
 | Worker critic | critic | always | never |
 | Lane design critic | critic | every lane of an `Integration batch` | never |
 
-In `PARENT-ADMISSION`, for design-level work the parent dispatches `review-coherence` in `Parent design critic` when any objective coherence/design trigger fires: a new module, script, CLI, CI workflow, config surface, or public interface; `>5` changed files; `>250` net added lines; or cross-cutting persistence, concurrency, auth, orchestration, or wire-format changes. A worker allowed to dispatch `review-coherence` can also run it in `WORKER-CORRECTION` when those triggers fire (recording its output on `Worker critic:`, never on a parent admission slot). In `Lane design critic`, `review-coherence` runs without a trigger and has its own receipt. A worker critic never fills a parent admission slot. Classify each slot independently as `NOT REQUIRED`, `PENDING`, `ACCEPTED (replacement)`, or `ACCEPTED`. In `WORKER-CORRECTION`, all required slots must be accepted before authorizing fixes. Admission requires every required `PARENT-ADMISSION` slot accepted either in a `whole` round from the original base to the final `HEAD`, or via a prior accepted `whole` round whose reviewed `HEAD` remains an ancestor of the final `HEAD` with only minimal/mechanical follow-ups (carried forward with the delta noted, or paired with a `corrective` delta review over `<prior-head>..<final-head>`).
+In `PARENT-ADMISSION`, for design-level work the parent dispatches `review-coherence` in `Parent design critic` when any objective coherence/design trigger fires: a new module, script, CLI, CI workflow, action, config surface, or public interface; `>5` changed files; `>250` net added lines; or cross-cutting persistence, concurrency, auth, orchestration, or wire-format changes. A worker allowed to dispatch `review-coherence` can also run it in `WORKER-CORRECTION` when those triggers fire (recording its output on `Worker critic:`, never on a parent admission slot). In `Lane design critic`, `review-coherence` runs without a trigger and has its own receipt. A worker critic never fills a parent admission slot. Classify each slot independently as `NOT REQUIRED`, `PENDING`, `ACCEPTED (replacement)`, or `ACCEPTED`. In `WORKER-CORRECTION`, all required slots must be accepted before authorizing fixes. Admission requires every required `PARENT-ADMISSION` slot accepted either in a `whole` round from the original base to the final `HEAD`, or via a prior accepted `whole` round whose reviewed `HEAD` remains an ancestor of the final `HEAD` with only minimal/mechanical follow-ups (carried forward with the delta noted, or paired with a `corrective` delta review over `<prior-head>..<final-head>`).
 
 ### 5. Aggregate
 

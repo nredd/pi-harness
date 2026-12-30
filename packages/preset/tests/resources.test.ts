@@ -720,7 +720,7 @@ test("critic ships the 3-SHA round binding without evidence bundle dependencies"
 	assert.ok(critic.includes("**Review scope:**"));
 	assert.ok(critic.includes("first non-empty line"));
 	assert.ok(!critic.includes("evidence.mjs"));
-	assert.ok(critic.includes("`Mode: whole; Original base: <sha>; Review base: <sha>; HEAD: <sha>`"));
+	assert.ok(critic.includes("`Mode: <mode>; Original base: <sha>; Review base: <sha>; HEAD: <sha>`"));
 });
 
 test("review-coherence ships read-only git tools, round binding, refute-before-reporting, 4-field output, and disposition bar", () => {
@@ -740,7 +740,7 @@ test("review-coherence ships read-only git tools, round binding, refute-before-r
 	assert.equal(frontmatter.prompt_mode, "replace");
 	assert.ok(body.includes("**Review scope:**"));
 	assert.ok(body.includes("first non-empty line"));
-	assert.ok(body.includes("`Mode: whole; Original base: <sha>; Review base: <sha>; HEAD: <sha>`"));
+	assert.ok(body.includes("`Mode: <mode>; Original base: <sha>; Review base: <sha>; HEAD: <sha>`"));
 	assert.ok(body.includes("Refute before reporting"));
 	assert.ok(body.includes("No findings."));
 	for (const check of [
@@ -1019,7 +1019,7 @@ test("orchestrator is an autonomous fleet driver preloading single-sourced skill
 test("the original-base rule is pinned across code-review, get-it-merged and ship-issue", () => {
 	const review = readText("skills/code-review/SKILL.md");
 	for (const phrase of [
-		"export GIT_NO_REPLACE_OBJECTS=1",
+		"put `GIT_NO_REPLACE_OBJECTS=1` before each one",
 		"GIT_NO_REPLACE_OBJECTS=1 git merge-base <target> <head>",
 		"the merge-base recorded before its first shipping review round",
 		"never overwritten",
@@ -1311,11 +1311,12 @@ const missingReviewerClauses = (review: string): string[] => {
 		"role texts are found through a link":
 			step4.includes("`cd -P <this skill's folder>/../../agents`") &&
 			step4.includes("If the role text is not there, the slot stays `PENDING`") &&
-			step4.includes("this replaces its ban on a shell: use your own read tools, and a shell only to read"),
+			step4.includes("Pass the body without its frontmatter"),
 		"read-only is enforced, not claimed": step4.includes(
 			"Options 1 to 3 count only if the harness itself blocks writes, also through a shell (running the repo's tests is fine). A name or a brief alone makes it option 4.",
 		),
 		"an option that can't start is skipped": step4.includes("An option your harness can't start at all"),
+		"an option that can't read the diff is skipped": step4.includes("or one that can't read the diff"),
 		"general agent checked": step4.includes(
 			"Check afterwards that `HEAD` and the worktree are unchanged; otherwise its report does not count",
 		),
@@ -1953,7 +1954,7 @@ test("both axis prompts use the pinned commit range and carry the original base 
 	assert.ok(dispatch);
 	assert.ok(
 		dispatch.includes(
-			"Both axis prompts include the repository path, the selected mode, the full `Original base`, `Review base`, and `Reviewed HEAD` SHAs, and the selected mode's diff command and commit list from step 1.",
+			"Every reviewer prompt includes the repository path, the selected mode, the full `Original base`, `Review base`, and `Reviewed HEAD` SHAs, and the selected mode's diff command and commit list from step 1.",
 		),
 	);
 	assert.match(dispatch, /\*\*Standards prompt\*\* \(`Axis: Standards`\)/);
@@ -2490,6 +2491,64 @@ test("coding-like-redd drops tox, requires 100% branch coverage and covers TypeS
 		walk("skills").filter((p) => /typescript/i.test(p)),
 		[],
 	);
+});
+
+test("codebase-design is the only home of the design and repo tooling rules (#2109)", () => {
+	const skill = readText("skills/codebase-design/SKILL.md");
+	assert.match(skill, /^description: [^\n]*Read before the first edit to code/m);
+	assert.match(skill, /^## Smallest change$/m);
+	const approval = "Get the owner's explicit approval before adding a repository-level script, workflow, action";
+	assert.ok(section(skill, "Repo tooling").includes(approval));
+	// A repo that is itself one package gets no exemption.
+	const scope = "Everything is repository-level except what serves one package of a multi-package repo and lives in it";
+	assert.ok(section(skill, "Repo tooling").includes(scope));
+	assert.ok(section(skill, "Repo tooling").includes("Product source and tests don't count, a standalone script does"));
+	// Reviewers get the file by path, because only Pi can preload a skill into a named agent.
+	const review = readText("skills/code-review/SKILL.md");
+	const sources = subsection(review, "3. Identify the standards sources");
+	assert.ok(sources.includes("`cd -P <this skill's folder>/../codebase-design`"));
+	assert.ok(sources.includes("`no approval found`"));
+	assert.ok(realpathSync(join(pkgRoot, "skills/code-review", "../codebase-design/SKILL.md")));
+	const briefs = subsection(review, REVIEW_STEP).split("\n");
+	for (const slot of ["Standards", "Design critic"]) {
+		const brief = briefs.find((line) => line.startsWith(`- **${slot} prompt**`));
+		assert.ok(brief?.includes("the `codebase-design` path"), slot);
+	}
+	for (const agent of ["review-standards", "review-coherence"]) {
+		assert.ok(readText(`agents/${agent}.md`).includes("`codebase-design` file your prompt names"), agent);
+	}
+	assert.ok(readText("agents/review-standards.md").includes("is always `hard` with `no approval found`"));
+	const contract = readText("skills/shipping-contract/SKILL.md");
+	const rule = contract.split("\n").find((line) => line.startsWith("- **Owner approval:**"));
+	for (const clause of [
+		"under `codebase-design`",
+		"The worker asks its parent",
+		"then asks the owner",
+		"Only a lane that has nothing to ship without it is held",
+	]) {
+		assert.ok(rule?.includes(clause), clause);
+	}
+	assert.match(contract, /^- \*\*Implementer\*\*[^\n]*each owner approval, quoted with who gave it and where/m);
+	const ship = readText("skills/ship-issue/SKILL.md");
+	assert.ok(section(ship, "3. Read the repo's rules").includes("`codebase-design`"));
+	assert.ok(section(ship, "8. Open the PR").includes("Quote the owner's approval, with who gave it and where"));
+	// Copies that moved here must not come back.
+	const coding = readText("skills/coding-like-redd/SKILL.md");
+	assert.ok(!/coverage-check\.sh|Matrix testing/.test(coding));
+	assert.ok(coding.includes("--fail-uncovered-lines 0 --fail-uncovered-functions 0 --fail-uncovered-regions 0"));
+	const debug = frontmatterOf("agents/debugger.md");
+	assert.ok(!debug.body.includes("root cause after tracing"));
+	assert.ok(list(debug.frontmatter.skills).includes("codebase-design"));
+});
+
+test("reviewer role texts work in a harness that reads through a shell (#2109)", () => {
+	for (const agent of ["review-standards", "review-spec", "review-coherence", "critic"]) {
+		const { body } = frontmatterOf(`agents/${agent}.md`);
+		assert.ok(body.includes("In Pi you have no shell"), agent);
+		assert.ok(body.includes("In another harness the tool names here stand for its own"), agent);
+		// A flat ban made another harness's reviewer refuse to read the diff.
+		assert.ok(!/no edit, write or shell|commands you cannot run/.test(body), agent);
+	}
 });
 
 test("two-tier Safety escalation keeps forward progress autonomous and gives parents structural authority", () => {

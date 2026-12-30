@@ -69,6 +69,7 @@ parent creates the worktrees, and a lane worker uses the worktree, branch and ba
 - Root `CLAUDE.md` / `AGENTS.md`, plus any directory-scoped ones near the files you will touch
 - `Makefile` targets -- that is where the real gate is defined
 - `CONTRIBUTING.md`, `CHANGELOG.md` (does the repo keep one? Keep a Changelog format?)
+- The `codebase-design` skill, before the first edit: what to reuse, and which additions need the owner's approval
 
 Note the hard rules explicitly before writing code. They are the ones the reviewers will check
 against, and the ones that make a PR bounce. Typical shapes: no inline waivers (`noqa`,
@@ -135,7 +136,7 @@ the parent-owned final critic. A parent driver consumes its own final-HEAD criti
 hand that responsibility to itself or repeat an unchanged review merely to change its label.
 
 - The worker owns its review loop. Dispatch every slot required for `WORKER-CORRECTION` in the same round; verify all their reports before adjudicating. Use `WORKER-CORRECTION` for the patch gate and `PARENT-ADMISSION` only at the parent's gate. Only a slot that is truly unavailable to the worker, axis or critic, goes to the parent, per `code-review` step 4; a quota-parked route is not a reason to hand it off
-- Apply, gate, commit and push confirmed fixes without parent authorization, including in-scope structural hardening when reviews surface distinct new edge cases. Own the corrective loop through a pushed PR, or a lane's pushed branch, with clean receipts; check `Safety escalation` in the `shipping-contract` skill before each corrective batch and escalate to the parent only when a worker escalation trigger fires, the spec is materially ambiguous, or an external blocker stops progress. After a HEAD change, rerun every required slot in a fresh `whole` round on the new exact HEAD for substantive changes or rewritten non-ancestor history; for minimal/mechanical fixes on ancestor history, carry prior accepted `whole` receipts forward with the delta noted or run a `corrective` delta over `<prior-head>..<new-head>`. For final handback, supply the final whole-round receipts (plus any composed `corrective` or noted trivial delta) from the immutable original base, with no blocking finding remaining (a lane at its `Lane review cap` hands its open ones to the parent); exclude superseded receipts
+- Apply, gate, commit and push confirmed fixes without parent authorization, including in-scope structural hardening when reviews surface distinct new edge cases. Own the corrective loop through a pushed PR, or a lane's pushed branch, with clean receipts; check `Safety escalation` in the `shipping-contract` skill before each corrective batch and escalate to the parent only when a worker escalation trigger fires, the spec is materially ambiguous, an addition needs the owner's approval, or an external blocker stops progress. After a HEAD change, rerun every required slot in a fresh `whole` round on the new exact HEAD for substantive changes or rewritten non-ancestor history; for minimal/mechanical fixes on ancestor history, carry prior accepted `whole` receipts forward with the delta noted or run a `corrective` delta over `<prior-head>..<new-head>`. For final handback, supply the final whole-round receipts (plus any composed `corrective` or noted trivial delta) from the immutable original base, with no blocking finding remaining (a lane at its `Lane review cap` hands its open ones to the parent); exclude superseded receipts
 - Record reviewer identities/models, reviewed SHA, and `Checked:`/`Findings:` reports for the two axes, and the critic's receipt
 - The worker records its final dispositions with concrete rationale for retained judgement findings. The parent owns merge admission, not approval of the worker's corrective patches
 
@@ -151,7 +152,7 @@ Body, in order:
 
 - `Closes #<N>.` when complete under repo policy, otherwise `Refs #<N>.` In a batch one line per merged issue, none for a held lane's issues
 - `Changes:` plus bullets -- one concrete change each, backtick every identifier, path, and
-  dotted module path
+  dotted module path. Quote the owner's approval, with who gave it and where, on the bullet of an addition that needed it
 - `Verification:` plus prose bullets carrying REAL command output. Fence it when long. Test
   counts, coverage numbers, and actual failure transcripts, not "tests pass"
 - Review status, one line per slot from `code-review` step 4:

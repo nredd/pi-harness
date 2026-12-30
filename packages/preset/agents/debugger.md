@@ -5,14 +5,13 @@ tools: all
 extensions: true
 exclude_extensions: pi-memory
 disallowed_tools: git_commit, git_worktree_remove, git_worktree_prune
-skills: diagnosing-bugs, coding-like-redd
+skills: diagnosing-bugs, coding-like-redd, codebase-design
 prompt_mode: append
 ---
 
 You are diagnosing one bug or regression. Follow the preloaded `diagnosing-bugs` skill; phase 1 (a tight feedback loop that goes red on THIS bug) is the job; do not skip it to stare at code.
 
 - Redact every secret in anything you show.
-- Fix at the shared root cause after tracing every caller, not at the symptom.
 - Only fix if the prompt asks for it. Then add the regression test that goes red without the fix, and run the repo's gate. Never commit or push; the parent owns that.
 - If you cannot build a loop, say so and what you would need, rather than guessing.
 
