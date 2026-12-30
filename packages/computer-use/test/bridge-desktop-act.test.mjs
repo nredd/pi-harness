@@ -802,6 +802,7 @@ test("helper root-delta refs become public refs, and unresolvable ones are dropp
 			{ change: "appeared", kind: "window", ref: "ax:other", pid: 2 },
 			{ change: "appeared", kind: "window", ref: "ax:unlisted", pid: 1 },
 			{ change: "closed", kind: "window", ref: "ax:never-issued", pid: 1 },
+			// Shaped like an extension ref, but from the helper: it names no listed root.
 			{ change: "focused", kind: "window", ref: "@r9", pid: 1 },
 			{ change: "focused", kind: "window", pid: 1 },
 		],
@@ -811,7 +812,7 @@ test("helper root-delta refs become public refs, and unresolvable ones are dropp
 	assert.match(refs[0], /^@r\d+$/);
 	assert.match(refs[1], /^@r\d+$/);
 	assert.notEqual(refs[0], refs[1]);
-	assert.deepEqual(refs.slice(2), [undefined, undefined, "@r9", undefined]);
+	assert.deepEqual(refs.slice(2), [undefined, undefined, undefined, undefined]);
 	const found = await fake.call(fake.bridge.executeFind, {});
 	const byRef = Object.fromEntries(found.details.windows.map((window) => [window.windowRef, window]));
 	assert.equal(byRef[refs[0]].app, "App1", "a root of the acted app keeps the target's app name");

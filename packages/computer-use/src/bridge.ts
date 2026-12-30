@@ -3467,11 +3467,6 @@ export async function normalizeRootDeltaRefs(
 			normalized.push({ ...delta, ref: undefined });
 			continue;
 		}
-		// Only an extension `@rN` ref is already mapped; any other ref, a Windows `@wN` included, is the helper's own.
-		if (/^@r\d{1,20}$/.test(delta.ref)) {
-			normalized.push(delta);
-			continue;
-		}
 		let ext = extensionRefForNative(delta.pid, delta.ref);
 		if (!ext && delta.change !== "closed") {
 			if (!rootsByPid.has(delta.pid))
@@ -3535,6 +3530,11 @@ function settleUnprovenAbsence(execution: ExecutionTrace, fallback: ActOutcome, 
 	};
 }
 
+/**
+ * The `act_ui` result of a transaction whose successor could not be observed.
+ *
+ * @param execution Its trace, with `rootDelta` refs already mapped by `normalizeRootDeltaRefs`.
+ */
 export async function terminalDesktopActionResult(
 	target: ResolvedTarget,
 	baseStateId: string,
@@ -3544,7 +3544,6 @@ export async function terminalDesktopActionResult(
 	provisional?: ProvisionalAbsence,
 	scrollText = "",
 ): Promise<AgentToolResult<TerminalDesktopActionDetails>> {
-	await normalizeRootDeltaRefs(execution, target);
 	const unknownIndex = indeterminateStepIndex(execution);
 	let exactRootAvailable: boolean | undefined;
 	let liveRoots: PlatformRoot[] = [];

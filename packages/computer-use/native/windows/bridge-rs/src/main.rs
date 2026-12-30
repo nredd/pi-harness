@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
-use windows_bridge::guard::{refuse_menu, FocusedWindow, Keyboard};
+use windows_bridge::guard::{refuse_menu, FocusedWindow, Keyboard, FOCUS_MAY_HAVE_MOVED};
 use windows_bridge::uia::{Focus, OwnedWalkError, ScrollAxis, ScrollTarget};
 
 use serde_json::{json, Value};
@@ -83,6 +83,14 @@ struct RootSnapshot {
     roots: HashMap<String, Value>,
     foreground_pid: Option<u64>,
     complete: bool,
+}
+
+impl RootSnapshot {
+    /// Whether the listing says anything about the window `key`: it is listed, or the
+    /// listing is complete, so that its absence means it is not there.
+    fn covers(&self, key: &str) -> bool {
+        self.complete || self.roots.contains_key(key)
+    }
 }
 
 struct HelperState {
@@ -1796,13 +1804,14 @@ fn coordinate_fallback(
                 },
                 KeyboardFocus {
                     window: || window::focused_window(element.hwnd),
-                    set: |keyboard| {
+                    set: |keyboard, moved: &mut bool| {
                         windows_bridge::uia::focus_for_input(
                             element.hwnd,
                             instance,
                             &element.runtime_id,
                             &element.automation_id,
                             keyboard,
+                            moved,
                         )
                     },
                     receiver: |keyboard| {
@@ -1935,7 +1944,7 @@ fn focused_input_with(
 struct KeyboardFocus<W, S, R> {
     /// The focused window, read before `set` so an open menu refuses text first.
     window: W,
-    /// Move focus onto the target.
+    /// Move focus onto the target, setting its flag once it calls `SetFocus`.
     set: S,
     /// Verify the target has focus and name the process that will receive input.
     receiver: R,
@@ -1956,7 +1965,7 @@ fn coordinate_fallback_with(
     admit: impl FnOnce() -> Result<(), ProtocolError>,
     keyboard_focus: KeyboardFocus<
         impl FnOnce() -> Option<FocusedWindow>,
-        impl FnOnce(Keyboard) -> Result<(), ProtocolError>,
+        impl FnOnce(Keyboard, &mut bool) -> Result<(), ProtocolError>,
         impl FnOnce(Keyboard) -> Result<u32, ProtocolError>,
     >,
     deliver: impl FnOnce(Option<u32>, &Value) -> Result<Value, ProtocolError>,
@@ -1977,11 +1986,27 @@ fn coordinate_fallback_with(
         admit()?;
         if let Some(keyboard) = Keyboard::parse(&parsed.action) {
             refuse_menu(keyboard, (keyboard_focus.window)())?;
-            (keyboard_focus.set)(keyboard)?;
-            executable["resolvedPoint"] = Value::Null;
-            validate()?; // Focus may have changed layout or ownership.
-            let verified = (keyboard_focus.receiver)(keyboard)?; // Last read before posting.
-            return deliver(Some(verified), &executable);
+            let mut moved = false;
+            let delivered = (|| {
+                (keyboard_focus.set)(keyboard, &mut moved)?;
+                executable["resolvedPoint"] = Value::Null;
+                validate()?; // Focus may have changed layout or ownership.
+                let verified = (keyboard_focus.receiver)(keyboard)?; // Last read before posting.
+                deliver(Some(verified), &executable)
+            })();
+            // Once `SetFocus` ran, every plain refusal says so: it posted nothing. An
+            // uncertain one follows a post and is left as it is.
+            return delivered.map_err(|mut error| {
+                if moved
+                    && !error.outcome_uncertain()
+                    && !error.message.ends_with(FOCUS_MAY_HAVE_MOVED)
+                {
+                    // A receiver refusal already says nothing was posted: say it once.
+                    let message = error.message.replace("; no input was posted", "");
+                    error.message = message + FOCUS_MAY_HAVE_MOVED;
+                }
+                error
+            });
         }
         deliver(None, &executable)
     })
@@ -2153,7 +2178,11 @@ fn snapshot_roots_from(
 }
 
 fn root_signature(snapshot: &RootSnapshot) -> (Vec<String>, Option<u64>) {
-    let mut keys = snapshot.roots.keys().cloned().collect::<Vec<_>>();
+    let mut keys = snapshot
+        .roots
+        .iter()
+        .map(|(key, root)| format!("{key} {}", root["rootRef"]))
+        .collect::<Vec<_>>();
     keys.sort();
     (keys, snapshot.foreground_pid)
 }
@@ -2233,28 +2262,37 @@ fn combined_root_delta(
     delta
 }
 
+/// The entry of `snapshot` for the same window as `root`, listed under `key`. A replacement
+/// may reuse the HWND, so another `rootRef` is another window, unless either listing
+/// could not verify the instance. Two refs for one window prove that replacement even in a
+/// partial listing; only an HWND that a listing omits proves nothing there.
+fn same_root<'a>(snapshot: &'a RootSnapshot, key: &str, root: &Value) -> Option<&'a Value> {
+    snapshot.roots.get(key).filter(|other| {
+        other["rootRef"] == root["rootRef"]
+            || [root, other]
+                .iter()
+                .any(|entry| entry["instanceUnavailable"] == true)
+    })
+}
+
 fn root_delta(before: &RootSnapshot, after: &RootSnapshot, target_pid: u64) -> Vec<Value> {
     let mut delta = Vec::new();
-    if before.complete {
-        for (key, root) in &after.roots {
-            if !before.roots.contains_key(key) {
-                delta.push(delta_item("appeared", root));
-            }
+    for (key, root) in &after.roots {
+        if before.covers(key) && same_root(before, key, root).is_none() {
+            delta.push(delta_item("appeared", root));
         }
     }
-    if after.complete {
-        for (key, root) in &before.roots {
-            if !after.roots.contains_key(key) {
-                delta.push(delta_item("closed", root));
-            }
+    for (key, root) in &before.roots {
+        if after.covers(key) && same_root(after, key, root).is_none() {
+            delta.push(delta_item("closed", root));
         }
     }
     for (key, root) in &after.roots {
         if root.get("isFocused").and_then(Value::as_bool) == Some(true) {
-            let was_focused = match before.roots.get(key) {
+            let was_focused = match same_root(before, key, root) {
                 Some(prev) => prev.get("isFocused").and_then(Value::as_bool) == Some(true),
                 // Omitted from a partial before-snapshot might already have been focused.
-                None => !before.complete,
+                None => !before.covers(key),
             };
             if !was_focused {
                 delta.push(delta_item("focused", root));
@@ -2474,8 +2512,10 @@ fn owned_walk_error(
             format!("{operation} target is no longer the admitted window instance; rediscover it with find_roots"),
             ErrorCode::RootStale,
         ),
-        OwnedWalkError::Uia(message) => uia_error(message),
-        OwnedWalkError::Refused(refusal) => refusal,
+        other => match other.message_or_refusal() {
+            Ok(message) => uia_error(message),
+            Err(refusal) => refusal,
+        },
     }
 }
 
@@ -2890,7 +2930,7 @@ mod tests {
                             in_menu: true,
                         })
                     },
-                    set: |_| {
+                    set: |_, _: &mut bool| {
                         moved.set(true);
                         Ok(())
                     },
@@ -3438,6 +3478,9 @@ mod tests {
         assert_eq!(looked_up.code, ErrorCode::InputDeadlineExpired);
         let walked = owned_walk_error(refusal().into(), "Read", read_text_error_from_uia);
         assert_eq!(walked.code, ErrorCode::InputDeadlineExpired);
+        let failed = OwnedWalkError::Uia("provider failure".to_owned());
+        let walked = deadline::within(|| true, || owned_walk_error(failed, "Wait", internal));
+        assert_eq!(walked.code, ErrorCode::InputDeadlineExpired);
         let admitted = admit_keyboard_receiver_with(
             Keyboard::Text,
             || None,
@@ -3827,7 +3870,7 @@ mod tests {
             || Ok(()),
             KeyboardFocus {
                 window: || None,
-                set: |_| Ok(()),
+                set: |_, _: &mut bool| Ok(()),
                 receiver: |_| Err(moved()),
             },
             |_, _| panic!("delivered without a verified receiver"),
@@ -3843,7 +3886,7 @@ mod tests {
                 || Ok(()),
                 KeyboardFocus {
                     window: || None,
-                    set: |_| Ok(()),
+                    set: |_, _: &mut bool| Ok(()),
                     receiver: |_| Ok(40),
                 },
                 |_, _| Err(windows_bridge::guard::uncertain_if(uncertain, moved())),
@@ -3851,6 +3894,106 @@ mod tests {
             .unwrap_err();
             assert_eq!(error.outcome_uncertain(), uncertain);
         }
+    }
+
+    #[test]
+    fn a_refusal_after_set_focus_says_focus_may_have_moved() {
+        use windows_bridge::guard::Receiver;
+        let bounds = windows_bridge::guard::Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        let live = || {
+            Ok((
+                bounds,
+                windows_bridge::guard::LiveTarget {
+                    runtime_id: vec![9],
+                    bounds,
+                },
+            ))
+        };
+        let parsed = input::parse_act_request(&json!({"lookId":"l","action":"keypress","policy":"foreground","target":{"ref":"r"},"params":{"keys":["a"]}})).unwrap();
+        let expired = || deadline::within(|| true, deadline::check).unwrap_err();
+        // The step after `set` that refuses; hit tests 1 and 2 precede `set`.
+        enum Fails {
+            Set(ProtocolError),
+            Hit(Result<bool, ProtocolError>),
+            Receiver(ProtocolError),
+            Deliver(ProtocolError),
+        }
+        let refused = |set_focus: bool, fails: Fails| {
+            let hits = Cell::new(0);
+            coordinate_fallback_with(
+                &parsed,
+                live,
+                |_, _| {
+                    hits.set(hits.get() + 1);
+                    match &fails {
+                        Fails::Hit(result) if hits.get() == 3 => result.clone(),
+                        _ => Ok(true),
+                    }
+                },
+                || Ok(()),
+                KeyboardFocus {
+                    window: || None,
+                    set: |_, moved: &mut bool| {
+                        *moved = set_focus;
+                        match &fails {
+                            Fails::Set(error) => Err(error.clone()),
+                            _ => Ok(()),
+                        }
+                    },
+                    receiver: |_| match &fails {
+                        Fails::Receiver(error) => Err(error.clone()),
+                        _ => Ok(40),
+                    },
+                },
+                |_, _| match &fails {
+                    Fails::Deliver(error) => Err(error.clone()),
+                    _ => panic!("delivered past a refusal"),
+                },
+            )
+            .unwrap_err()
+        };
+        let said = |error: &ProtocolError| error.message.matches(FOCUS_MAY_HAVE_MOVED).count();
+        let suffixed = ProtocolError::new(
+            format!("unconfirmed{FOCUS_MAY_HAVE_MOVED}"),
+            ErrorCode::FocusNotAcquired,
+        );
+        for (fails, code) in [
+            // The read-back inside `set`, then each later step before the first post.
+            (Fails::Set(expired()), ErrorCode::InputDeadlineExpired),
+            (Fails::Set(suffixed), ErrorCode::FocusNotAcquired),
+            (Fails::Hit(Ok(false)), ErrorCode::OccludedTarget),
+            (
+                Fails::Hit(Err(window::unverified_instance(true))),
+                ErrorCode::RootStale,
+            ),
+            (Fails::Receiver(expired()), ErrorCode::InputDeadlineExpired),
+            (Fails::Deliver(expired()), ErrorCode::InputDeadlineExpired),
+        ] {
+            let error = refused(true, fails);
+            assert_eq!((error.code, said(&error)), (code, 1), "{error}");
+            assert!(!error.outcome_uncertain());
+        }
+        // A receiver refusal that says nothing was posted says it once.
+        for (receiver, keyboard) in [
+            (Receiver::Outside, Keyboard::Keys),
+            (Receiver::Other, Keyboard::Text),
+        ] {
+            let refusal = windows_bridge::guard::admit_receiver(receiver, keyboard).unwrap_err();
+            let error = refused(true, Fails::Receiver(refusal));
+            assert_eq!(error.message.matches("no input was posted").count(), 1);
+            assert_eq!(said(&error), 1, "{error}");
+        }
+        // Focus was already on the target: nothing moved it.
+        let error = refused(false, Fails::Receiver(expired()));
+        assert_eq!(error, expired());
+        // A refusal after the first post is uncertain and left as it is.
+        let posted = ProtocolError::uncertain("unconfirmed", ErrorCode::CaptureFailed);
+        assert_eq!(refused(true, Fails::Deliver(posted.clone())), posted);
     }
 
     #[test]
@@ -4069,6 +4212,66 @@ mod tests {
         let replaced_ref = replaced.roots["window:21"]["rootRef"].clone();
         assert_ne!(replaced_ref, json!(listed[0]));
         assert_eq!(list_roots(&[(21, 2)]), [replaced_ref.as_str().unwrap()]);
+    }
+
+    #[test]
+    fn a_replacement_that_reuses_the_hwnd_is_closed_and_appeared() {
+        let state = Mutex::new(HelperState::new(1));
+        let snapshot = |windows| snapshot_roots_from(&state, 7, listing(windows)).unwrap();
+        let before = snapshot(&[(21, 1)]);
+        let after = snapshot(&[(21, 2)]);
+        let ref_of = |snapshot: &RootSnapshot| {
+            snapshot.roots["window:21"]["rootRef"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let both = [
+            ("appeared".to_owned(), ref_of(&after)),
+            ("closed".to_owned(), ref_of(&before)),
+        ];
+        // The early settle sees the change too.
+        assert_ne!(root_signature(&before), root_signature(&after));
+        assert_eq!(changes(&root_delta(&before, &after, 7)), both);
+        // The window events of one window id do not fold the two changes into one.
+        let events = ["closed", "appeared"]
+            .map(|change| json!({"change": change, "windowId": 21, "pid": 7, "kind": "window"}));
+        let delta = combined_root_delta(&before, &after, 7, events.to_vec());
+        assert_eq!(changes(&delta), both);
+        assert!(root_delta(&after, &snapshot(&[(21, 2)]), 7).is_empty());
+    }
+
+    #[test]
+    fn a_focused_replacement_is_focused_and_an_unverified_listing_replaces_nothing() {
+        let old = root(1, 1, "Editor", true);
+        let mut new = old.clone();
+        new["rootRef"] = json!("@w9");
+        let before = snap(vec![old.clone()], Some(1));
+        let after = snap(vec![new.clone()], Some(1));
+        let delta = root_delta(&before, &after, 1);
+        assert_eq!(
+            changes(&delta),
+            [
+                ("appeared".to_owned(), "@w9".to_owned()),
+                ("closed".to_owned(), "@w1".to_owned()),
+                ("focused".to_owned(), "@w9".to_owned()),
+            ]
+        );
+        // Two refs for one HWND prove the replacement in partial listings too.
+        let mut unfocused = old.clone();
+        unfocused["isFocused"] = json!(false);
+        let mut partial_before = snap(vec![unfocused], Some(1));
+        partial_before.complete = false;
+        let mut partial_after = snap(vec![new.clone()], Some(1));
+        partial_after.complete = false;
+        assert_eq!(
+            changes(&root_delta(&partial_before, &partial_after, 1)),
+            changes(&delta)
+        );
+        new["instanceUnavailable"] = json!(true);
+        let unverified = snap(vec![new], Some(1));
+        assert!(root_delta(&before, &unverified, 1).is_empty());
+        assert!(root_delta(&unverified, &before, 1).is_empty());
     }
 
     #[test]
@@ -5335,7 +5538,7 @@ mod tests {
                 || Ok(()),
                 KeyboardFocus {
                     window: || None,
-                    set: |_| Ok(()),
+                    set: |_, _: &mut bool| Ok(()),
                     receiver: |_| Ok(40),
                 },
                 |_, _| {
@@ -5380,7 +5583,7 @@ mod tests {
                 || Ok(()),
                 KeyboardFocus {
                     window: || None,
-                    set: |_| {
+                    set: |_, _: &mut bool| {
                         focused.set(true);
                         Ok(())
                     },
@@ -5414,7 +5617,7 @@ mod tests {
             || Ok(()),
             KeyboardFocus {
                 window: || None,
-                set: |_| Ok(()),
+                set: |_, _: &mut bool| Ok(()),
                 receiver: |_| Ok(40),
             },
             |_, exec| {

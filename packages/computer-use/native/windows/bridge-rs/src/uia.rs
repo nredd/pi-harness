@@ -505,12 +505,17 @@ impl From<crate::ProtocolError> for OwnedWalkError {
 
 impl OwnedWalkError {
     /// The failure text a caller maps to its own code, or the refusal it passes on; owner
-    /// loss is already `root_stale`.
+    /// loss is already `root_stale`. Every UIA lookup or read made before a delivery is
+    /// converted here, so one that fails, or finds its target unusable, past the request
+    /// deadline (e.g. on UIA's own call timeout) is the deadline refusal.
     #[track_caller]
     pub fn message_or_refusal(self) -> Result<String, crate::ProtocolError> {
         match self {
             Self::RootStale => Err(crate::window::unverified_instance(true)),
-            Self::Uia(message) => Ok(message),
+            Self::Uia(message) => {
+                crate::deadline::check()?;
+                Ok(message)
+            }
             Self::Refused(refusal) => Err(refusal),
         }
     }
@@ -1183,15 +1188,13 @@ mod native {
             UIA_LegacyIAccessiblePatternId,
             UIA_IsLegacyIAccessiblePatternAvailablePropertyId,
         )? {
-            crate::deadline::check()?;
-            // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
-            let default_action = unsafe {
-                pattern
-                    .CurrentDefaultAction()
-                    .map_err(|error| before_delivery(format!("CurrentDefaultAction: {error}")))?
-                    .to_string()
-            };
-            if !default_action.trim().is_empty() {
+            let actionable = crate::guard::has_default_action(|| {
+                // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
+                unsafe { pattern.CurrentDefaultAction() }
+                    .map(|action| action.to_string())
+                    .map_err(|error| before_delivery(format!("CurrentDefaultAction: {error}")))
+            })?;
+            if actionable {
                 crate::window::admit_write(hwnd, instance)?;
                 // SAFETY: owned live COM interface on this COM-initialized thread; every HRESULT is propagated or refused.
                 unsafe {
@@ -1351,17 +1354,19 @@ mod native {
     }
 
     /// Bring focus onto the control or one of its descendants and verify it there.
-    /// No input has been posted, so every failure is a plain refusal.
+    /// No input has been posted, so every failure is a plain refusal. `moved` is set once
+    /// `SetFocus` is called, which focus already on the target never needs.
     pub fn focus_for_input(
         hwnd: isize,
         instance: WindowInstance,
         runtime_id_target: &[i32],
         automation_id: &str,
         keyboard: Keyboard,
+        moved: &mut bool,
     ) -> Result<(), ProtocolError> {
         let (_com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)
             .map_err(|error| before_delivery(error))?;
-        focus_element(hwnd, instance, &element, keyboard)
+        focus_element(hwnd, instance, &element, keyboard, moved)
     }
 
     fn focus_element(
@@ -1369,6 +1374,7 @@ mod native {
         instance: WindowInstance,
         element: &IUIAutomationElement,
         keyboard: Keyboard,
+        moved: &mut bool,
     ) -> Result<(), ProtocolError> {
         ensure_actionable(element).map_err(|error| before_delivery(error))?;
         // SAFETY: all property calls use this thread's owned live COM interface.
@@ -1423,11 +1429,16 @@ mod native {
             ));
         }
         crate::window::admit_write(hwnd, instance)?;
+        *moved = true;
         crate::guard::deliver_focus(
             || {
                 // SAFETY: caller validated the exact live target before this mutation.
                 unsafe { element.SetFocus() }
-                    .map_err(|error| before_delivery(format!("SetFocus: {error}")))
+                    // Not `before_delivery`: this call may have moved focus, so it stays
+                    // `focus_not_acquired`, with that warning, even past the deadline.
+                    .map_err(|error| {
+                        ProtocolError::new(format!("SetFocus: {error}"), ErrorCode::InternalError)
+                    })
             },
             || {
                 let focus = focused_receiver(hwnd, instance, Some(&target), keyboard)?;
@@ -1799,14 +1810,6 @@ mod native {
         let (_com, uia, target) = resolve(hwnd, instance, runtime_id_target, automation_id)
             .map_err(|error| before_delivery(error))?;
         let unoccluded = (|| -> Result<bool, ProtocolError> {
-            crate::deadline::check()?;
-            let hit = unsafe {
-                uia.ElementFromPoint(POINT {
-                    x: x.round() as i32,
-                    y: y.round() as i32,
-                })
-                .map_err(|e| before_delivery(format!("ElementFromPoint: {e}")))?
-            };
             let target_id = runtime_id(&target).map_err(|message| before_delivery(message))?;
             let walker = unsafe {
                 uia.ControlViewWalker()
@@ -1814,7 +1817,15 @@ mod native {
             };
             crate::guard::hit_ancestry(
                 &target_id,
-                hit,
+                || {
+                    let point = POINT {
+                        x: x.round() as i32,
+                        y: y.round() as i32,
+                    };
+                    // SAFETY: owned live automation interface on this COM-initialized thread.
+                    unsafe { uia.ElementFromPoint(point) }
+                        .map_err(|e| before_delivery(format!("ElementFromPoint: {e}")))
+                },
                 |element| runtime_id_or_empty(element).map_err(|message| before_delivery(message)),
                 |element| {
                     // SAFETY: owned walker/element; optional_element distinguishes null end from failure.
@@ -2098,6 +2109,7 @@ pub fn focus_for_input(
     _runtime_id: &[i32],
     _automation_id: &str,
     _keyboard: crate::guard::Keyboard,
+    _moved: &mut bool,
 ) -> Result<(), crate::ProtocolError> {
     Err(crate::ProtocolError::new(
         "UIA is only supported on Windows",
@@ -2203,6 +2215,23 @@ mod unit_tests {
         assert!(
             report.contains(&format!("raised=uia.rs:{line} ")),
             "{report}"
+        );
+    }
+
+    #[test]
+    fn a_uia_failure_past_the_deadline_is_the_deadline_refusal() {
+        let failed = || OwnedWalkError::from("UIA tree-walker provider failure".to_owned());
+        // With time left it keeps its own text, for the caller's code.
+        let message = crate::deadline::within(|| false, || failed().message_or_refusal());
+        assert_eq!(message, Ok("UIA tree-walker provider failure".to_owned()));
+        crate::deadline::within(
+            || true,
+            || {
+                assert_deadline::<()>(Err(failed()));
+                // A replaced window is still what the lookup found.
+                let replaced = OwnedWalkError::RootStale.message_or_refusal();
+                assert_eq!(replaced.unwrap_err().code, crate::ErrorCode::RootStale);
+            },
         );
     }
 
