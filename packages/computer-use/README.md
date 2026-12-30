@@ -296,7 +296,8 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   `focus_not_acquired`. Nothing is posted by such a refusal, so it is a normal error reply that keeps the helper and
   releases the lease, even after `SetFocus` moved focus. After `SetFocus`, the helper's message for a refusal before any
   input says focus may have moved, whatever its code (a read-back past the request deadline is
-  `input_deadline_expired`); a WSL2 error and a stopped transaction's text show only the code and its fixed guidance. A transaction keeps the steps delivered before a
+  `input_deadline_expired`); a WSL2 error and a stopped transaction's text show only the code and its fixed guidance,
+  except that a stopped transaction adds `Cause:` for a failure code. A transaction keeps the steps delivered before a
   `focus_not_acquired`, `target_not_editable` or `invalid_request` refusal and stops there. A ref, the root ref included, also needs its
   centre point uncovered (`occluded_target`); current focus does not. The helper does not click again after that
   verification or type into the previously focused field.
