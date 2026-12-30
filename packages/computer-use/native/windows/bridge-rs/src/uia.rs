@@ -1430,8 +1430,8 @@ mod native {
             || {
                 // SAFETY: caller validated the exact live target before this mutation.
                 unsafe { element.SetFocus() }
-                    // Not `before_delivery`: this call may have moved focus, so even past the
-                    // deadline `deliver_focus` must say so.
+                    // Not `before_delivery`: this call may have moved focus, so it stays
+                    // `focus_not_acquired`, with that warning, even past the deadline.
                     .map_err(|error| {
                         ProtocolError::new(format!("SetFocus: {error}"), ErrorCode::InternalError)
                     })

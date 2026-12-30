@@ -85,6 +85,14 @@ struct RootSnapshot {
     complete: bool,
 }
 
+impl RootSnapshot {
+    /// Whether the listing says anything about the window `key`: it is listed, or the
+    /// listing is complete, so that its absence means it is not there.
+    fn covers(&self, key: &str) -> bool {
+        self.complete || self.roots.contains_key(key)
+    }
+}
+
 struct HelperState {
     store: RefStore,
     roots: HashMap<String, Value>,
@@ -2253,16 +2261,12 @@ fn same_root<'a>(snapshot: &'a RootSnapshot, key: &str, root: &Value) -> Option<
 fn root_delta(before: &RootSnapshot, after: &RootSnapshot, target_pid: u64) -> Vec<Value> {
     let mut delta = Vec::new();
     for (key, root) in &after.roots {
-        if same_root(before, key, root).is_none()
-            && (before.complete || before.roots.contains_key(key))
-        {
+        if before.covers(key) && same_root(before, key, root).is_none() {
             delta.push(delta_item("appeared", root));
         }
     }
     for (key, root) in &before.roots {
-        if same_root(after, key, root).is_none()
-            && (after.complete || after.roots.contains_key(key))
-        {
+        if after.covers(key) && same_root(after, key, root).is_none() {
             delta.push(delta_item("closed", root));
         }
     }
@@ -2271,7 +2275,7 @@ fn root_delta(before: &RootSnapshot, after: &RootSnapshot, target_pid: u64) -> V
             let was_focused = match same_root(before, key, root) {
                 Some(prev) => prev.get("isFocused").and_then(Value::as_bool) == Some(true),
                 // Omitted from a partial before-snapshot might already have been focused.
-                None => !before.complete && !before.roots.contains_key(key),
+                None => !before.covers(key),
             };
             if !was_focused {
                 delta.push(delta_item("focused", root));

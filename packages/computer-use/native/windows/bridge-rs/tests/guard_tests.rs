@@ -205,7 +205,14 @@ fn guard_rewriters_pass_a_deadline_refusal_on_unchanged() {
     let passed_on = |result: ProtocolError| assert_eq!(result, deadline);
 
     passed_on(deliver_focus(|| Err(deadline.clone()), || panic!("read back")).unwrap_err());
-    passed_on(deliver_focus(|| Ok(()), || Err(deadline.clone())).unwrap_err());
+    // After `SetFocus` the read-back's refusal keeps its code and adds that focus may have moved.
+    let read_back = deliver_focus(|| Ok(()), || Err(deadline.clone())).unwrap_err();
+    assert_eq!(read_back.code, ErrorCode::InputDeadlineExpired);
+    assert_eq!(
+        read_back.message,
+        "The request deadline passed; no input was posted, though focus may have moved"
+    );
+    assert!(!read_back.outcome_uncertain());
     passed_on(focus_refusal(deadline.clone()));
     // The probe's refusal ends it: no further read decides whether to move focus.
     passed_on(already_focused(Err(deadline.clone()), || panic!("leaf read")).unwrap_err());
