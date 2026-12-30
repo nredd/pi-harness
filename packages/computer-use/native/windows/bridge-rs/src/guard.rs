@@ -149,19 +149,18 @@ pub fn deliver_path<T>(
     mutate()
 }
 
+/// What a refusal says when `SetFocus` ran and no input followed.
+pub const FOCUS_MAY_HAVE_MOVED: &str = "; no input was posted, though focus may have moved";
+
 /// Move focus and read it back. No input has been posted yet, so every failure is a
 /// plain refusal: `root_stale` keeps its code, what `rewrite` keeps is left as it is,
-/// anything else is `focus_not_acquired`. A read-back past the request deadline keeps
-/// that code and, like the others, says focus may have moved.
+/// anything else is `focus_not_acquired`.
 pub fn deliver_focus(
     set: impl FnOnce() -> Result<(), ProtocolError>,
     verify: impl FnOnce() -> Result<bool, ProtocolError>,
 ) -> Result<(), ProtocolError> {
     let refusal = |detail: &str, code: ErrorCode| {
-        ProtocolError::new(
-            format!("{detail}; no input was posted, though focus may have moved"),
-            code,
-        )
+        ProtocolError::new(format!("{detail}{FOCUS_MAY_HAVE_MOVED}"), code)
     };
     let failed = |error: ProtocolError| {
         let rewritten = error.rewrite(|error| {
@@ -174,11 +173,7 @@ pub fn deliver_focus(
         error
     };
     set().map_err(failed)?;
-    let reached = verify().map_err(|error| match error.code {
-        ErrorCode::InputDeadlineExpired => refusal(&error.message, error.code),
-        _ => failed(error),
-    })?;
-    if !reached {
+    if !verify().map_err(failed)? {
         return Err(refusal(
             "Keyboard focus did not reach the target",
             ErrorCode::FocusNotAcquired,

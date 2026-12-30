@@ -1354,17 +1354,19 @@ mod native {
     }
 
     /// Bring focus onto the control or one of its descendants and verify it there.
-    /// No input has been posted, so every failure is a plain refusal.
+    /// No input has been posted, so every failure is a plain refusal. `moved` is set once
+    /// `SetFocus` is called, which focus already on the target never needs.
     pub fn focus_for_input(
         hwnd: isize,
         instance: WindowInstance,
         runtime_id_target: &[i32],
         automation_id: &str,
         keyboard: Keyboard,
+        moved: &mut bool,
     ) -> Result<(), ProtocolError> {
         let (_com, _uia, element) = resolve(hwnd, instance, runtime_id_target, automation_id)
             .map_err(|error| before_delivery(error))?;
-        focus_element(hwnd, instance, &element, keyboard)
+        focus_element(hwnd, instance, &element, keyboard, moved)
     }
 
     fn focus_element(
@@ -1372,6 +1374,7 @@ mod native {
         instance: WindowInstance,
         element: &IUIAutomationElement,
         keyboard: Keyboard,
+        moved: &mut bool,
     ) -> Result<(), ProtocolError> {
         ensure_actionable(element).map_err(|error| before_delivery(error))?;
         // SAFETY: all property calls use this thread's owned live COM interface.
@@ -1426,6 +1429,7 @@ mod native {
             ));
         }
         crate::window::admit_write(hwnd, instance)?;
+        *moved = true;
         crate::guard::deliver_focus(
             || {
                 // SAFETY: caller validated the exact live target before this mutation.
@@ -2105,6 +2109,7 @@ pub fn focus_for_input(
     _runtime_id: &[i32],
     _automation_id: &str,
     _keyboard: crate::guard::Keyboard,
+    _moved: &mut bool,
 ) -> Result<(), crate::ProtocolError> {
     Err(crate::ProtocolError::new(
         "UIA is only supported on Windows",

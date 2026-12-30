@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
-use windows_bridge::guard::{refuse_menu, FocusedWindow, Keyboard};
+use windows_bridge::guard::{refuse_menu, FocusedWindow, Keyboard, FOCUS_MAY_HAVE_MOVED};
 use windows_bridge::uia::{Focus, OwnedWalkError, ScrollAxis, ScrollTarget};
 
 use serde_json::{json, Value};
@@ -1804,13 +1804,14 @@ fn coordinate_fallback(
                 },
                 KeyboardFocus {
                     window: || window::focused_window(element.hwnd),
-                    set: |keyboard| {
+                    set: |keyboard, moved: &mut bool| {
                         windows_bridge::uia::focus_for_input(
                             element.hwnd,
                             instance,
                             &element.runtime_id,
                             &element.automation_id,
                             keyboard,
+                            moved,
                         )
                     },
                     receiver: |keyboard| {
@@ -1943,7 +1944,7 @@ fn focused_input_with(
 struct KeyboardFocus<W, S, R> {
     /// The focused window, read before `set` so an open menu refuses text first.
     window: W,
-    /// Move focus onto the target.
+    /// Move focus onto the target, setting its flag once it calls `SetFocus`.
     set: S,
     /// Verify the target has focus and name the process that will receive input.
     receiver: R,
@@ -1964,7 +1965,7 @@ fn coordinate_fallback_with(
     admit: impl FnOnce() -> Result<(), ProtocolError>,
     keyboard_focus: KeyboardFocus<
         impl FnOnce() -> Option<FocusedWindow>,
-        impl FnOnce(Keyboard) -> Result<(), ProtocolError>,
+        impl FnOnce(Keyboard, &mut bool) -> Result<(), ProtocolError>,
         impl FnOnce(Keyboard) -> Result<u32, ProtocolError>,
     >,
     deliver: impl FnOnce(Option<u32>, &Value) -> Result<Value, ProtocolError>,
@@ -1985,11 +1986,25 @@ fn coordinate_fallback_with(
         admit()?;
         if let Some(keyboard) = Keyboard::parse(&parsed.action) {
             refuse_menu(keyboard, (keyboard_focus.window)())?;
-            (keyboard_focus.set)(keyboard)?;
-            executable["resolvedPoint"] = Value::Null;
-            validate()?; // Focus may have changed layout or ownership.
-            let verified = (keyboard_focus.receiver)(keyboard)?; // Last read before posting.
-            return deliver(Some(verified), &executable);
+            let mut moved = false;
+            let delivered = (|| {
+                (keyboard_focus.set)(keyboard, &mut moved)?;
+                executable["resolvedPoint"] = Value::Null;
+                validate()?; // Focus may have changed layout or ownership.
+                let verified = (keyboard_focus.receiver)(keyboard)?; // Last read before posting.
+                deliver(Some(verified), &executable)
+            })();
+            // Once `SetFocus` ran, every plain refusal says so: it posted nothing. An
+            // uncertain one follows a post and is left as it is.
+            return delivered.map_err(|mut error| {
+                if moved
+                    && !error.outcome_uncertain()
+                    && !error.message.ends_with(FOCUS_MAY_HAVE_MOVED)
+                {
+                    error.message.push_str(FOCUS_MAY_HAVE_MOVED);
+                }
+                error
+            });
         }
         deliver(None, &executable)
     })
@@ -2913,7 +2928,7 @@ mod tests {
                             in_menu: true,
                         })
                     },
-                    set: |_| {
+                    set: |_, _: &mut bool| {
                         moved.set(true);
                         Ok(())
                     },
@@ -3853,7 +3868,7 @@ mod tests {
             || Ok(()),
             KeyboardFocus {
                 window: || None,
-                set: |_| Ok(()),
+                set: |_, _: &mut bool| Ok(()),
                 receiver: |_| Err(moved()),
             },
             |_, _| panic!("delivered without a verified receiver"),
@@ -3869,7 +3884,7 @@ mod tests {
                 || Ok(()),
                 KeyboardFocus {
                     window: || None,
-                    set: |_| Ok(()),
+                    set: |_, _: &mut bool| Ok(()),
                     receiver: |_| Ok(40),
                 },
                 |_, _| Err(windows_bridge::guard::uncertain_if(uncertain, moved())),
@@ -3877,6 +3892,95 @@ mod tests {
             .unwrap_err();
             assert_eq!(error.outcome_uncertain(), uncertain);
         }
+    }
+
+    #[test]
+    fn a_refusal_after_set_focus_says_focus_may_have_moved() {
+        let bounds = windows_bridge::guard::Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        };
+        let live = || {
+            Ok((
+                bounds,
+                windows_bridge::guard::LiveTarget {
+                    runtime_id: vec![9],
+                    bounds,
+                },
+            ))
+        };
+        let parsed = input::parse_act_request(&json!({"lookId":"l","action":"keypress","policy":"foreground","target":{"ref":"r"},"params":{"keys":["a"]}})).unwrap();
+        let expired = || deadline::within(|| true, deadline::check).unwrap_err();
+        // The step after `set` that refuses; hit tests 1 and 2 precede `set`.
+        enum Fails {
+            Set(ProtocolError),
+            Hit(Result<bool, ProtocolError>),
+            Receiver(ProtocolError),
+            Deliver(ProtocolError),
+        }
+        let refused = |set_focus: bool, fails: Fails| {
+            let hits = Cell::new(0);
+            coordinate_fallback_with(
+                &parsed,
+                live,
+                |_, _| {
+                    hits.set(hits.get() + 1);
+                    match &fails {
+                        Fails::Hit(result) if hits.get() == 3 => result.clone(),
+                        _ => Ok(true),
+                    }
+                },
+                || Ok(()),
+                KeyboardFocus {
+                    window: || None,
+                    set: |_, moved: &mut bool| {
+                        *moved = set_focus;
+                        match &fails {
+                            Fails::Set(error) => Err(error.clone()),
+                            _ => Ok(()),
+                        }
+                    },
+                    receiver: |_| match &fails {
+                        Fails::Receiver(error) => Err(error.clone()),
+                        _ => Ok(40),
+                    },
+                },
+                |_, _| match &fails {
+                    Fails::Deliver(error) => Err(error.clone()),
+                    _ => panic!("delivered past a refusal"),
+                },
+            )
+            .unwrap_err()
+        };
+        let said = |error: &ProtocolError| error.message.matches(FOCUS_MAY_HAVE_MOVED).count();
+        let suffixed = ProtocolError::new(
+            format!("unconfirmed{FOCUS_MAY_HAVE_MOVED}"),
+            ErrorCode::FocusNotAcquired,
+        );
+        for (fails, code) in [
+            // The read-back inside `set`, then each later step before the first post.
+            (Fails::Set(expired()), ErrorCode::InputDeadlineExpired),
+            (Fails::Set(suffixed), ErrorCode::FocusNotAcquired),
+            (Fails::Hit(Ok(false)), ErrorCode::OccludedTarget),
+            (
+                Fails::Hit(Err(window::unverified_instance(true))),
+                ErrorCode::RootStale,
+            ),
+            (Fails::Receiver(expired()), ErrorCode::InputDeadlineExpired),
+            (Fails::Deliver(expired()), ErrorCode::InputDeadlineExpired),
+        ] {
+            let error = refused(true, fails);
+            assert_eq!((error.code, said(&error)), (code, 1), "{error}");
+            assert!(!error.outcome_uncertain());
+        }
+        // Focus was already on the target: nothing moved it.
+        let error = refused(false, Fails::Receiver(expired()));
+        assert_eq!(error, expired());
+        // A refusal after the first post is uncertain and left as it is.
+        let posted = ProtocolError::uncertain("unconfirmed", ErrorCode::CaptureFailed);
+        assert_eq!(refused(true, Fails::Deliver(posted.clone())), posted);
     }
 
     #[test]
@@ -5421,7 +5525,7 @@ mod tests {
                 || Ok(()),
                 KeyboardFocus {
                     window: || None,
-                    set: |_| Ok(()),
+                    set: |_, _: &mut bool| Ok(()),
                     receiver: |_| Ok(40),
                 },
                 |_, _| {
@@ -5466,7 +5570,7 @@ mod tests {
                 || Ok(()),
                 KeyboardFocus {
                     window: || None,
-                    set: |_| {
+                    set: |_, _: &mut bool| {
                         focused.set(true);
                         Ok(())
                     },
@@ -5500,7 +5604,7 @@ mod tests {
             || Ok(()),
             KeyboardFocus {
                 window: || None,
-                set: |_| Ok(()),
+                set: |_, _: &mut bool| Ok(()),
                 receiver: |_| Ok(40),
             },
             |_, exec| {

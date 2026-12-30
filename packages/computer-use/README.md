@@ -290,8 +290,8 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   refuses the whole call with `invalid_request` before any key-down.
 - Focus that is elsewhere, a `SetFocus` call or read-back that fails, and a target that cannot take focus refuse with
   `focus_not_acquired`. Nothing is posted by such a refusal, so it is a normal error reply that keeps the helper and
-  releases the lease, even after `SetFocus` moved focus. A read-back past the request deadline is
-  `input_deadline_expired` instead and still says focus may have moved. A transaction keeps the steps delivered before a
+  releases the lease, even after `SetFocus` moved focus. After `SetFocus`, a refusal before any input says focus
+  may have moved, whatever its code (a read-back past the request deadline is `input_deadline_expired`). A transaction keeps the steps delivered before a
   `focus_not_acquired`, `target_not_editable` or `invalid_request` refusal and stops there. A ref, the root ref included, also needs its
   centre point uncovered (`occluded_target`); current focus does not. The helper does not click again after that
   verification or type into the previously focused field.
