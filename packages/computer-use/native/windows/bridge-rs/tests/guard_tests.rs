@@ -220,8 +220,6 @@ fn guard_rewriters_pass_a_deadline_refusal_on_unchanged() {
     }
 }
 
-/// Both walks ask a provider once or more per level, so each level is gated on the
-/// request deadline, and the focus refusals built from a walk keep that refusal plain.
 #[test]
 fn a_hit_test_and_a_default_action_read_are_not_started_past_the_deadline() {
     use windows_bridge::guard::{has_default_action, hit_ancestry};
@@ -263,6 +261,8 @@ fn a_hit_test_and_a_default_action_read_are_not_started_past_the_deadline() {
     }
 }
 
+/// Both walks ask a provider once or more per level, so each level is gated on the
+/// request deadline, and the focus refusals built from a walk keep that refusal plain.
 #[test]
 fn ancestry_walks_stop_at_the_request_deadline() {
     use windows_bridge::guard::{

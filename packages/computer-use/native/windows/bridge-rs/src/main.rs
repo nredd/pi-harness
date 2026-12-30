@@ -2239,7 +2239,8 @@ fn combined_root_delta(
 
 /// The entry of `snapshot` for the same window as `root`, listed under `key`. A replacement
 /// may reuse the HWND, so another `rootRef` is another window, unless either listing
-/// could not verify the instance.
+/// could not verify the instance. Two refs for one window prove that replacement even in a
+/// partial listing; only an HWND that a listing omits proves nothing there.
 fn same_root<'a>(snapshot: &'a RootSnapshot, key: &str, root: &Value) -> Option<&'a Value> {
     snapshot.roots.get(key).filter(|other| {
         other["rootRef"] == root["rootRef"]
@@ -2251,18 +2252,18 @@ fn same_root<'a>(snapshot: &'a RootSnapshot, key: &str, root: &Value) -> Option<
 
 fn root_delta(before: &RootSnapshot, after: &RootSnapshot, target_pid: u64) -> Vec<Value> {
     let mut delta = Vec::new();
-    if before.complete {
-        for (key, root) in &after.roots {
-            if same_root(before, key, root).is_none() {
-                delta.push(delta_item("appeared", root));
-            }
+    for (key, root) in &after.roots {
+        if same_root(before, key, root).is_none()
+            && (before.complete || before.roots.contains_key(key))
+        {
+            delta.push(delta_item("appeared", root));
         }
     }
-    if after.complete {
-        for (key, root) in &before.roots {
-            if same_root(after, key, root).is_none() {
-                delta.push(delta_item("closed", root));
-            }
+    for (key, root) in &before.roots {
+        if same_root(after, key, root).is_none()
+            && (after.complete || after.roots.contains_key(key))
+        {
+            delta.push(delta_item("closed", root));
         }
     }
     for (key, root) in &after.roots {
@@ -2270,7 +2271,7 @@ fn root_delta(before: &RootSnapshot, after: &RootSnapshot, target_pid: u64) -> V
             let was_focused = match same_root(before, key, root) {
                 Some(prev) => prev.get("isFocused").and_then(Value::as_bool) == Some(true),
                 // Omitted from a partial before-snapshot might already have been focused.
-                None => !before.complete,
+                None => !before.complete && !before.roots.contains_key(key),
             };
             if !was_focused {
                 delta.push(delta_item("focused", root));
@@ -4134,6 +4135,17 @@ mod tests {
                 ("closed".to_owned(), "@w1".to_owned()),
                 ("focused".to_owned(), "@w9".to_owned()),
             ]
+        );
+        // Two refs for one HWND prove the replacement in partial listings too.
+        let mut unfocused = old.clone();
+        unfocused["isFocused"] = json!(false);
+        let mut partial_before = snap(vec![unfocused], Some(1));
+        partial_before.complete = false;
+        let mut partial_after = snap(vec![new.clone()], Some(1));
+        partial_after.complete = false;
+        assert_eq!(
+            changes(&root_delta(&partial_before, &partial_after, 1)),
+            changes(&delta)
         );
         new["instanceUnavailable"] = json!(true);
         let unverified = snap(vec![new], Some(1));

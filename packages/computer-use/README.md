@@ -438,9 +438,9 @@ the WSL one refuses a non-finite one or one below 1 ms (it caps the rest at 120 
 The search for a target element also has its own 1.5 s bound after the tree walk, whatever the request.
 A `look` whose deadline passed before its tree walk produced any element is refused with `input_deadline_expired`,
 scoped or not. One cut short later returns what it walked, marked truncated (rendered `[truncated]`). After a posted Alt
-hint a walk that comes up empty is returned the same way. A UIA lookup or read that fails, e.g. a provider call that
-outlasts UIA's 500 ms timeout, is `input_deadline_expired` once the deadline has passed, and until then keeps its own
-code, e.g. `internal_error`.
+hint a walk that comes up empty is returned the same way. A UIA lookup or read made before a delivery that fails, e.g.
+a provider call that outlasts UIA's 500 ms timeout, or that finds its target unusable, is `input_deadline_expired` once
+the deadline has passed, and until then keeps its own code, e.g. `internal_error`.
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
@@ -999,7 +999,8 @@ creation time. Each root ref names one instance:
 - <a id="windows-root-deltas"></a>A `rootDelta` item of an `act` or `actBatch` reply that comes from the before and after window listings carries
   the same native ref, from the same helper store, so it matches the root `listRoots` listed or will list. An item
   known only from a window event, and the foreground-app item, carry none. A replacement that reuses the
-  HWND reads as `closed` under the old ref and `appeared` under the new one
+  HWND reads as `closed` under the old ref and `appeared` under the new one, unless a listing could not verify
+  that window
 - Native root refs are namespaced per helper lifetime: each helper process numbers them from a random
   nonzero 32-bit nonce in the high half of the ref number. After a helper restart an old `@r` stays
   `root_stale` even when the same HWND and PID now host an untagged replacement that the new helper
@@ -1346,7 +1347,7 @@ Measured, not assumed:
   An earlier mapper registered a placeholder record under a different identity, so
   a dialog got `@r2` in the action result and `@r3` from `find_roots`; `test/unpaired-act.test.mjs` guards this and fails
   on the old code. Verified live on Bambu's Open panel (delta `@r2` == `find_roots` `@r2`). A delta whose root is
-  gone (`closed`) reuses the existing record, or shows no ref. For the refs the Windows helper sends, see
+  gone (`closed`), or that no listing names, reuses the existing record or shows no ref. For the refs the Windows helper sends, see
   [Windows root deltas](#windows-root-deltas).
 - Element refs live as long as their look: the helper keeps 8 look records and drops a look's element refs when it
   ages out (or when the look fails before being recorded). Unowned element refs (one-off element queries) sit in a

@@ -505,9 +505,9 @@ impl From<crate::ProtocolError> for OwnedWalkError {
 
 impl OwnedWalkError {
     /// The failure text a caller maps to its own code, or the refusal it passes on; owner
-    /// loss is already `root_stale`. Every failed UIA lookup or read is converted here, so
-    /// one that fails past the request deadline, e.g. on UIA's own call timeout, is the
-    /// deadline refusal.
+    /// loss is already `root_stale`. Every UIA lookup or read made before a delivery is
+    /// converted here, so one that fails, or finds its target unusable, past the request
+    /// deadline (e.g. on UIA's own call timeout) is the deadline refusal.
     #[track_caller]
     pub fn message_or_refusal(self) -> Result<String, crate::ProtocolError> {
         match self {
@@ -1430,7 +1430,11 @@ mod native {
             || {
                 // SAFETY: caller validated the exact live target before this mutation.
                 unsafe { element.SetFocus() }
-                    .map_err(|error| before_delivery(format!("SetFocus: {error}")))
+                    // Not `before_delivery`: this call may have moved focus, so even past the
+                    // deadline `deliver_focus` must say so.
+                    .map_err(|error| {
+                        ProtocolError::new(format!("SetFocus: {error}"), ErrorCode::InternalError)
+                    })
             },
             || {
                 let focus = focused_receiver(hwnd, instance, Some(&target), keyboard)?;
