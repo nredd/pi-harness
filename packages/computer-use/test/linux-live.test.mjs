@@ -291,7 +291,7 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 					"/usr/bin/Xvfb",
 					[selectedDisplay, "-displayfd", "3", "-screen", "0", "1280x800x24", "-nolisten", "tcp", "-ac"],
 					{
-						stdio: ["ignore", "ignore", "pipe", "pipe"],
+						stdio: ["ignore", "pipe", "pipe", "pipe"],
 					},
 				);
 				captureOutput(xvfb);
