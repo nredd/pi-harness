@@ -2001,7 +2001,9 @@ fn coordinate_fallback_with(
                     && !error.outcome_uncertain()
                     && !error.message.ends_with(FOCUS_MAY_HAVE_MOVED)
                 {
-                    error.message.push_str(FOCUS_MAY_HAVE_MOVED);
+                    // A receiver refusal already says nothing was posted: say it once.
+                    let message = error.message.replace("; no input was posted", "");
+                    error.message = message + FOCUS_MAY_HAVE_MOVED;
                 }
                 error
             });
@@ -3896,6 +3898,7 @@ mod tests {
 
     #[test]
     fn a_refusal_after_set_focus_says_focus_may_have_moved() {
+        use windows_bridge::guard::Receiver;
         let bounds = windows_bridge::guard::Bounds {
             x: 0.0,
             y: 0.0,
@@ -3974,6 +3977,16 @@ mod tests {
             let error = refused(true, fails);
             assert_eq!((error.code, said(&error)), (code, 1), "{error}");
             assert!(!error.outcome_uncertain());
+        }
+        // A receiver refusal that says nothing was posted says it once.
+        for (receiver, keyboard) in [
+            (Receiver::Outside, Keyboard::Keys),
+            (Receiver::Other, Keyboard::Text),
+        ] {
+            let refusal = windows_bridge::guard::admit_receiver(receiver, keyboard).unwrap_err();
+            let error = refused(true, Fails::Receiver(refusal));
+            assert_eq!(error.message.matches("no input was posted").count(), 1);
+            assert_eq!(said(&error), 1, "{error}");
         }
         // Focus was already on the target: nothing moved it.
         let error = refused(false, Fails::Receiver(expired()));
