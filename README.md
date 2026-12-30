@@ -177,7 +177,7 @@ make check-integration
 make check
 ```
 
-`make install` installs and builds the working tree, syncs Python and registers [the prek configuration](.pre-commit-config.yml). Rebuild after changing a library consumed through its compiled exports. Git checks staged files. To check edited files run `prek run -c .pre-commit-config.yml --files path/to/file`. The package hook always checks the whole layout, including deletion-only commits.
+`make install` installs and builds the working tree, syncs Python and registers [the prek configuration](.pre-commit-config.yml) with `prek install --scope repo`, and fails if it can't. The hooks are registered once for the main checkout and all its linked worktrees, from whichever one you run it in, so it also works on Git older than 2.54. Every commit runs the configuration of its own checkout, so run `make install` in each checkout you commit from. Rebuild after changing a library consumed through its compiled exports. Git checks staged files. To check edited files run `prek run -c .pre-commit-config.yml --files path/to/file`. The package hook always checks the whole layout, including deletion-only commits.
 
 | Root command | What runs |
 | --- | --- |

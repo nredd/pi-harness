@@ -79,7 +79,8 @@ install:
 	npm ci --include=dev --ignore-scripts --no-audit --no-fund
 	npm run build
 	uv sync
-	prek install -c .pre-commit-config.yml
+	# prek's default in a linked worktree is worktree scope, which needs Git 2.54.
+	prek install --scope repo -c .pre-commit-config.yml
 
 # Only full local checks consume the archives. Keep ordinary staged hooks free of native compilation.
 check check-packages: export BUILD_ARCHIVES := 1
