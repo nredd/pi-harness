@@ -5252,23 +5252,20 @@ mod tests {
             }
         };
         let mut child = RunningProcess(child);
-        // On Linux, posix_spawn/vfork wakes the parent during begin_new_exec() once /proc/<pid>/exe
-        // is set, before create_elf_tables() populates /proc/<pid>/cmdline. Wait until cmdline is
-        // non-empty so procfs tests observe the post-execve process rather than that window.
-        let cmdline_path = Path::new("/proc")
-            .join(child.0.id().to_string())
-            .join("cmdline");
+        // posix_spawn's vfork wakes the parent while the child is still in execve: exec_mmap()
+        // releases the parent before it installs the new mm, so /proc/<pid> can still show this
+        // test binary's `exe` and `cmdline` (#2104). The new `cmdline` is populated later still.
+        // Wait for both so procfs tests observe the post-execve process.
+        let process = Path::new("/proc").join(child.0.id().to_string());
+        let image = path.canonicalize().unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while std::fs::read(&cmdline_path).unwrap().is_empty() {
+        while std::fs::read_link(process.join("exe")).unwrap() != image
+            || std::fs::read(process.join("cmdline")).unwrap().is_empty()
+        {
             assert!(
-                std::time::Instant::now() < deadline,
-                "timed out waiting for {} to populate",
-                cmdline_path.display()
-            );
-            assert!(
-                child.0.try_wait().unwrap().is_none(),
-                "idle binary exited before {} populated",
-                cmdline_path.display()
+                std::time::Instant::now() < deadline && child.0.try_wait().unwrap().is_none(),
+                "idle binary {} never finished execve",
+                path.display()
             );
             std::thread::sleep(Duration::from_millis(1));
         }
