@@ -4,7 +4,11 @@ import { test } from "vitest";
 
 test("act outcome contracts", async () => {
 	const { currentPlatformBackend } = await import("../src/platform/index.ts");
-	const { terminalDesktopActionResult: rawTerminal, testing } = await import("../src/bridge.ts");
+	const {
+		normalizeRootDeltaRefs,
+		terminalDesktopActionResult: rawTerminal,
+		testing,
+	} = await import("../src/bridge.ts");
 	const { foldToBudget, serializeOutline } = await import("../src/outline.ts");
 	const { changesBetween } = await import("../src/view.ts");
 
@@ -16,7 +20,12 @@ test("act outcome contracts", async () => {
 		windowRef: "@r1",
 		nativeWindowRef: "ax:dlg",
 	};
-	const terminalDesktopActionResult = (...args) => testing.runInOperation(() => rawTerminal(...args));
+	// The transaction maps the helper's delta refs before it asks for a terminal result.
+	const terminalDesktopActionResult = (target, stateId, execution, ...args) =>
+		testing.runInOperation(async () => {
+			await normalizeRootDeltaRefs(execution, target);
+			return rawTerminal(target, stateId, execution, ...args);
+		});
 	const originalListRoots = currentPlatformBackend.listRoots;
 	process.on("exit", () => {
 		currentPlatformBackend.listRoots = originalListRoots;

@@ -107,6 +107,18 @@ for (const kind of ["dialog", "window"]) {
 	});
 }
 
+test("A Windows replacement that reuses the closed root's HWND is named too", async ({ onTestFinished }) => {
+	// Its own native ref, as the helper numbers each window instance; `next` names another HWND above.
+	const reused = { ...next, windowId: source.windowId, rootRef: "@w7337260247150493699" };
+	const { result, observe } = await actOnce(onTestFinished, reused, true);
+	const details = terminalDetails(result);
+	expect(details.cause).toBe("replaced");
+	const ref = details.successors?.[0]?.ref ?? "";
+	expect(ref).not.toBe(details.target.windowRef);
+	const observed = desktopDetails(await observe(ref));
+	expect(observed.target).toMatchObject({ windowRef: ref, nativeWindowRef: reused.rootRef });
+});
+
 for (const [name, appeared] of [
 	["a popover", { ...next, kind: "popover" }],
 	["a menu", { ...next, kind: "menu" }],

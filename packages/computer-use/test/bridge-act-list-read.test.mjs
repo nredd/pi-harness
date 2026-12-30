@@ -314,7 +314,8 @@ describe("root deltas", () => {
 		};
 		const text = fake.text(await act([{ action: "press", ref: "@e2" }]));
 		assert.match(text, /New root: dialog "Save" \(modal, sheets=2\)\n/);
-		assert.match(text, /Root closed: sheet \(@r8\)/);
+		// A helper ref of no known root is dropped, whatever it looks like.
+		assert.match(text, /Root closed: sheet\n/);
 		assert.match(text, /Root focused: window "Main"(?! \()/);
 	});
 });

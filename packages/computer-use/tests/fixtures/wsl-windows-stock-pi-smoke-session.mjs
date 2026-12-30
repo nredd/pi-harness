@@ -605,6 +605,27 @@ try {
 			// A look already past its deadline is refused, not answered with an empty outline.
 			const late = await ask("look", { rootRef, windowId: app.hwnd, includeImage: false }, 0);
 			assert.equal(late.reply.error?.code, "input_deadline_expired", JSON.stringify(late.reply));
+			// A call that outlasts UIA's 500 ms timeout fails on its own: past the deadline that reads as the
+			// deadline refusal, with time left as `internal_error`. Each row is the provider's delay, the helper's
+			// budget and the code; the call fails after about 1.7 s at 400 ms and 2.3 s at 1000 ms.
+			const timedOut = [];
+			for (const [slowMs, slowBudgetMs, code] of /** @type {const} */ ([
+				[400, 1_000, "input_deadline_expired"],
+				[1_000, 1_500, "input_deadline_expired"],
+				[1_000, 4_000, "internal_error"],
+			])) {
+				const slowAct = await clickSlow();
+				app.child.stdin.write(`slow ${slowMs}\n`);
+				await app.state();
+				const failed = await ask("act", slowAct, slowBudgetMs);
+				app.child.stdin.write("slow 0\n");
+				await app.state();
+				const shown = `${slowMs}/${slowBudgetMs} after ${failed.ms} ms: ${JSON.stringify(failed.reply)}`;
+				assert.equal(failed.reply.error?.code, code, shown);
+				// The client's timeout is 1.5 s past the budget, so it gets this reply.
+				assert(failed.ms < slowBudgetMs + 1_500, shown);
+				timedOut.push(`${slowMs}/${slowBudgetMs} ${code} in ${failed.ms} ms`);
+			}
 			assert.equal(await slowClicks(), 0, "a refused act must deliver nothing");
 			// The same helper keeps serving: it looks again and the click lands.
 			const served = await ask("act", await clickSlow());
@@ -612,7 +633,7 @@ try {
 			assert.equal(await slowClicks(), 1, JSON.stringify(served.reply));
 			pass(
 				"slow provider deadline",
-				`act refused in ${refused.ms} ms, actBatch in ${batch.ms} ms, of a ${clientMs} ms client timeout; nothing delivered`,
+				`act refused in ${refused.ms} ms, actBatch in ${batch.ms} ms, of a ${clientMs} ms client timeout; delay/budget ${timedOut.join(", ")}; nothing delivered`,
 			);
 
 			// A right click opens the context menu as a new root, and `Escape` closes it.

@@ -172,7 +172,8 @@ covering bounded UIA discovery/reads, `setText`/`press` actions, pattern-with-co
 fallback, minimize/restore screenshot capture, `blocked_apps` refusal, concurrent session lock
 queueing, and retained-lease preservation. A slow-provider case (`#2096`) delays the UIA provider of one synthetic
 control past the deadline: `act` and `actBatch` reply `input_deadline_expired` before the client's timeout with
-nothing delivered, and the same helper then clicks the control. Keyboard cases (`#2046`) type into the entry field through
+nothing delivered, also when UIA's own call timeout fails the call (`#2108`), and the same helper then clicks the
+control. Keyboard cases (`#2046`) type into the entry field through
 the outline root ref and through current focus without a ref, before and after a click, and show that a
 refused `typeText` on a button keeps the helper and releases the lease. A menu-bar case (`#2068`) opens the `File`
 drop-down with `Alt+F`, shows from the fixture's own state that `Down` and `Escape` arrived and closed the menu without
@@ -289,7 +290,9 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   refuses the whole call with `invalid_request` before any key-down.
 - Focus that is elsewhere, a `SetFocus` call or read-back that fails, and a target that cannot take focus refuse with
   `focus_not_acquired`. Nothing is posted by such a refusal, so it is a normal error reply that keeps the helper and
-  releases the lease, even after `SetFocus` moved focus. A transaction keeps the steps delivered before a
+  releases the lease, even after `SetFocus` moved focus. After `SetFocus`, the helper's message for a refusal before any
+  input says focus may have moved, whatever its code (a read-back past the request deadline is
+  `input_deadline_expired`); a WSL2 error and a stopped transaction's text show only the code and its fixed guidance. A transaction keeps the steps delivered before a
   `focus_not_acquired`, `target_not_editable` or `invalid_request` refusal and stops there. A ref, the root ref included, also needs its
   centre point uncovered (`occluded_target`); current focus does not. The helper does not click again after that
   verification or type into the previously focused field.
@@ -437,8 +440,9 @@ the WSL one refuses a non-finite one or one below 1 ms (it caps the rest at 120 
 The search for a target element also has its own 1.5 s bound after the tree walk, whatever the request.
 A `look` whose deadline passed before its tree walk produced any element is refused with `input_deadline_expired`,
 scoped or not. One cut short later returns what it walked, marked truncated (rendered `[truncated]`). After a posted Alt
-hint a walk that comes up empty is returned the same way. A provider call that outlasts UIA's 500 ms timeout fails on
-its own, e.g. as a plain `internal_error`, also when the deadline has passed by then.
+hint a walk that comes up empty is returned the same way. A UIA lookup or read made before a delivery that fails, e.g.
+a provider call that outlasts UIA's 500 ms timeout, or that finds its target unusable, is `input_deadline_expired` once
+the deadline has passed, and until then keeps its own code, e.g. `internal_error`.
 
 Native Windows protocol `7` advertises `effect-time-blocklist-v1` alongside `fail-closed-live-target-v1` and
 `read-only-session-diagnostics-v1`, and carries explicit `isPassword` protected-node outline signaling.
@@ -994,9 +998,11 @@ creation time. Each root ref names one instance:
 - Discovery issues the native root ref (`@w`) per HWND and tag, and `find_roots` issues the `@r` per
   native ref, so a same-HWND replacement is listed under a NEW `@r`. A root ref denotes the instance it
   was issued for; rediscovery never moves an old ref onto the replacement
-- A `rootDelta` item of an `act` or `actBatch` reply that comes from the before and after window listings carries
+- <a id="windows-root-deltas"></a>A `rootDelta` item of an `act` or `actBatch` reply that comes from the before and after window listings carries
   the same native ref, from the same helper store, so it matches the root `listRoots` listed or will list. An item
-  known only from a window event, and the foreground-app item, carry none
+  known only from a window event, and the foreground-app item, carry none. A replacement that reuses the
+  HWND reads as `closed` under the old ref and `appeared` under the new one, unless a listing could not verify
+  that window
 - Native root refs are namespaced per helper lifetime: each helper process numbers them from a random
   nonzero 32-bit nonce in the high half of the ref number. After a helper restart an old `@r` stays
   `root_stale` even when the same HWND and PID now host an untagged replacement that the new helper
@@ -1340,11 +1346,11 @@ Measured, not assumed:
 - Root deltas in `act_ui` results carry helper-native refs until `normalizeRootDeltaRefs()` maps them, once per
   transaction, to the extension's `@rN` for the same root (registered from `listRoots` under the identity
   `find_roots` uses), so root-change lines and the successors a replaced-root result names show refs `observe_ui` accepts.
-  The Windows helper numbers its delta refs (`@wN`) from the same store as `listRoots`. An earlier mapper registered a placeholder record under a different identity, so
+  An earlier mapper registered a placeholder record under a different identity, so
   a dialog got `@r2` in the action result and `@r3` from `find_roots`; `test/unpaired-act.test.mjs` guards this and fails
   on the old code. Verified live on Bambu's Open panel (delta `@r2` == `find_roots` `@r2`). A delta whose root is
-  gone (`closed`) reuses the existing record, or shows no ref. So does a delta of a root no listing names, and one
-  the helper sends without a ref.
+  gone (`closed`), or that no listing names, reuses the existing record or shows no ref. For the refs the Windows helper sends, see
+  [Windows root deltas](#windows-root-deltas).
 - Element refs live as long as their look: the helper keeps 8 look records and drops a look's element refs when it
   ages out (or when the look fails before being recorded). Unowned element refs (one-off element queries) sit in a
   FIFO capped at 1024. Window refs are deduped per window and not evicted (bounded by the number of windows).
