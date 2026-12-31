@@ -1,10 +1,10 @@
 {
 	"root": {
 		"toolCount": 42,
-		"tools": 42757,
+		"tools": 42844,
 		"system": 11541,
-		"firstMessage": 10961,
-		"history": 20859,
+		"firstMessage": 10817,
+		"history": 20715,
 		"requests": 17
 	},
 	"worker": {
@@ -28,7 +28,7 @@
 			"memory": 3985,
 			"plan-mode": 3368,
 			"session-kit": 5898,
-			"subagents": 11358,
+			"subagents": 11445,
 			"subscription-router": 436,
 			"todo": 697,
 			"web-access": 4544

@@ -1,0 +1,109 @@
+/** Scheduled one-off overrides through the `Agent` tool, with the real policy, scheduler and manager (#2120). */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { registerAgents } from "../../src/agent-types.ts";
+import { loadCustomAgents } from "../../src/custom-agents.ts";
+import { OverridePolicy } from "../../src/override-policy.ts";
+import { bootLaunchStack, expectHeld, heldTool, warmLaunchStack } from "../fixtures/launch-stack.ts";
+
+beforeAll(() => warmLaunchStack());
+
+async function protectedStack() {
+	const stack = await bootLaunchStack();
+	// Imported here: the launch stack's runner double must register before anything loads the runner.
+	const { runAgent } = await import("../../src/agent-runner.ts");
+	// The setting is global-only and the fixture writes project settings, so the policy is swapped in.
+	const overrides = new OverridePolicy(true);
+	Object.assign(stack.manager, { overrides });
+	overrides.bind(stack.context);
+	stack.select.mockImplementation(async () => "Approve once");
+	const define = (thinking: string) => {
+		const agents = join(stack.context.cwd, ".pi", "agents");
+		mkdirSync(agents, { recursive: true });
+		writeFileSync(join(agents, "thinker.md"), `---\ndescription: thinker\nthinking: ${thinking}\n---\nThink.\n`);
+		registerAgents(loadCustomAgents(stack.context.cwd));
+	};
+	const soon = () => new Date(stack.clock.now() + 1000).toISOString();
+	const schedule = (params: object = {}, signal?: AbortSignal) =>
+		stack.tools.get("Agent").execute(
+			"schedule-case",
+			{
+				prompt: "scheduled work",
+				description: "scheduled subject",
+				subagent_type: "thinker",
+				schedule: soon(),
+				...params,
+			},
+			signal,
+			undefined,
+			stack.context,
+		);
+	const launched = () => vi.mocked(runAgent).mock.calls.map((call) => call[3].thinkingLevel);
+	const scheduleErrors = () =>
+		stack.emitted.flatMap(({ event, payload }) => {
+			const change = payload as { type?: string; error?: string };
+			return event === "subagents:scheduled" && change.type === "error" ? [change.error] : [];
+		});
+	define("low");
+	return { ...stack, define, schedule, launched, scheduleErrors };
+}
+
+describe("scheduled override at the launch seam", () => {
+	it("starts an approved level even after the scheduling call is aborted", async () => {
+		const stack = await protectedStack();
+		const call = new AbortController();
+		const gate = stack.holdAt(heldTool);
+		const result = await stack.schedule({ thinking: "max" }, call.signal);
+		expect(result.content[0].text).toContain("Scheduled");
+		call.abort();
+		stack.clock.advance(1000);
+		await expectHeld(gate);
+		expect(stack.launched()).toEqual(["max"]);
+		expect(stack.select).toHaveBeenCalledOnce();
+		expect(stack.scheduleErrors()).toEqual([]);
+		gate.release();
+	});
+
+	it("applies the definition's level as it stands at fire time when none was passed", async () => {
+		const stack = await protectedStack();
+		const gate = stack.holdAt(heldTool);
+		await stack.schedule();
+		stack.define("high");
+		stack.clock.advance(1000);
+		await expectHeld(gate);
+		expect(stack.launched()).toEqual(["high"]);
+		expect(stack.select).not.toHaveBeenCalled();
+		gate.release();
+	});
+
+	it("refuses a recurring override and records it", async () => {
+		const stack = await protectedStack();
+		const result = await stack.schedule({ thinking: "max", schedule: "5m" });
+		expect(result.content[0].text).toMatch(/override refused.*recurring/s);
+		expect(stack.scheduler.list()).toEqual([]);
+		expect(stack.manager.overrides.decisions().at(-1)).toContain("recurring");
+	});
+
+	it.each(["cleared", "lost"])("refuses a %s approval at fire and records it", async (kind) => {
+		const stack = await protectedStack();
+		await stack.schedule({ thinking: "max" });
+		const [job] = stack.scheduler.list();
+		if (kind === "cleared") stack.scheduler.updateJob(job!.id, { overrideFields: [], thinking: undefined });
+		else {
+			const start = vi.spyOn(stack.scheduler, "start");
+			await stack.lifecycle.get("session_start")!({ type: "session_start", reason: "reload" }, stack.context);
+			start.mockRestore();
+			stack.scheduler.stop();
+			const { ScheduleStore, resolveStorePath } = await import("../../src/schedule-store.ts");
+			const sessionId = stack.context.sessionManager.getSessionId();
+			const store = new ScheduleStore(resolveStorePath(stack.context.cwd, sessionId));
+			stack.scheduler.start(stack.pi, stack.context, stack.manager, store);
+		}
+		stack.clock.advance(1000);
+		await vi.waitFor(() => expect(stack.scheduleErrors()).toHaveLength(1));
+		expect(stack.scheduleErrors()[0]).toContain("override refused");
+		expect(stack.manager.overrides.decisions().at(-1)).toContain("lost on restart");
+		expect(stack.launched()).toEqual([]);
+	});
+});

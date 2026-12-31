@@ -492,6 +492,12 @@ export interface ScheduledSubagent {
 	prompt: string;
 	model?: string;
 	thinking?: ThinkingLevel;
+	/**
+	 * Provenance of `model` and `thinking`: the fields the caller passed explicitly. Any other
+	 * stored value is a captured configured one. Absent on jobs written before it was recorded.
+	 * Never carries authority.
+	 */
+	overrideFields?: ("model" | "thinking")[];
 	max_turns?: number;
 	isolated?: boolean;
 	isolation?: IsolationMode;

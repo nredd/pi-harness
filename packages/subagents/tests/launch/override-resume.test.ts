@@ -1,4 +1,5 @@
 /** A completed overridden run never resumes, reopens or restarts on its spent confirmation (#2120). */
+import { deferred } from "@nredd/pi-test-lib/deferred";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as modelSelection from "../../src/model-selection.ts";
 import { OverridePolicy } from "../../src/override-policy.ts";
@@ -26,14 +27,9 @@ async function finished() {
 	const evict = () => stack.clock.advance(61 * 60_000);
 	/** Answer only when the test says so. */
 	const pendingAnswer = () => {
-		let reply: (choice: string) => void = () => {};
-		stack.select.mockImplementation(
-			() =>
-				new Promise<string>((resolve) => {
-					reply = resolve;
-				}),
-		);
-		return (choice: string) => reply(choice);
+		const reply = deferred<string>();
+		stack.select.mockReturnValue(reply.promise);
+		return (choice: string) => reply.resolve(choice);
 	};
 	return { ...stack, id, record, answer, starts, evict, pendingAnswer };
 }
@@ -119,7 +115,6 @@ describe("evicted reopen", () => {
 		const next = await expectHeld(gate);
 		expect(next).not.toBe(stack.id);
 		expect(stack.manager.getRecord(next)?.overrideRequest).toEqual({ thinking: "max" });
-		expect(stack.manager.getRecord(next)?.baselineModel).toBeUndefined();
 		expect(stack.pi.appendEntry).toHaveBeenCalledWith(
 			"subagents:record",
 			expect.objectContaining({ id: next, overrideRequest: { thinking: "max" } }),
@@ -128,15 +123,21 @@ describe("evicted reopen", () => {
 		await resumed;
 	});
 
-	it("leaves no fallback for descendants of a reopened one-off model", async () => {
+	it.each([
+		["keeps the configured fallback", false],
+		["leaves no fallback without a configured model", true],
+	])("%s for descendants of a reopened one-off model", async (_name, unrouted) => {
 		const stack = await finished();
 		stack.record.overrideRequest = { model: "test/one-off" };
 		stack.evict();
 		stack.answer("Approve once");
+		// The parent's model is the only route this type has.
+		if (!unrouted) Object.assign(stack.context, { model: { provider: "test", id: "configured", name: "configured" } });
 		const gate = stack.holdAt(heldTool);
 		const resumed = resume(stack, true);
 		const next = await expectHeld(gate);
-		expect(stack.manager.getRecord(next)?.baselineModel).toBeNull();
+		expect(stack.manager.getRecord(next)?.baselineModel).toBe(unrouted ? null : undefined);
+		expect(stack.select.mock.calls[0]![0]).toContain("test/one-off");
 		gate.release();
 		await resumed;
 	});

@@ -32,6 +32,41 @@ it("rejects forged selection metadata and direct overrides before creating a rec
 	expect([...manager.records()]).toHaveLength(0);
 });
 
+it("shows local decisions without the assignment and refuses recurring overrides before prompting", async () => {
+	const stack = await protectedStack();
+	const inspect = () => stack.commands.get("agents").handler("overrides", stack.context);
+	const editor = vi.mocked(stack.context.ui.editor);
+	await inspect();
+	expect(editor.mock.calls.at(-1)?.[1]).toContain("No override decisions");
+	const result = await stack.agent({ schedule: "5m", thinking: "max", prompt: "secret assignment" });
+	expect(result.content[0].text).toContain("recurring schedule");
+	expect(stack.select).not.toHaveBeenCalled();
+	await inspect();
+	const audit = editor.mock.calls.at(-1)?.[1];
+	expect(audit).toContain("recurring schedule");
+	expect(audit).not.toContain("secret assignment");
+});
+
+it("accepts a branch definition's own default effort without consulting the global definition", async () => {
+	const { manager, pi, context, select } = await protectedStack();
+	const type = "general-purpose";
+	const selection = selectModel({
+		agentType: type,
+		definitionThinking: "high",
+		parentModel: context.model,
+		registry: context.modelRegistry,
+		cwd: context.cwd,
+	});
+	if (typeof selection === "string") throw new Error(selection);
+	const id = manager.spawn(pi, context, type, "go", {
+		description: "branch",
+		thinkingLevel: "high",
+		modelSelection: selection,
+	});
+	expect(manager.getRecord(id)?.overrideRequest).toBeUndefined();
+	expect(select).not.toHaveBeenCalled();
+});
+
 it("consumes before a failed start and accepts only a new decision", async () => {
 	const { pi, context, manager, select } = await protectedStack();
 	const type = "general-purpose";

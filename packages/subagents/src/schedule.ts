@@ -27,7 +27,7 @@ import { type Clock, realClock, type TimerHandle } from "./clock.ts";
 import { resolveTurnCap } from "./invocation-config.ts";
 import { notifyScopeWarning } from "./model-scope.ts";
 import { admitModelSelection, type ModelSelection, selectModel } from "./model-selection.ts";
-import type { OverrideClaim } from "./override-policy.ts";
+import { type OverrideClaim, type OverrideRequest, overrideFields } from "./override-policy.ts";
 import {
 	type AdmissionOptions,
 	checkAdmission,
@@ -49,18 +49,6 @@ export type ScheduleChangeEvent =
 	| { type: "fired"; jobId: string; agentId: string; name: string }
 	| { type: "error"; jobId: string; error: string };
 
-/** A launch argument that needs owner approval when the caller passes it explicitly. */
-export type OverrideField = "model" | "thinking";
-
-/** A persisted job plus the provenance of its stored `model` and `thinking`. Never carries authority. */
-export interface ScheduledDispatch extends ScheduledSubagent {
-	/**
-	 * The fields the caller passed explicitly; any other stored value is a captured
-	 * configured one. Absent on jobs written before provenance was recorded.
-	 */
-	overrideFields?: OverrideField[];
-}
-
 /** The approved call, held in memory beside its claim so a later edit of the job is refused. */
 interface HeldClaim {
 	claim: OverrideClaim;
@@ -68,7 +56,7 @@ interface HeldClaim {
 }
 
 /** The fields of a job an approval covers: everything that reaches the launch, but not its start time. */
-function approvedCall(job: ScheduledDispatch): string {
+function approvedCall(job: ScheduledSubagent): string {
 	return JSON.stringify([
 		job.scheduleType,
 		job.subagent_type,
@@ -82,10 +70,12 @@ function approvedCall(job: ScheduledDispatch): string {
 	]);
 }
 
-/** Stable refusal for an explicit field that has no usable approval. */
-function overrideRefusal(fields: readonly OverrideField[]): string {
-	const names = fields.map((field) => `\`${field}\``).join(" and ");
-	return `Scheduled override refused: no usable approval for ${names} (never granted, spent, changed or lost on restart). The agent was not started. Schedule a new one-shot without ${names}, or request approval again.`;
+/** The request a stored job makes for `fields`, for the policy's refusal. */
+function requestOf(job: ScheduledSubagent, fields: readonly ("model" | "thinking")[]): OverrideRequest {
+	return {
+		model: fields.includes("model") ? job.model : undefined,
+		thinking: fields.includes("thinking") ? job.thinking : undefined,
+	};
 }
 
 /** Params accepted at job creation — ID, timestamps, and state are derived. */
@@ -98,7 +88,7 @@ export interface NewJobInput {
 	model?: string;
 	thinking?: ThinkingLevel;
 	/** The explicitly passed fields; omitted counts every supplied `model`/`thinking` as explicit. */
-	overrideFields?: readonly OverrideField[];
+	overrideFields?: readonly ("model" | "thinking")[];
 	max_turns?: number;
 	isolated?: boolean;
 	isolation?: IsolationMode;
@@ -330,7 +320,7 @@ export class SubagentScheduler {
 	 * Build a `ScheduledSubagent` from user input. Validates the schedule
 	 * format and tags `scheduleType`. Throws on invalid input.
 	 */
-	buildJob(input: NewJobInput): ScheduledDispatch {
+	buildJob(input: NewJobInput): ScheduledSubagent {
 		const detected = SubagentScheduler.detectSchedule(input.schedule, this.clock.now());
 		return {
 			id: nanoid(10),
@@ -344,9 +334,7 @@ export class SubagentScheduler {
 			prompt: input.prompt,
 			model: input.model,
 			thinking: input.thinking,
-			overrideFields: input.overrideFields
-				? [...input.overrideFields]
-				: (["model", "thinking"] as const).filter((field) => input[field] !== undefined),
+			overrideFields: [...(input.overrideFields ?? overrideFields(input))],
 			max_turns: input.max_turns,
 			isolated: input.isolated,
 			isolation: input.isolation,
@@ -372,16 +360,20 @@ export class SubagentScheduler {
 		}
 		// Validate before reaping: a rejected add must not delete anything.
 		const job = this.buildJob(input);
-		const fields = job.overrideFields as OverrideField[];
-		if (fields.length > 0 && this.requireManager().overrides.enabled) {
-			if (job.scheduleType !== "once")
-				throw new Error("A recurring schedule cannot carry a one-off `model` or `thinking` override.");
-			if (!overrideClaim) throw new Error(overrideRefusal(fields));
+		const fields = job.overrideFields as ("model" | "thinking")[];
+		const { overrides } = this.requireManager();
+		if (fields.length > 0 && overrides.enabled) {
+			const refuse = (reason: string): Error =>
+				overrides.refuse(requestOf(job, fields), reason, "root", job.subagent_type);
+			if (job.scheduleType !== "once") throw refuse("a recurring schedule cannot carry a one-off override");
+			if (!overrideClaim) throw refuse("no approval for this scheduled call");
 		}
+		// Transfer the decision before any store write, never reusing the tool's claim.
+		const held = overrideClaim && overrides.defer(overrideClaim, job.prompt, requestOf(job, fields));
 		// A finished job only holds its name for display; the new job takes it over.
 		for (const old of sameName) this.removeJob(old.id);
 		store.add(job);
-		if (overrideClaim) this.claims.set(job.id, { claim: overrideClaim, call: approvedCall(job) });
+		if (held) this.claims.set(job.id, { claim: held, call: approvedCall(job) });
 		const initialTiming =
 			timing ??
 			(job.quotaParked ? { kind: "wait", waitMs: new Date(job.schedule).getTime() - this.clock.now() } : undefined);
@@ -762,6 +754,7 @@ export class SubagentScheduler {
 					homeDir: this.options.homeDir,
 					agentType: dispatch.type,
 					definitionModel: config?.model,
+					definitionThinking: config?.thinking,
 					agentLabel: config?.displayName,
 					paramModel: inputs.model,
 					parentModel: ctx.model,
@@ -790,21 +783,28 @@ export class SubagentScheduler {
 	 * The `model`, `thinking` and claim a fire may launch with. With override approval on,
 	 * only explicit fields are read from the file, so a captured or forged value falls back
 	 * to configuration. Throws when an explicit field, or one of unknown source, has no
-	 * approval for exactly this call.
+	 * approval for exactly this call; clearing fields on an approved job changes the call.
 	 */
-	private launchInputs(job: ScheduledDispatch): {
+	private launchInputs(job: ScheduledSubagent): {
 		model?: string;
 		thinking?: ThinkingLevel;
 		claim?: OverrideClaim;
 	} {
-		if (!this.requireManager().overrides.enabled) return { model: job.model, thinking: job.thinking };
-		const stored = (["model", "thinking"] as const).filter((field) => job[field] !== undefined);
-		const fields = job.overrideFields ?? stored;
-		if (fields.length === 0) return {};
+		const { overrides } = this.requireManager();
+		if (!overrides.enabled) return { model: job.model, thinking: job.thinking };
+		const fields = job.overrideFields ?? overrideFields(job);
 		const held = this.claims.get(job.id);
-		if (!held || held.call !== approvedCall(job)) throw new Error(overrideRefusal(fields));
+		if (!held && fields.length === 0) return {};
+		if (!held || held.call !== approvedCall(job)) {
+			throw overrides.refuse(
+				held?.claim.request ?? requestOf(job, fields),
+				"scheduled approval spent, changed or lost on restart",
+				"root",
+				job.subagent_type,
+			);
+		}
 		return {
-			model: fields.includes("model") ? job.model : undefined,
+			...requestOf(job, fields),
 			thinking: fields.includes("thinking") ? job.thinking : undefined,
 			claim: held.claim,
 		};
@@ -1006,7 +1006,14 @@ export class SubagentScheduler {
 			if (!dispatch.ok) throw new Error(dispatch.message);
 			const maxTurns = resolveTurnCap(job.max_turns, getAgentConfig(dispatch.type)?.maxTurns);
 			// Re-checked after any admission wait, then spent: one start, no refund.
-			const { thinking, claim } = this.launchInputs(job);
+			const inputs = this.launchInputs(job);
+			const { claim } = inputs;
+			// A protected fire reads only explicit values, so the definition's current level applies otherwise.
+			const thinking =
+				inputs.thinking ??
+				(manager.overrides.enabled
+					? (getAgentConfig(dispatch.type)?.thinking as ThinkingLevel | undefined)
+					: undefined);
 			this.claims.delete(id);
 			agentId = manager.spawn(pi, ctx, dispatch.type, job.prompt, {
 				description: job.description,

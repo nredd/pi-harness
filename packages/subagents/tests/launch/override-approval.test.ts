@@ -22,7 +22,11 @@ function setup(enabled = true) {
 	const manager = {
 		spawn: vi.fn().mockReturnValue("agent-1"),
 		awaitStartup: vi.fn().mockResolvedValue(undefined),
-		overrides: { enabled, approve: vi.fn().mockResolvedValue(claim) },
+		overrides: {
+			enabled,
+			approve: vi.fn().mockResolvedValue(claim),
+			refuse: vi.fn().mockReturnValue(new Error("Override refused.")),
+		},
 		warnedScopeMessages: new Set<string>(),
 	};
 	const launch = createTopLevelLaunch({
@@ -41,12 +45,18 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("synchronous top-level spawn", () => {
 	it.each([
-		["model", { model: "selection-test/explicit" }],
-		["thinkingLevel", { thinkingLevel: "off" }],
-		["a forged claim", { model, overrideClaim: claim }],
-	])("refuses %s while approval is required", (_name, options) => {
+		["model", { model: "selection-test/explicit" }, { model: "selection-test/explicit" }],
+		["thinkingLevel", { thinkingLevel: "off" }, { thinking: "off" }],
+		["a forged claim", { model, overrideClaim: claim }, { model: "selection-test/explicit" }],
+	])("refuses %s while approval is required", (_name, options, params) => {
 		const { manager, spawnTopLevel } = setup();
-		expect(() => spawnTopLevel(pi, ctx, "general-purpose", "x", options)).toThrow(/need the owner's approval/);
+		expect(() => spawnTopLevel(pi, ctx, "general-purpose", "x", options)).toThrow("Override refused.");
+		expect(manager.overrides.refuse).toHaveBeenCalledExactlyOnceWith(
+			params,
+			expect.stringContaining("subagents:rpc:spawn"),
+			"registry",
+			"general-purpose",
+		);
 		expect(manager.spawn).not.toHaveBeenCalled();
 	});
 
@@ -98,15 +108,15 @@ describe("awaitable top-level launch", () => {
 			options.thinkingLevel = "max";
 			return claim;
 		});
-		await launchTopLevel(pi, ctx, "general-purpose", "x", options, "registry");
+		await launchTopLevel(pi, ctx, "general-purpose", "x", options);
 		expect(spawned(manager).thinkingLevel).toBe("low");
 	});
 
 	it.each([
 		["a refusal", { thinkingLevel: "max" }, /denied/],
 		["an unresolved model", { model: "nope/missing" }, /not found/i],
-		["a malformed model", { model: 7 }, /Invalid `model`/],
-		["a malformed thinking level", { thinkingLevel: 7 }, /Invalid `thinkingLevel`/],
+		["a malformed model", { model: 7 }, /Cannot launch agent: invalid `model` override of type number/],
+		["a malformed thinking level", { thinkingLevel: 7 }, /invalid `thinkingLevel` override of type number/],
 	])("starts nothing on %s", async (_name, options, message) => {
 		const { manager, launchTopLevel } = setup();
 		manager.overrides.approve.mockRejectedValue(new Error("Override denied."));

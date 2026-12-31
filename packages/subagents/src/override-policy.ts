@@ -1,5 +1,7 @@
 /** One root UI decision per explicit dispatch. Never persist the capability or forward it to a child. */
+
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type Clock, realClock } from "./clock.ts";
 import { type ModelSelection, safeRef, selectionInputs, selectModel } from "./model-selection.ts";
 import type { AgentRecord } from "./types.ts";
 
@@ -21,10 +23,10 @@ function route(selection: ModelSelection): string {
 	]);
 }
 
-function refusal(request: OverrideRequest, reason: string): Error {
-	const fields = [request.model && "model", request.thinking !== undefined && "thinking"].filter(Boolean).join(" and ");
-	return new Error(
-		`Agent ${fields} override refused: ${reason}. Request fresh owner confirmation or start a new agent without model or thinking if normal routing is allowed. Otherwise keep the slot PENDING.`,
+/** Explicit inputs only: blank model names are unset; even thinking "off" is a request. */
+export function overrideFields(params: OverrideRequest) {
+	return (["model", "thinking"] as const).filter((field) =>
+		field === "model" ? params.model?.trim() : params.thinking != null,
 	);
 }
 
@@ -47,18 +49,22 @@ interface Dispatch {
 /** One instance per manager. Only the activation binds the UI, never an RPC or child context. */
 export class OverridePolicy {
 	private root?: ExtensionContext;
-	private pending?: AbortController;
+	private readonly pending = new Set<AbortController>();
+	private dialogs = Promise.resolve();
+	private readonly clock: Clock;
 	private claims = new WeakMap<OverrideClaim, Dispatch>();
 	private readonly history: string[] = [];
 
 	readonly enabled: boolean;
-	constructor(enabled = false) {
+	constructor(enabled = false, clock = realClock) {
+		this.clock = clock;
 		this.enabled = enabled;
 	}
 
 	/** A session change invalidates outstanding prompts and delayed claims. */
 	bind(ctx?: ExtensionContext): void {
-		this.pending?.abort();
+		for (const controller of this.pending) controller.abort();
+		this.history.length = 0;
 		this.claims = new WeakMap();
 		this.root = ctx;
 	}
@@ -66,6 +72,49 @@ export class OverridePolicy {
 	/** Bounded local audit, without assignments, grants or model objects. */
 	decisions(): readonly string[] {
 		return this.history.slice();
+	}
+
+	private record(request: OverrideRequest, outcome: string, caller: string, type: string, selection?: ModelSelection) {
+		const selected = selection?.model;
+		this.history.push(
+			JSON.stringify({
+				caller: safeRef(caller),
+				target: safeRef(type),
+				source: selection?.source,
+				model: safeRef(request.model),
+				thinking: safeRef(request.thinking),
+				effective: safeRef(selected && `${selected.provider}/${selected.id}`),
+				outcome,
+			}),
+		);
+		if (this.history.length > 64) this.history.shift();
+	}
+
+	/** Record fixed refusal reasons only, never an assignment, arbitrary exception or credential. */
+	refuse(request: OverrideRequest, reason: string, caller: string, type: string, selection?: ModelSelection): Error {
+		this.record(request, reason, caller, type, selection);
+		const fields = overrideFields(request).join(" and ") || "model or thinking";
+		return new Error(
+			`Agent ${fields} override refused: ${reason}. Request fresh owner confirmation or start a new agent without model or thinking if normal routing is allowed. Otherwise keep the slot PENDING.`,
+		);
+	}
+
+	/** Persisted jobs are no longer owned by the initiating tool call's abort signal. */
+	defer(claim: OverrideClaim, prompt: string, request: OverrideRequest): OverrideClaim {
+		const dispatch = this.claims.get(claim);
+		if (
+			!dispatch ||
+			dispatch.signal?.aborted ||
+			dispatch.prompt !== prompt ||
+			request.model !== claim.request.model ||
+			request.thinking !== claim.request.thinking
+		)
+			throw this.refuse(request, "missing, changed or spent confirmation", "schedule", "unknown");
+		this.claims.delete(claim);
+		delete dispatch.signal;
+		const held = Object.freeze({ request: claim.request });
+		this.claims.set(held, dispatch);
+		return held;
 	}
 
 	/** Request confirmation after selection but before any admission or scheduling side effects. */
@@ -76,34 +125,18 @@ export class OverridePolicy {
 		params: OverrideRequest,
 		selection: ModelSelection,
 		signal?: AbortSignal,
+		action: "launch" | "resume" | "reopen" = "launch",
 	): Promise<OverrideClaim | undefined> {
-		const model = params.model?.trim() ? params.model : undefined;
-		const thinking = params.thinking ?? undefined;
-		if (!this.enabled || (model === undefined && thinking === undefined)) return undefined;
-		const request = Object.freeze({ model, thinking });
+		const fields = overrideFields(params);
+		if (!this.enabled || !fields.length) return undefined;
+		const request = Object.freeze({
+			model: fields.includes("model") ? params.model : undefined,
+			thinking: params.thinking ?? undefined,
+		});
 		const root = this.root;
-		const selected = selection.model;
-		const effective = selected && `${selected.provider}/${selected.id}`;
-		const record = (outcome: string) => {
-			this.history.push(
-				JSON.stringify({
-					caller: safeRef(caller),
-					target: safeRef(type),
-					source: selection.source,
-					model: safeRef(model),
-					thinking: safeRef(thinking),
-					effective: safeRef(effective),
-					outcome,
-				}),
-			);
-			if (this.history.length > 64) this.history.shift();
-		};
-		const deny = (reason: string) => {
-			record(reason);
-			return refusal(request, reason);
-		};
+		const deny = (reason: string) => this.refuse(request, reason, caller, type, selection);
 		if (!root?.hasUI || root.mode === "print" || root.mode === "json") throw deny("no trusted root UI");
-		if (this.pending) throw deny("another confirmation is pending");
+		if (signal?.aborted) throw deny("cancelled");
 		const dispatch = {
 			root,
 			session: root.sessionManager.getSessionId(),
@@ -114,29 +147,51 @@ export class OverridePolicy {
 			signal,
 		};
 		const controller = new AbortController();
-		this.pending = controller;
+		this.pending.add(controller);
 		const cancel = () => controller.abort();
-		const timer = setTimeout(cancel, 60_000);
+		const timer = this.clock.setTimeout(cancel, 60_000);
 		signal?.addEventListener("abort", cancel, { once: true });
+		const aborted = new Promise<undefined>((resolve) =>
+			controller.signal.addEventListener("abort", () => resolve(undefined), { once: true }),
+		);
+		// Serialize dialogs, not launches. A cancelled waiter must not let its
+		// successor overtake a dialog still on screen.
+		const ahead = this.dialogs;
+		let release!: () => void;
+		const done = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		this.dialogs = ahead.then(() => done);
 		try {
-			if (signal?.aborted) throw deny("cancelled");
-			const title = `Agent override (one dispatch)\n${JSON.stringify({ caller, target: type, model: model ?? null, thinking: thinking ?? null, route: selection.tierBinding ?? effective, assignment: prompt })}`;
+			await Promise.race([ahead, aborted]);
+			if (controller.signal.aborted) throw deny("cancelled while waiting");
+			const selected = selection.model;
+			const title = `Agent override (one ${action})\n${JSON.stringify({
+				caller,
+				target: type,
+				...(action === "reopen"
+					? { previousOverride: request, reopen: "configured route, not the previous override" }
+					: { model: request.model ?? null, thinking: request.thinking ?? null }),
+				route: selection.tierBinding ?? (selected && `${selected.provider}/${selected.id}`) ?? "session default",
+				assignment: prompt,
+			})}`;
 			const answer = await Promise.race([
-				new Promise<undefined>((resolve) =>
-					controller.signal.addEventListener("abort", () => resolve(undefined), { once: true }),
-				),
-				root.ui.select(title, ["Deny", "Approve once"], { signal: controller.signal }).catch(() => undefined),
+				aborted,
+				Promise.resolve()
+					.then(() => root.ui.select(title, ["Deny", "Approve once"], { signal: controller.signal }))
+					.catch(() => undefined),
 			]);
 			if (answer !== "Approve once" || controller.signal.aborted) throw deny("denied, cancelled or timed out");
 			const claim = Object.freeze({ request });
 			this.claims.set(claim, dispatch);
 			this.validate(claim, type, prompt, selection);
-			record("approved once");
+			this.record(request, "approved once", caller, type, selection);
 			return claim;
 		} finally {
-			clearTimeout(timer);
+			timer.cancel();
 			signal?.removeEventListener("abort", cancel);
-			this.pending = undefined;
+			this.pending.delete(controller);
+			release();
 		}
 	}
 
@@ -152,7 +207,13 @@ export class OverridePolicy {
 			dispatch.prompt !== prompt ||
 			!currentRoute(selection, dispatch.route)
 		) {
-			throw refusal(claim.request, "missing, spent or stale confirmation");
+			throw this.refuse(
+				claim.request,
+				"missing, spent or stale confirmation",
+				dispatch?.caller ?? "unknown",
+				type,
+				selection,
+			);
 		}
 		return dispatch;
 	}
@@ -172,14 +233,14 @@ export class OverridePolicy {
 			(claim.request.thinking !== undefined && claim.request.thinking !== thinking) ||
 			(parent ?? "root") !== (dispatch.caller === "rpc" ? "root" : dispatch.caller)
 		)
-			throw refusal(claim.request, "changed dispatch");
+			throw this.refuse(claim.request, "changed dispatch", dispatch.caller, type, selection);
 		return () => {
 			if (
 				dispatch.root !== this.root ||
 				dispatch.session !== dispatch.root.sessionManager.getSessionId() ||
 				!currentRoute(selection, dispatch.route)
 			)
-				throw refusal(claim.request, "stale queued dispatch");
+				throw this.refuse(claim.request, "stale queued dispatch", dispatch.caller, type, selection);
 		};
 	}
 
@@ -189,9 +250,11 @@ export class OverridePolicy {
 		prompt: string,
 		caller: string,
 		signal?: AbortSignal,
+		action: "resume" | "reopen" = "resume",
 	): Promise<void> {
 		if (!this.enabled || !record.overrideRequest) return;
-		if (!record.modelSelection) throw refusal(record.overrideRequest, "saved route unavailable");
+		if (!record.modelSelection)
+			throw this.refuse(record.overrideRequest, "saved route unavailable", caller, record.type);
 		const claim = await this.approve(
 			caller,
 			record.type,
@@ -199,8 +262,9 @@ export class OverridePolicy {
 			record.overrideRequest,
 			record.modelSelection,
 			signal,
+			action,
 		);
-		if (!claim) throw refusal({ model: "unknown", thinking: "unknown" }, "damaged saved request");
+		if (!claim) throw this.refuse(record.overrideRequest, "damaged saved request", caller, record.type);
 		this.claims.delete(claim);
 	}
 }

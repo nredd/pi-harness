@@ -212,7 +212,7 @@ import {
 	streamToOutputFile,
 	writeInitialEntry,
 } from "./output-file.ts";
-import { type OverrideClaim, OverridePolicy } from "./override-policy.ts";
+import { type OverrideClaim, OverridePolicy, overrideFields } from "./override-policy.ts";
 import {
 	getPackageAgentsGate,
 	invalidatePackageCache,
@@ -1591,7 +1591,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				messageRef: message,
 			});
 		},
-		new OverridePolicy(bootSettings.requireOverrideApproval),
+		new OverridePolicy(bootSettings.requireOverrideApproval, clock),
 	);
 
 	// Per-session dedup for `scopeWarning` toasts across top-level Agent calls, manager spawns, and scheduled fires.
@@ -2835,8 +2835,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const modelParamDescription = (): string => {
 		const tiers = tierGuidance();
 		return tiers
-			? `Optional model override. ${tiers} "provider/modelId" is also accepted. Explicit values win over agentModels and the agent definition.`
-			: 'Optional model override. Accepts a configured tier (e.g. "@cheap"), "provider/modelId", or fuzzy name (e.g. "haiku"). Explicit values win over agentModels and the agent definition.';
+			? `Optional model override. ${tiers} "provider/modelId" is also accepted. Explicit values win over agentModels and the agent definition. Omit by default; may require owner approval.`
+			: 'Optional model override. Accepts a configured tier (e.g. "@cheap"), "provider/modelId", or fuzzy name (e.g. "haiku"). Explicit values win over agentModels and the agent definition. Omit by default; may require owner approval.';
 	};
 
 	// Compact Agent tool description (#91, `toolDescriptionMode: "compact"`) —
@@ -2850,9 +2850,10 @@ Custom agents: .pi/agents/<name>.md (project) or ${getAgentDir()}/agents/<name>.
 Notes:
 - description: 3-5 words (shown in UI). Prompts must be self-contained — the agent has not seen this conversation.
 - Parallel work: one message, multiple Agent calls — they run concurrently.
-- Subagents run in the background by default; you'll be notified when one completes. Pass run_in_background: false only when your very next action depends on the result and nothing else could usefully happen while it runs. Never fabricate or predict a pending agent's results — if the user asks before the notification arrives, say it's still running.
-- The result is not shown to the user — summarize it for them. Verify an agent's claimed code changes before reporting work done.
-- resume continues a previous agent by ID; steer_subagent messages one, steering it mid-run or resuming it once finished.${isolationCompactGuideline}`;
+- Subagents run in the background by default; you'll be notified when one completes. Pass run_in_background: false only when your very next action depends on the result and nothing else could usefully happen while it runs. Never guess a pending agent's results; say it's still running.
+- The user doesn't see results, so summarize them. Verify an agent's claimed code changes before reporting work done.
+- resume continues a previous agent by ID; steer_subagent messages one, steering it mid-run or resuming it once finished.
+- Omit model and thinking by default; an override can require owner approval.${isolationCompactGuideline}`;
 
 	const fullAgentToolDescription =
 		() => `Launch a new agent to handle complex, multi-step tasks autonomously. Each agent type has specific capabilities and tools available to it.
@@ -2989,7 +2990,7 @@ Terse command-style prompts produce shallow, generic work.
 			),
 			thinking: Type.Optional(
 				Type.String({
-					description: `Thinking level: ${THINKING_LEVELS.join(", ")}. Overrides agent default.`,
+					description: `Thinking level: ${THINKING_LEVELS.join(", ")}. Overrides agent default. Omit by default; may require owner approval.`,
 				}),
 			),
 			max_turns: Type.Optional(
@@ -3228,6 +3229,7 @@ Terse command-style prompts produce shallow, generic work.
 						homeDir: options.homeDir,
 						agentType: subagentType,
 						definitionModel: customConfig?.model,
+						definitionThinking: customConfig?.thinking,
 						paramModel: params.model,
 						parentModel: ctx.model,
 						registry: ctx.modelRegistry,
@@ -3236,7 +3238,8 @@ Terse command-style prompts produce shallow, generic work.
 					});
 			if (typeof selection === "string") return { ...textResult(selection), isError: true };
 			let overrideClaim: OverrideClaim | undefined;
-			if (selection && manager.overrides.enabled) {
+			const explicit = overrideFields(params);
+			if (selection && manager.overrides.enabled && !params.schedule && explicit.length) {
 				try {
 					overrideClaim = await manager.overrides.approve(
 						"root",
@@ -3250,9 +3253,7 @@ Terse command-style prompts produce shallow, generic work.
 					return errorResult(errorMessage(err));
 				}
 			}
-			const overrideFields = (["model", "thinking"] as const).filter((field) =>
-				field === "model" ? params.model?.trim() : params.thinking != null,
-			);
+
 			const tierBlock =
 				selection?.tierBinding && !params.schedule
 					? await admitModelSelection(selection, ctx.modelRegistry, pi.events)
@@ -3416,6 +3417,24 @@ Terse command-style prompts produce shallow, generic work.
 				}
 				if (planningNow(pi.events)) return rejectedResult(PLAN_SCHEDULE_REFUSAL);
 				try {
+					if (manager.overrides.enabled && explicit.length) {
+						if (SubagentScheduler.detectSchedule(params.schedule as string, clock.now()).type !== "once")
+							throw manager.overrides.refuse(
+								params,
+								"recurring schedule requires configured routing",
+								"root",
+								subagentType,
+								selection,
+							);
+						overrideClaim = await manager.overrides.approve(
+							"root",
+							subagentType,
+							params.prompt,
+							params,
+							selection!,
+							signal,
+						);
+					}
 					const job = scheduler.addJob(
 						{
 							name: params.description as string,
@@ -3430,7 +3449,7 @@ Terse command-style prompts produce shallow, generic work.
 							max_turns: params.max_turns,
 							isolated: isolated,
 							isolation: isolation,
-							overrideFields,
+							overrideFields: explicit,
 						},
 						undefined,
 						overrideClaim,
@@ -3745,7 +3764,7 @@ Terse command-style prompts produce shallow, generic work.
 						isolated,
 						isolation,
 						quotaParked: true,
-						overrideFields,
+						overrideFields: explicit,
 					},
 					{ kind: "wait", waitMs: plan.waitMs },
 					overrideClaim,
@@ -5302,9 +5321,13 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	}
 
 	/** Explicit inspection output only: headless hosts have no notification UI. */
-	function presentRoster(ctx: ExtensionCommandContext, content: string, level: "info" | "error") {
+	function presentRoster(
+		ctx: ExtensionCommandContext,
+		content: string,
+		level: "info" | "error",
+		title = "Agent roster",
+	) {
 		if (ctx.hasUI) {
-			const title = "Agent roster";
 			if (openInspector(pi, ctx, { title, body: content, copyText: content })) return;
 			if (ctx.mode === "tui" && (level === "info" || content.includes("\n")))
 				void ctx.ui.editor(`${title} (inspector unavailable)`, content);
@@ -5371,6 +5394,15 @@ Write the file using the write tool. Only write the file, nothing else.`;
 		description: "Manage agents (propose-tiers to preview or apply-tiers to confirm and save modelTiers)",
 		handler: async (args, ctx) => {
 			const action = args.trim();
+			if (action === "overrides") {
+				presentRoster(
+					ctx,
+					manager.overrides.decisions().join("\n") || "No override decisions.",
+					"info",
+					"Agent override decisions",
+				);
+				return;
+			}
 			if (action === "propose-tiers" || action === "apply-tiers") {
 				await presentTierProposal(ctx, action === "apply-tiers");
 				return;

@@ -8,13 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentManager } from "../src/agent-manager.ts";
 import { registerAgents } from "../src/agent-types.ts";
 import type { OverrideClaim } from "../src/override-policy.ts";
-import {
-	type NewJobInput,
-	type ScheduleChangeEvent,
-	type ScheduledDispatch,
-	SubagentScheduler,
-} from "../src/schedule.ts";
+import { type NewJobInput, type ScheduleChangeEvent, SubagentScheduler } from "../src/schedule.ts";
 import { ScheduleStore } from "../src/schedule-store.ts";
+import type { ScheduledSubagent } from "../src/types.ts";
 
 const model = { provider: "fixture", id: "model", name: "Model" };
 const registry = {
@@ -22,7 +18,7 @@ const registry = {
 	getAll: () => [model],
 	getAvailable: () => [model],
 };
-const claim = {} as OverrideClaim;
+const claim = { request: { model: "fixture/model", thinking: "max" } } as OverrideClaim;
 const DAY = 86_400_000;
 
 let dir: string;
@@ -41,7 +37,9 @@ function setup(enabled = true, file = "schedules.json", clock = new FakeClock())
 	const events: ScheduleChangeEvent[] = [];
 	const spawn = vi.fn((..._args: Parameters<AgentManager["spawn"]>) => "agent");
 	const validate = vi.fn();
-	const overrides = { enabled, validate };
+	const defer = vi.fn((value: OverrideClaim) => value);
+	const refuse = vi.fn((_params: unknown, reason: string) => new Error(`override refused: ${reason}`));
+	const overrides = { enabled, validate, defer, refuse };
 	const manager = {
 		spawn,
 		overrides,
@@ -58,8 +56,8 @@ function setup(enabled = true, file = "schedules.json", clock = new FakeClock())
 	const store = new ScheduleStore(path);
 	scheduler.start(pi, ctx, manager, store);
 	const errors = () => events.flatMap((event) => (event.type === "error" ? [event.error] : []));
-	const stored = (id: string) => new ScheduleStore(path).get(id) as ScheduledDispatch;
-	return { scheduler, clock, spawn, validate, overrides, errors, stored, path, store };
+	const stored = (id: string) => new ScheduleStore(path).get(id) as ScheduledSubagent;
+	return { scheduler, clock, spawn, validate, defer, refuse, overrides, errors, stored, path, store };
 }
 
 function job(extra: Partial<NewJobInput> = {}): NewJobInput {
@@ -77,24 +75,34 @@ const explicit = { model: "fixture/model", thinking: "max" as const };
 
 describe("scheduled override approval", () => {
 	it("refuses an unapproved or recurring explicit field before any write", () => {
-		const { scheduler } = setup();
-		expect(() => scheduler.addJob(job(explicit))).toThrow(/no usable approval for `model` and `thinking`/);
-		expect(() => scheduler.addJob(job({ thinking: "low" }))).toThrow(/approval for `thinking` \(/);
+		const { scheduler, refuse, defer } = setup();
+		expect(() => scheduler.addJob(job(explicit))).toThrow(/override refused: no approval/);
+		expect(refuse).toHaveBeenLastCalledWith(explicit, expect.any(String), "root", "general-purpose");
+		expect(() => scheduler.addJob(job({ thinking: "low" }))).toThrow(/no approval/);
+		expect(refuse).toHaveBeenLastCalledWith(
+			{ model: undefined, thinking: "low" },
+			expect.any(String),
+			"root",
+			"general-purpose",
+		);
 		expect(() => scheduler.addJob(job({ ...explicit, schedule: "5m" }), undefined, claim)).toThrow(/recurring/);
 		expect(scheduler.list()).toEqual([]);
+		expect(defer).not.toHaveBeenCalled();
 	});
 
 	it("starts an approved one-shot once with its claim, never writing the claim", async () => {
-		const { scheduler, clock, spawn, validate, stored, path } = setup();
-		const { id } = scheduler.addJob(job(explicit), undefined, { secret: "claim-marker" } as unknown as OverrideClaim);
+		const { scheduler, clock, spawn, validate, defer, stored, path } = setup();
+		const marked = { ...claim, secret: "claim-marker" } as OverrideClaim;
+		const { id } = scheduler.addJob(job(explicit), undefined, marked);
+		expect(defer).toHaveBeenCalledExactlyOnceWith(marked, "work", explicit);
 		expect(stored(id).overrideFields).toEqual(["model", "thinking"]);
 		expect(readFileSync(path, "utf8")).not.toContain("claim-marker");
 		await clock.advance(60_000);
-		expect(validate).toHaveBeenCalledWith({ secret: "claim-marker" }, "general-purpose", "work", expect.anything());
+		expect(validate).toHaveBeenCalledWith(marked, "general-purpose", "work", expect.anything());
 		expect(spawn).toHaveBeenCalledOnce();
 		expect(spawn.mock.calls[0]?.[4]).toMatchObject({
 			thinkingLevel: "max",
-			overrideClaim: { secret: "claim-marker" },
+			overrideClaim: marked,
 			modelSelection: { source: "param" },
 		});
 
@@ -139,7 +147,7 @@ describe("scheduled override approval", () => {
 		else {
 			first.scheduler.stop();
 			if (kind === "unknown provenance") {
-				const data = JSON.parse(readFileSync(first.path, "utf8")) as { jobs: ScheduledDispatch[] };
+				const data = JSON.parse(readFileSync(first.path, "utf8")) as { jobs: ScheduledSubagent[] };
 				delete data.jobs[0]?.overrideFields;
 				writeFileSync(first.path, JSON.stringify(data));
 			}
@@ -147,7 +155,7 @@ describe("scheduled override approval", () => {
 		}
 		await run.clock.advance(60_000);
 		expect(run.spawn).not.toHaveBeenCalled();
-		expect(run.errors()).toEqual([expect.stringContaining("Scheduled override refused")]);
+		expect(run.errors()).toEqual([expect.stringContaining("override refused")]);
 		expect(run.stored(id)).toMatchObject({ enabled: false, lastStatus: "error" });
 	});
 
@@ -155,7 +163,7 @@ describe("scheduled override approval", () => {
 		const first = setup();
 		first.scheduler.addJob(job());
 		first.scheduler.stop();
-		const data = JSON.parse(readFileSync(first.path, "utf8")) as { jobs: ScheduledDispatch[] };
+		const data = JSON.parse(readFileSync(first.path, "utf8")) as { jobs: ScheduledSubagent[] };
 		delete data.jobs[0]?.overrideFields;
 		writeFileSync(first.path, JSON.stringify(data));
 		const second = setup(true, "schedules.json", first.clock);
@@ -174,18 +182,39 @@ describe("scheduled override approval", () => {
 		expect(errors()).toEqual(["stale approval"]);
 	});
 
-	it.each(["removed", "expired", "failed start"])("forgets the claim of a %s job", async (kind) => {
-		const { scheduler, clock, spawn, errors } = setup();
-		const { id } = scheduler.addJob(job(explicit), undefined, claim);
-		if (kind === "removed") expect(scheduler.removeJob(id)).toBe(true);
-		else if (kind === "expired") scheduler.updateJob(id, { until: new Date(clock.now()).toISOString() });
-		else
+	it.each(["removed", "expired", "failed start"])("never reuses the approval of a %s job", async (kind) => {
+		const { scheduler, store, clock, spawn, errors } = setup();
+		const added = scheduler.addJob(job(explicit), undefined, claim);
+		const { id } = added;
+		if (kind === "removed") {
+			expect(scheduler.removeJob(id)).toBe(true);
+			store.add(added);
+		} else if (kind === "expired") scheduler.updateJob(id, { until: new Date(clock.now()).toISOString() });
+		else {
 			spawn.mockImplementationOnce(() => {
 				throw new Error("start failed");
 			});
+			await clock.advance(60_000);
+		}
+		spawn.mockClear();
+		scheduler.updateJob(id, {
+			enabled: true,
+			until: undefined,
+			schedule: new Date(clock.now() + 60_000).toISOString(),
+		});
 		await clock.advance(60_000);
-		expect((scheduler as unknown as { claims: Map<string, unknown> }).claims.size).toBe(0);
-		expect(errors()).toEqual(kind === "failed start" ? ["start failed"] : []);
+		expect(spawn).not.toHaveBeenCalled();
+		expect(errors().at(-1)).toContain("override refused");
+	});
+
+	it("refuses an approved job whose fields were cleared", async () => {
+		const { scheduler, clock, spawn, refuse, errors } = setup();
+		const { id } = scheduler.addJob(job(explicit), undefined, claim);
+		scheduler.updateJob(id, { overrideFields: [], model: undefined, thinking: undefined });
+		await clock.advance(60_000);
+		expect(spawn).not.toHaveBeenCalled();
+		expect(errors()).toEqual([expect.stringContaining("override refused")]);
+		expect(refuse).toHaveBeenLastCalledWith(claim.request, expect.any(String), "root", "general-purpose");
 	});
 
 	it("keeps the stored values and behaviour when approval is off, and refuses them once it is on", async () => {
@@ -199,6 +228,6 @@ describe("scheduled override approval", () => {
 		off.overrides.enabled = true;
 		await off.clock.advance(300_000);
 		expect(off.spawn).toHaveBeenCalledOnce();
-		expect(off.errors()).toEqual([expect.stringContaining("Scheduled override refused")]);
+		expect(off.errors()).toEqual([expect.stringContaining("override refused")]);
 	});
 });

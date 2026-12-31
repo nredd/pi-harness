@@ -113,6 +113,8 @@ describe("toolDescriptionMode", () => {
 			'isolation: "worktree"',
 			".pi/agents/",
 			"self-contained",
+			"Omit model and thinking by default",
+			"owner approval",
 		]) {
 			expect(desc).toContain(contract);
 		}
@@ -182,8 +184,16 @@ describe("toolDescriptionMode", () => {
 		expect(tool.description).not.toContain("Configured tiers:");
 		expect(tool.description).toContain('a fuzzy tool-call input (e.g. "haiku")');
 		expect(tool.parameters.properties.model.description).toBe(
-			'Optional model override. Accepts a configured tier (e.g. "@cheap"), "provider/modelId", or fuzzy name (e.g. "haiku"). Explicit values win over agentModels and the agent definition.',
+			'Optional model override. Accepts a configured tier (e.g. "@cheap"), "provider/modelId", or fuzzy name (e.g. "haiku"). Explicit values win over agentModels and the agent definition. Omit by default; may require owner approval.',
 		);
+	});
+
+	it("tells the model to omit model and thinking, and that an override can need approval", () => {
+		const tool = setup().get("Agent");
+		expect(tool.description).toContain("Omit model and thinking for configured routing");
+		for (const name of ["model", "thinking"]) {
+			expect(tool.parameters.properties[name].description).toContain("Omit by default; may require owner approval.");
+		}
 	});
 
 	it("every strategy param carries a real description of its own", () => {

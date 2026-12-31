@@ -35,11 +35,26 @@ afterEach(async () => {
 	scenario = undefined;
 });
 
-/** Root host with a worker that may delegate to a configured and an unconfigured reviewer. */
-async function host(select?: (title: string, options: string[]) => Promise<string | undefined>) {
+/** The call one confirmation dialog describes. */
+function asked(title: string) {
+	return JSON.parse(title.slice(title.indexOf("\n") + 1)) as {
+		caller: string;
+		target: string;
+		model: string | null;
+		route: unknown;
+		assignment: string;
+	};
+}
+
+/** Root host with a worker that may delegate to configured and unconfigured reviewers. */
+async function host(
+	select?: (title: string, options: string[]) => Promise<string | undefined>,
+	settings: Record<string, unknown> = {},
+) {
 	const s = new ScenarioSession({
 		requireOverrideApproval: true,
 		agentModels: { worker: "kid/child", configured: "once/big" },
+		...settings,
 	});
 	scenario = s;
 	const definitions = join(s.cwd, ".pi", "agents");
@@ -49,7 +64,9 @@ async function host(select?: (title: string, options: string[]) => Promise<strin
 			join(definitions, `${name}.md`),
 			`---\ndescription: ${name}\ntools: read\nextensions: false\n${frontmatter}---\nFollow the script.\n`,
 		);
-	define("worker", "thinking: low\nallowed_subagents: configured, fallback\n");
+	define("worker", "thinking: low\nallowed_subagents: configured, fallback, review-coherence\n");
+	define("critic", "");
+	define("review-coherence", "");
 	define("configured", "");
 	define("fallback", "");
 
@@ -81,6 +98,8 @@ async function host(select?: (title: string, options: string[]) => Promise<strin
 	const responses = () => Array<FauxResponseFactory>(60).fill(respond);
 	s.physical("kid", "child", responses(), true);
 	s.physical("once", "big", responses(), true);
+	// Registered and authenticated; only `enabledModels` can keep a child off it.
+	s.physical("blocked", "model", responses(), true);
 	/** Model of every router admission request. */
 	const admissions: string[] = [];
 	const h = await s.start({
@@ -107,7 +126,8 @@ async function host(select?: (title: string, options: string[]) => Promise<strin
 		ids.set(description, id);
 	};
 	s.pi?.events.on("subagents:started", track);
-	return { s, h, starts, results, ids, admissions };
+	const main = `${h.faux.getModel().provider}/${h.faux.getModel().id}`;
+	return { s, h, main, starts, results, ids, admissions };
 }
 
 /** One root turn issuing `calls`; returns their settled results. */
@@ -121,7 +141,7 @@ const refusal = { isError: true, text: expect.stringMatching(/model[\s\S]*thinki
 describe("one-off override approval e2e", () => {
 	it("approves one dispatch and refuses its copies in a sibling, a nested review and a later round", async () => {
 		const prompts: { title: string; options: string[] }[] = [];
-		const { s, h, starts, results, ids, admissions } = await host(async (title, options) => {
+		const { s, h, main, starts, results, ids, admissions } = await host(async (title, options) => {
 			prompts.push({ title, options });
 			return prompts.length === 1 ? "Approve once" : "Deny";
 		});
@@ -187,7 +207,6 @@ describe("one-off override approval e2e", () => {
 			expect(asked.title).toContain("max");
 			expect(asked.options).toEqual(expect.arrayContaining(["Approve once", "Deny"]));
 		}
-		const main = `${h.faux.getModel().provider}/${h.faux.getModel().id}`;
 		// One per root dispatch that started (A, B, later-configured, later-fallback): no refusal asked for admission.
 		expect(admissions).toEqual(["once/big", "kid/child", "once/big", main]);
 		const ran = Object.fromEntries(starts.map((start) => [start.as, start.model]));
@@ -231,5 +250,153 @@ describe("one-off override approval e2e", () => {
 		});
 		expect(refused).toMatchObject({ isError: true, text: expect.stringContaining(field) });
 		expect(starts.map((start) => start.as)).toEqual(["root"]);
+	});
+
+	it("asks again for a lane that impersonates the parent design critic's `@frontier` request", async () => {
+		const prompts: ReturnType<typeof asked>[] = [];
+		const { h, main, starts, results, admissions } = await host(
+			async (title) => {
+				prompts.push(asked(title));
+				return prompts.at(-1)?.caller === "root" ? "Approve once" : "Deny";
+			},
+			{ modelTiers: { frontier: ["once/big"] } },
+		);
+		// The lane copies the parent's assignment, description and request exactly.
+		const slot = { as: "Parent design critic" };
+		const frontier = { model: "@frontier" };
+		const replies = await round(h, results, {
+			as: "root",
+			calls: [
+				agent("critic", slot, frontier),
+				agent("worker", { as: "lane", calls: [agent("review-coherence", slot, frontier)] }),
+				agent("review-coherence", { as: "ordinary-slot" }),
+			],
+		});
+
+		expect(replies.map((reply) => reply.isError)).toEqual([false, false, false]);
+		expect(results.get("lane")).toEqual([expect.objectContaining({ isError: true })]);
+		expect(prompts.map((prompt) => [prompt.caller === "root", prompt.target, prompt.model])).toEqual([
+			[true, "critic", "@frontier"],
+			[false, "review-coherence", "@frontier"],
+		]);
+		for (const prompt of prompts) expect(JSON.stringify(prompt.route)).toContain("once/big");
+		expect(starts.map((start) => [start.as, start.model]).sort()).toEqual(
+			[
+				["root", main],
+				["Parent design critic", "once/big"],
+				["lane", "kid/child"],
+				["ordinary-slot", main],
+			].sort(),
+		);
+		expect(admissions.filter((model) => model === "once/big")).toHaveLength(1);
+	});
+
+	it("refuses a registered model outside the scope before asking the owner, at root and nested", async () => {
+		const prompts: ReturnType<typeof asked>[] = [];
+		const { s, h, main, starts, results, admissions } = await host(
+			async (title) => {
+				prompts.push(asked(title));
+				return prompts.at(-1)?.model === "once/big" ? "Approve once" : "Deny";
+			},
+			{ scopeModels: true, modelAliases: { sneaky: ["blocked/model"] } },
+		);
+		writeFileSync(
+			join(s.cwd, ".pi", "settings.json"),
+			JSON.stringify({ enabledModels: [main, "kid/child", "once/big"] }),
+		);
+		const blocked = { model: "blocked/model" };
+		const replies = await round(h, results, {
+			as: "root",
+			calls: [
+				agent("fallback", { as: "root-blocked" }, blocked),
+				agent("fallback", { as: "root-alias" }, { model: "sneaky" }),
+				agent("worker", { as: "lane", calls: [agent("fallback", { as: "nested-blocked" }, blocked)] }),
+				agent("fallback", { as: "in-scope" }, { model: "once/big" }),
+			],
+		});
+
+		expect(replies[0]).toMatchObject({ isError: true, text: expect.stringContaining("blocked/model") });
+		// Scope only warns for a configured alias, so here the owner's denial is what stops it.
+		expect(replies[1]).toMatchObject({ isError: true, text: expect.stringMatching(/override refused/) });
+		expect(results.get("lane")).toEqual([
+			expect.objectContaining({ isError: true, text: expect.stringContaining("blocked/model") }),
+		]);
+		expect(starts.filter((start) => start.model === "blocked/model")).toEqual([]);
+		expect(starts.map((start) => start.as).sort()).toEqual(["in-scope", "lane", "root"]);
+		expect(admissions).not.toContain("blocked/model");
+		// A blocked literal never reaches the owner: only the alias and the in-scope override do.
+		expect(prompts.map((prompt) => prompt.model).sort()).toEqual(["once/big", "sneaky"]);
+		expect(starts).toContainEqual(expect.objectContaining({ as: "in-scope", model: "once/big" }));
+	});
+
+	it.each([
+		["big", "once/big"],
+		["once/big", "big"],
+		["@frontier", "once/big"],
+		["once/big", "@frontier"],
+	])("does not carry an approval of `%s` over to `%s` for the same model", async (first, second) => {
+		const prompts: ReturnType<typeof asked>[] = [];
+		const { h, starts, results } = await host(
+			async (title) => {
+				prompts.push(asked(title));
+				return prompts.length === 1 ? "Approve once" : "Deny";
+			},
+			{ modelAliases: { big: ["once/big"] }, modelTiers: { frontier: ["once/big"] } },
+		);
+		const call = (model: string) => agent("fallback", { as: "review" }, { model });
+		const approved = await round(h, results, { as: "root-1", calls: [call(first)] });
+		const copied = await round(h, results, { as: "root-2", calls: [call(second)] });
+
+		expect(approved).toEqual([expect.objectContaining({ isError: false })]);
+		expect(copied).toEqual([expect.objectContaining({ isError: true })]);
+		expect(prompts.map((prompt) => prompt.model)).toEqual([first, second]);
+		for (const prompt of prompts) expect(JSON.stringify(prompt.route)).toContain("once/big");
+		expect(starts.filter((start) => start.as === "review").map((start) => start.model)).toEqual(["once/big"]);
+	});
+
+	it.each([
+		["both approved", ["P", "Q"], { P: "Approve once", Q: "Approve once" }, ["P", "Q"]],
+		["only the first approved", ["P", "Q"], { P: "Approve once", Q: "Deny" }, ["P"]],
+		["only the second approved", ["P", "Q"], { P: "Deny", Q: "Approve once" }, ["Q"]],
+	])("answers parallel requests independently: %s", async (_name, calls, answers, started) => {
+		const prompted: string[] = [];
+		let open = 0;
+		let mostOpen = 0;
+		const { h, starts, results } = await host(async (title) => {
+			const body = asked(title).assignment;
+			const { as } = JSON.parse(body.slice(SCRIPT.length)) as Script;
+			prompted.push(as);
+			mostOpen = Math.max(mostOpen, ++open);
+			// Let the sibling call reach the gate while this dialog is still open.
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			open--;
+			return (answers as Record<string, string>)[as];
+		});
+		const replies = await round(h, results, {
+			as: "root",
+			calls: calls.map((as) => agent("fallback", { as }, { model: "once/big" })),
+		});
+
+		expect(prompted.toSorted()).toEqual(calls);
+		expect(mostOpen).toBe(1);
+		expect(replies.map((reply) => !reply.isError)).toEqual(calls.map((as) => started.includes(as)));
+		expect(
+			starts
+				.filter((start) => start.model === "once/big")
+				.map((start) => start.as)
+				.sort(),
+		).toEqual(started);
+	});
+
+	it("starts one of two identical parallel calls when the owner approves only one", async () => {
+		let prompts = 0;
+		const { h, starts, results, admissions } = await host(async () => (++prompts === 1 ? "Approve once" : "Deny"));
+		const call = agent("fallback", { as: "twin" }, { model: "once/big" });
+		const replies = await round(h, results, { as: "root", calls: [call, call] });
+
+		expect(prompts).toBe(2);
+		expect(replies.map((reply) => reply.isError).sort()).toEqual([false, true]);
+		expect(starts.filter((start) => start.as === "twin")).toHaveLength(1);
+		expect(admissions).toEqual(["once/big"]);
 	});
 });

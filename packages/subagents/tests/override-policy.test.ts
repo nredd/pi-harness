@@ -70,19 +70,24 @@ it("rejects changed effort, changed caller, cancellation and activation switch",
 	await expect(policy.approve(...call, controller.signal)).rejects.toThrow(/cancelled/);
 	const queued = policy.consume(await issue(), call[1], call[2], selected, "off");
 	const pending = await issue();
+	const waiting = policy.approve(...call);
 	policy.bind();
+	await expect(waiting).rejects.toThrow(/cancelled while waiting/);
 	expect(queued).toThrow(/stale/);
 	expect(() => policy.validate(pending, call[1], call[2], selected)).toThrow(/stale/);
 });
 
-it("times out a stalled UI, refuses racing copies, and ignores late answers", async () => {
+it("times out a stalled UI, cancels waiting requests, and ignores late answers", async () => {
 	vi.useFakeTimers();
 	const policy = new OverridePolicy(true);
 	const first = deferred<string>();
 	const next = deferred<string>();
 	policy.bind(root(vi.fn().mockReturnValueOnce(first.promise).mockReturnValue(next.promise)));
 	const timeout = expect(policy.approve(...call)).rejects.toThrow(/timed out/);
-	await expect(policy.approve(...call)).rejects.toThrow(/pending/);
+	const waiter = new AbortController();
+	const waiting = policy.approve(...call, waiter.signal);
+	waiter.abort();
+	await expect(waiting).rejects.toThrow(/cancelled while waiting/);
 	expect(await policy.approve("root", "worker", "ok", { model: " " }, selected)).toBeUndefined();
 	await vi.advanceTimersByTimeAsync(60_000);
 	await timeout;
@@ -96,6 +101,26 @@ it("times out a stalled UI, refuses racing copies, and ignores late answers", as
 		}),
 	);
 	await expect(policy.approve(...call)).rejects.toThrow(/denied/);
+});
+
+it("serializes owner decisions without blocking default routes", async () => {
+	const policy = new OverridePolicy(true);
+	const first = deferred<string>();
+	const select = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue("Approve once");
+	policy.bind(root(select));
+	const one = policy.approve(...call);
+	const two = policy.approve("root", "worker", "assignment B", request, selected);
+	await policy.approve("root", "worker", "ordinary", {}, selected);
+	first.resolve("Deny");
+	await expect(one).rejects.toThrow(/denied/);
+	const claim = (await two)!;
+	expect(select).toHaveBeenCalledTimes(2);
+	expect(() => policy.defer(claim, "other", request)).toThrow(/changed/);
+	expect(() => policy.defer(claim, "assignment B", { model: "different" })).toThrow(/changed/);
+	expect(() => policy.defer(claim, "assignment B", { model: request.model })).toThrow(/changed/);
+	const held = policy.defer(claim, "assignment B", request);
+	policy.consume(held, "worker", "assignment B", selected, "off");
+	expect(() => policy.defer(claim, "assignment B", request)).toThrow(/spent/);
 });
 
 it("bounds headless decisions and never trusts an old receipt for resume", async () => {

@@ -969,14 +969,26 @@ export class AgentManager {
 		const inputs = selectionInputs(selection);
 		if (this.overrides.enabled) {
 			if (!inputs || inputs.agentType !== type || (!claim && selection.source === "param")) {
-				throw new Error("Agent model override refused: request confirmation or omit model and thinking.");
+				throw this.overrides.refuse(
+					{ model: selection.requested ?? "unknown" },
+					"unverified selection",
+					options.parentAgentId ?? "root",
+					type,
+					selection,
+				);
 			}
 			if (
 				claim?.request.thinking === undefined &&
 				options.thinkingLevel != null &&
-				(!options.modelSelection || options.thinkingLevel !== getAgentConfig(type)?.thinking)
+				options.thinkingLevel !== inputs.definitionThinking
 			) {
-				throw new Error("Agent thinking override refused: request confirmation or omit model and thinking.");
+				throw this.overrides.refuse(
+					{ thinking: options.thinkingLevel },
+					"unverified effort",
+					options.parentAgentId ?? "root",
+					type,
+					selection,
+				);
 			}
 		}
 		const recheckOverride =

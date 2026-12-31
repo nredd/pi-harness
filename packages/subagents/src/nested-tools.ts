@@ -438,6 +438,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 				homeDir: context.homeDir,
 				agentType: resolvedType,
 				definitionModel: config?.model,
+				definitionThinking: config?.thinking,
 				paramModel: params.model,
 				parentModel: baseline === null ? undefined : (baseline ?? ctx.model),
 				registry: ctx.modelRegistry,

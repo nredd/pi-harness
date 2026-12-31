@@ -1262,6 +1262,9 @@ test("launch overrides stay with one dispatch; callers point to the rule; negati
 		assert.deepEqual(lacking(mutate(contract, clause, "")), [clause], clause);
 	for (const rel of ["skills/code-review/SKILL.md", "skills/orchestrator/SKILL.md"])
 		assert.ok(readText(rel).includes("`Launch overrides` rule in the `shipping-contract` skill"), rel);
+	const orchestrator = readText("skills/orchestrator/SKILL.md");
+	assert.ok(orchestrator.includes("Initial dispatches, replacements and worker briefs follow"));
+	assert.doesNotMatch(orchestrator, /`thinking`|owner rule|not authorization, and a worker brief/);
 });
 
 test("batch callers point to the integration batch rule and restate none of it", () => {

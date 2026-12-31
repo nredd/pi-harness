@@ -143,6 +143,8 @@ export function modelInputBinding(
 
 /** Inputs shared by dispatch selection and registration-only validation. */
 export interface ModelSelectionRequest {
+	/** Definition effort from the same registry that selected the model. */
+	definitionThinking?: string;
 	homeDir?: string;
 	agentType: string;
 	definitionModel?: string;

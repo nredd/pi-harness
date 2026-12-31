@@ -16,6 +16,7 @@ import {
 	ensureOutputFile,
 	streamToOutputFile,
 } from "../output-file.ts";
+import { type OverrideRequest, overrideFields } from "../override-policy.ts";
 import { normalizeRequiredTools, validateResumeTools, validateStaticChildTools } from "../required-tools.ts";
 import { type checkSavedChild, writerClaimMarkerRefusal } from "../saved-child-session.ts";
 import { heldClaimRefusal } from "../transcript-claim.ts";
@@ -60,19 +61,24 @@ export function couldNotResume(target: string, failure: ReopenFailure): string {
  */
 function requestedOverrides(options: { model?: unknown; thinkingLevel?: unknown }) {
 	const { model, thinkingLevel } = options;
-	const params: { model?: string; thinking?: string } = {};
+	const params: OverrideRequest = {};
 	if (model != null && !(typeof model === "string" && model.trim() === "")) {
 		const { provider, id } = model as { provider?: unknown; id?: unknown };
 		if (typeof model === "string") params.model = model;
 		else if (typeof provider === "string" && typeof id === "string") params.model = `${provider}/${id}`;
-		else throw new Error("Invalid `model` override: pass a model reference or omit the field.");
+		else
+			throw new Error(
+				`Cannot launch agent: invalid \`model\` override of type ${typeof model}; pass a model reference or omit the field.`,
+			);
 	}
 	if (thinkingLevel != null) {
 		if (typeof thinkingLevel !== "string")
-			throw new Error("Invalid `thinkingLevel` override: pass a thinking level or omit the field.");
+			throw new Error(
+				`Cannot launch agent: invalid \`thinkingLevel\` override of type ${typeof thinkingLevel}; pass a thinking level or omit the field.`,
+			);
 		params.thinking = thinkingLevel;
 	}
-	return params.model === undefined && params.thinking === undefined ? undefined : params;
+	return overrideFields(params).length > 0 ? params : undefined;
 }
 
 interface TopLevelLaunchDeps {
@@ -218,9 +224,13 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 	 */
 	const spawnTopLevel = (piRef: ExtensionAPI, ctxRef: ExtensionContext, type: string, prompt: string, options: any) => {
 		const safeOptions = sanitize(options);
-		if (requestedOverrides(safeOptions) && manager.overrides.enabled)
-			throw new Error(
-				"`model` and `thinkingLevel` overrides need the owner's approval, which this synchronous spawn can't ask for. Omit both fields, or spawn over `subagents:rpc:spawn`.",
+		const params = requestedOverrides(safeOptions);
+		if (params && manager.overrides.enabled)
+			throw manager.overrides.refuse(
+				params,
+				"this synchronous spawn can't ask for the owner's approval; spawn over `subagents:rpc:spawn` instead",
+				"registry",
+				type,
 			);
 		return spawnResolved(piRef, ctxRef, type, prompt, safeOptions);
 	};
@@ -237,7 +247,6 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		type: string,
 		prompt: string,
 		options: any,
-		caller = "rpc",
 	): Promise<string> => {
 		// A copy taken before any await: the caller can't change the approved call.
 		let safeOptions = sanitize(options);
@@ -259,7 +268,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			});
 			if (typeof selection === "string") throw new Error(selection);
 			const overrideClaim = await manager.overrides.approve(
-				caller,
+				"rpc",
 				resolvedType,
 				prompt,
 				params,
@@ -309,6 +318,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 				prompt,
 				"root",
 				signal,
+				"reopen",
 			);
 		} catch (err) {
 			return { refusal: errorMessage(err) };
@@ -425,9 +435,9 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 							onPrepare: (agentId: string) => {
 								const record = manager.getRecord(agentId)!;
 								record.overrideRequest = overrideRequest;
-								// The first run's fallback without its one-off model is gone with its record,
-								// so an unconfigured descendant is refused rather than handed a guess.
-								if (overrideRequest.model !== undefined) record.baselineModel = null;
+								// The approved route is the configured one, so descendants may inherit it.
+								// Without a model the session file could restore the one-off, so refuse them.
+								if (!approvedSelection!.model) record.baselineModel = null;
 							},
 						}
 					: {}),

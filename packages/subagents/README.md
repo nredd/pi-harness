@@ -754,8 +754,8 @@ Launch a sub-agent.
 | `description` | string | yes | Short 3-5 word summary (shown in UI) |
 | `name` | string | no | Memorable name for this agent (`auth-audit`), addressable as `@name` and accepted by `steer_subagent`/`get_subagent_result`. Additive — the type-derived handle is still assigned |
 | `subagent_type` | string | yes | Agent type (built-in or custom) |
-| `model` | string | no | Model — `provider/modelId`, [machine-local alias](#machine-local-model-aliases), or fuzzy name (`"haiku"`, `"sonnet"`). Resolved tolerantly (`.`/`-` and a trailing date stamp interchangeable) with provider fallback |
-| `thinking` | string | no | Thinking level: off, minimal, low, medium, high, xhigh, max (availability depends on pi version and model) |
+| `model` | string | no | Model — `provider/modelId`, [machine-local alias](#machine-local-model-aliases), or fuzzy name (`"haiku"`, `"sonnet"`). Resolved tolerantly (`.`/`-` and a trailing date stamp interchangeable) with provider fallback. Omit by default; may need [override approval](#override-approval) |
+| `thinking` | string | no | Thinking level: off, minimal, low, medium, high, xhigh, max (availability depends on pi version and model). Omit by default; may need [override approval](#override-approval) |
 | `max_turns` | number | no | Soft turn cap. The lower of this value and the definition cap wins; if neither is set, the project default applies. |
 | `run_in_background` | boolean | no | Defaults to `true`; `false` blocks and returns the result inline, as every call does in print and JSON mode, until [`ctrl+b`](#sending-a-foreground-agent-to-the-background) hands it to the background |
 | `resume` | string | no | Agent ID to resume a previous session. The resumed run gets a fresh `max_turns` budget; its existing model and thinking level remain in effect, so this call's `model` and `thinking` are ignored. An evicted agent whose session was persisted ([`rememberAgents`](#persistent-settings)) is reopened from disk like `@handle`, under a NEW agent id with the model selected anew and the lower of this call's `max_turns` and the agent definition's cap applied. It runs only in the background: with `run_in_background: false` the call is refused and says so. The old id keeps resolving to the newest id of that conversation, so a second resume while it runs is answered with that id and status instead of reopening the file twice, and the chain survives the new record's own eviction. The result names the reopened session file, which is the transcript; no `.output` file is written for it |
@@ -1119,6 +1119,8 @@ When on, each subagent spawn's effective model is validated against pi's own `en
 **No-op safety:** if `enabledModels` is missing or empty in pi's settings, scope check skips entirely — no false positives, no spurious errors.
 
 ## Override approval
+
+`/agents overrides` shows the last 64 decisions in this activation, including refusals. It does not save prompts or approvals. Parallel overrides get separate dialogs, one at a time. Ordinary launches do not wait for a dialog.
 
 `requireOverrideApproval: true` keeps a one-off `model` or `thinking` choice to the call you approve. It is off when absent. It is read from the global `subagents.json` or the `subagents` section of `enterprise.local.json` only: a project `.pi/subagents.json` value is ignored with a warning, and child options can't relax it. A trusted value that isn't a boolean counts as `true`. Restart Pi after changing it.
 
