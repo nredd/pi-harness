@@ -79,7 +79,12 @@ install:
 	npm ci --include=dev --ignore-scripts --no-audit --no-fund
 	npm run build
 	uv sync
-	prek install -c .pre-commit-config.yml
+	# prek's default in a linked worktree is worktree scope, which needs Git 2.54.
+	prek install --scope repo -c .pre-commit-config.yml
+	# prek can succeed with only a `hook.*` registration, which Git before 2.54 ignores.
+	@hook=$$(git rev-parse --git-path hooks/pre-commit); \
+	{ test -x "$$hook" && grep -q hook-impl "$$hook"; } || git hook list pre-commit >/dev/null 2>&1 || \
+	{ echo 'This Git will not run the hook: run `prek uninstall --scope repo`, then `make install` again' >&2; exit 1; }
 
 # Only full local checks consume the archives. Keep ordinary staged hooks free of native compilation.
 check check-packages: export BUILD_ARCHIVES := 1
