@@ -8,7 +8,7 @@ import { errorMessage } from "../error-message.ts";
 import { SUBAGENT_CREATED_EVENT } from "../events.ts";
 import { resolveTurnCap } from "../invocation-config.ts";
 import { notifyScopeWarning } from "../model-scope.ts";
-import { type ModelSelection, selectModel } from "../model-selection.ts";
+import { definitionInputs, type ModelSelection, selectModel } from "../model-selection.ts";
 import {
 	appendModelFallbackEntry,
 	appendModelTierEntry,
@@ -233,8 +233,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			throw manager.overrides.refuse(
 				params,
 				"this synchronous spawn can't ask for the owner's approval; spawn over `subagents:rpc:spawn` instead",
-				"registry",
-				type,
+				{ caller: "registry", type },
 			);
 		return spawnResolved(piRef, ctxRef, type, prompt, safeOptions);
 	};
@@ -263,20 +262,16 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			const selection = selectModel({
 				homeDir: deps.homeDir,
 				agentType: resolvedType,
-				definitionModel: config?.model,
+				...definitionInputs(config),
 				paramModel: manager.overrides.enabled ? params.model : safeOptions.model,
 				parentModel: ctxRef.model,
 				registry: ctxRef.modelRegistry,
 				cwd: ctxRef.cwd,
-				agentLabel: config?.displayName,
 			});
 			if (typeof selection === "string") throw new Error(selection);
 			const overrideClaim = await manager.overrides.approve(
-				"rpc",
-				resolvedType,
-				prompt,
+				{ caller: "rpc", type: resolvedType, prompt, selection },
 				params,
-				selection,
 				safeOptions.signal,
 			);
 			notifyScopeWarning(ctxRef, selection.scopeWarning, manager.warnedScopeMessages);
@@ -308,23 +303,27 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		const selection = selectModel({
 			homeDir: deps.homeDir,
 			agentType: type,
-			definitionModel: config?.model,
+			...definitionInputs(config),
 			parentModel: ctx.model,
 			registry: ctx.modelRegistry,
 			cwd: ctx.cwd,
-			agentLabel: config?.displayName,
 		});
 		if (typeof selection === "string") return { refusal: selection };
 		// Without a configured model the session file would restore the one-off.
 		if (entry.overrideRequest!.model && !selection.model)
-			return { refusal: "it has no configured model to replace its override; start a new agent instead." };
+			return {
+				refusal: manager.overrides.refuse(entry.overrideRequest!, "no configured model to replace its override", {
+					caller: "root",
+					type,
+					selection,
+				}).message,
+			};
 		awaitingReopenApproval.add(entry.id);
 		let recheckOverride: (() => void) | undefined;
 		try {
 			recheckOverride = await manager.overrides.confirmResume(
 				{ type, overrideRequest: entry.overrideRequest, modelSelection: selection },
-				prompt,
-				"root",
+				{ prompt, caller: "root" },
 				signal,
 				"reopen",
 			);
@@ -418,7 +417,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 
 		let approvedSelection: ModelSelection | undefined;
 		let recheckOverride: (() => void) | undefined;
-		if (entry.overrideRequest) {
+		if (entry.overrideRequest && manager.overrides.enabled) {
 			const confirmed = await confirmReopen(ctx, entry, dispatch.type, prompt, opts.signal);
 			if ("refusal" in confirmed) return { ok: false, failure: { reason: "spawn-failed", message: confirmed.refusal } };
 			approvedSelection = confirmed.selection;

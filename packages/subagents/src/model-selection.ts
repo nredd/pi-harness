@@ -1,4 +1,5 @@
 /** One selection policy for every dispatch, independent of its transport. */
+
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
 	describeModel,
@@ -27,6 +28,7 @@ import {
 	tierNote,
 } from "./model-tiers.ts";
 import { type AdmissionEvents, type AdmissionOptions, admissionOutcome, type QuotaBlock } from "./quota-admission.ts";
+import type { AgentConfig } from "./types.ts";
 
 const LEGACY_EXPLORE_ALIAS = "claude-haiku-4-5";
 
@@ -159,6 +161,11 @@ export interface ModelSelectionRequest {
 	agentLabel?: string;
 }
 
+/** Keep the model, effort and display label from the same registry snapshot. */
+export function definitionInputs(config: AgentConfig | undefined) {
+	return { definitionModel: config?.model, definitionThinking: config?.thinking, agentLabel: config?.displayName };
+}
+
 /** Shared resolution before scope checking; structural validation must not populate live scope caches. */
 function prepareModelSelection(request: ModelSelectionRequest, allowed?: ReadonlySet<string>): ModelSelection | string {
 	const input = modelInputs(request.agentType, request.definitionModel, request.paramModel)[0]!;
@@ -215,9 +222,14 @@ function prepareModelSelection(request: ModelSelectionRequest, allowed?: Readonl
 	}
 	// Only a selection that can end up on the parent model needs the parent's admission.
 	const parent = request.parentBaseline;
-	const pending = parent && (parent.parentBaseline || (parent.tierBinding && !parent.tierAdmitted));
-	if (pending && (selection.outcome !== "resolved" || selection.tierBinding)) selection.parentBaseline = parent;
+	if (parent && needsModelAdmission(parent) && (selection.outcome !== "resolved" || selection.tierBinding))
+		selection.parentBaseline = parent;
 	return selection;
+}
+
+/** Whether startup still needs to admit this selection or its inherited route. */
+export function needsModelAdmission(selection: ModelSelection): boolean {
+	return Boolean(selection.parentBaseline || (selection.tierBinding && !selection.tierAdmitted));
 }
 
 // A preview isn't authority. Keep its inputs out of records, so a launch can

@@ -1,6 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ModelSelection } from "../src/model-selection.ts";
 import { OverridePolicy } from "../src/override-policy.ts";
 
@@ -20,9 +21,10 @@ const selected: ModelSelection = {
 	tierBinding: { kind: "routed", tier: "frontier", profile: "router/profile" },
 };
 const request = { model: "@frontier", thinking: "off" };
-const call = ["root", "review-coherence", "private assignment", request, selected] as const;
-
-afterEach(() => vi.useRealTimers());
+const call = [
+	{ caller: "root", type: "review-coherence", prompt: "private assignment", selection: selected },
+	request,
+] as const;
 
 it("treats a design critic like any other call, binds the route and never logs assignments", async () => {
 	const policy = new OverridePolicy(true);
@@ -37,20 +39,23 @@ it("treats a design critic like any other call, binds the route and never logs a
 	);
 	expect(policy.decisions().join()).not.toContain("private assignment");
 	expect(policy.decisions().join()).toContain("approved once");
-	policy.started({ type: call[1], overrideRequest: request, modelSelection: selected }, undefined, "low");
+	policy.started({ type: call[0].type, overrideRequest: request, modelSelection: selected }, undefined, "low");
 	expect(JSON.parse(policy.decisions().at(-1)!)).toMatchObject({
 		thinking: "off",
 		effectiveThinking: "low",
 		outcome: "started",
 	});
-	const validate = (s: ModelSelection) => policy.validate(claim, call[1], call[2], s);
-	expect(() => policy.validate({ ...claim }, call[1], call[2], selected)).toThrow(/missing/);
-	expect(() => policy.validate(claim, "worker", call[2], selected)).toThrow(/stale/);
-	expect(() => policy.validate(claim, call[1], "copy", selected)).toThrow(/stale/);
+	const validate = (s: ModelSelection) =>
+		policy.validate(claim, { type: call[0].type, prompt: call[0].prompt, selection: s });
+	expect(() => policy.validate({ ...claim }, call[0])).toThrow(/missing/);
+	expect(() => policy.validate(claim, { type: "worker", prompt: call[0].prompt, selection: selected })).toThrow(
+		/stale/,
+	);
+	expect(() => policy.validate(claim, { type: call[0].type, prompt: "copy", selection: selected })).toThrow(/stale/);
 	expect(() => validate({ ...selected, requested: "router/profile" })).toThrow(/stale/);
 	expect(() => validate({ ...selected, tierBinding: undefined })).toThrow(/stale/);
 	validate({ ...selected, tierAdmitted: true });
-	const recheck = policy.consume(claim, call[1], call[2], selected, "off");
+	const recheck = policy.consume(claim, { ...call[0], thinking: "off" });
 	expect(() => validate(selected)).toThrow(/spent/);
 	recheck();
 	ctx.sessionManager.getSessionId = () => "fork";
@@ -58,7 +63,7 @@ it("treats a design critic like any other call, binds the route and never logs a
 	const second = (await policy.approve(...call))!;
 	expect(second).not.toBe(claim);
 	ctx.sessionManager.getSessionId = () => "new";
-	expect(() => policy.validate(second, call[1], call[2], selected)).toThrow(/stale/);
+	expect(() => policy.validate(second, call[0])).toThrow(/stale/);
 });
 
 it("rejects changed effort, changed caller, cancellation and activation switch", async () => {
@@ -66,26 +71,26 @@ it("rejects changed effort, changed caller, cancellation and activation switch",
 	policy.bind(root());
 	const issue = async () => (await policy.approve(...call))!;
 	const first = await issue();
-	expect(() => policy.consume(first, call[1], call[2], selected)).toThrow(/changed/);
+	expect(() => policy.consume(first, call[0])).toThrow(/changed/);
 	const other = await issue();
-	expect(() => policy.consume(other, call[1], call[2], selected, "off", "child")).toThrow(/changed/);
+	expect(() => policy.consume(other, { ...call[0], thinking: "off", parent: "child" })).toThrow(/changed/);
 	const controller = new AbortController();
 	const cancelled = (await policy.approve(...call, controller.signal))!;
 	controller.abort();
-	expect(() => policy.validate(cancelled, call[1], call[2], selected)).toThrow(/stale/);
+	expect(() => policy.validate(cancelled, call[0])).toThrow(/stale/);
 	await expect(policy.approve(...call, controller.signal)).rejects.toThrow(/cancelled/);
-	const queued = policy.consume(await issue(), call[1], call[2], selected, "off");
+	const queued = policy.consume(await issue(), { ...call[0], thinking: "off" });
 	const pending = await issue();
 	const waiting = policy.approve(...call);
 	policy.bind();
 	await expect(waiting).rejects.toThrow(/cancelled while waiting/);
 	expect(queued).toThrow(/stale/);
-	expect(() => policy.validate(pending, call[1], call[2], selected)).toThrow(/stale/);
+	expect(() => policy.validate(pending, call[0])).toThrow(/stale/);
 });
 
 it("times out a stalled UI, cancels waiting requests, and ignores late answers", async () => {
-	vi.useFakeTimers();
-	const policy = new OverridePolicy(true);
+	const clock = new FakeClock();
+	const policy = new OverridePolicy(true, clock);
 	const first = deferred<string>();
 	const next = deferred<string>();
 	policy.bind(root(vi.fn().mockReturnValueOnce(first.promise).mockReturnValue(next.promise)));
@@ -94,8 +99,10 @@ it("times out a stalled UI, cancels waiting requests, and ignores late answers",
 	const waiting = policy.approve(...call, waiter.signal);
 	waiter.abort();
 	await expect(waiting).rejects.toThrow(/cancelled while waiting/);
-	expect(await policy.approve("root", "worker", "ok", { model: " " }, selected)).toBeUndefined();
-	await vi.advanceTimersByTimeAsync(60_000);
+	expect(
+		await policy.approve({ caller: "root", type: "worker", prompt: "ok", selection: selected }, { model: " " }),
+	).toBeUndefined();
+	clock.advance(60_000);
 	await timeout;
 	const second = policy.approve(...call);
 	first.resolve("Approve once");
@@ -110,19 +117,19 @@ it("times out a stalled UI, cancels waiting requests, and ignores late answers",
 });
 
 it("serializes owner decisions without blocking default routes", async () => {
-	vi.useFakeTimers();
-	const policy = new OverridePolicy(true);
+	const clock = new FakeClock();
+	const policy = new OverridePolicy(true, clock);
 	const first = deferred<string>();
 	const next = deferred<string>();
 	const select = vi.fn().mockReturnValueOnce(first.promise).mockReturnValue(next.promise);
 	policy.bind(root(select));
 	const one = policy.approve(...call);
-	const two = policy.approve("root", "worker", "assignment B", request, selected);
-	await policy.approve("root", "worker", "ordinary", { thinking: " " }, selected);
-	await vi.advanceTimersByTimeAsync(59_000);
+	const two = policy.approve({ caller: "root", type: "worker", prompt: "assignment B", selection: selected }, request);
+	await policy.approve({ caller: "root", type: "worker", prompt: "ordinary", selection: selected }, { thinking: " " });
+	clock.advance(59_000);
 	first.resolve("Deny");
 	await expect(one).rejects.toThrow(/denied/);
-	await vi.advanceTimersByTimeAsync(2_000);
+	clock.advance(2_000);
 	next.resolve("Approve once");
 	const claim = (await two)!;
 	expect(select).toHaveBeenCalledTimes(2);
@@ -130,7 +137,7 @@ it("serializes owner decisions without blocking default routes", async () => {
 	expect(() => policy.defer(claim, "assignment B", { model: "different" })).toThrow(/changed/);
 	expect(() => policy.defer(claim, "assignment B", { model: request.model })).toThrow(/changed/);
 	const held = policy.defer(claim, "assignment B", request);
-	policy.consume(held, "worker", "assignment B", selected, "off");
+	policy.consume(held, { type: "worker", prompt: "assignment B", selection: selected, thinking: "off" });
 	expect(() => policy.defer(claim, "assignment B", request)).toThrow(/spent/);
 });
 
@@ -139,12 +146,14 @@ it("bounds headless decisions and never trusts an old receipt for resume", async
 	for (let i = 0; i < 65; i++) await expect(policy.approve(...call)).rejects.toThrow(/no trusted/);
 	expect(policy.decisions()).toHaveLength(64);
 	const record = { type: "worker", overrideRequest: request, modelSelection: selected };
-	await expect(policy.confirmResume({ ...record, modelSelection: undefined }, "resume", "root")).rejects.toThrow(
-		/unavailable/,
-	);
-	await policy.confirmResume({ type: "worker" }, "default", "root");
-	await new OverridePolicy().confirmResume(record, "standalone", "root");
+	await expect(
+		policy.confirmResume({ ...record, modelSelection: undefined }, { prompt: "resume", caller: "root" }),
+	).rejects.toThrow(/unavailable/);
+	await policy.confirmResume({ type: "worker" }, { prompt: "default", caller: "root" });
+	await new OverridePolicy().confirmResume(record, { prompt: "standalone", caller: "root" });
 	policy.bind(root());
-	await policy.confirmResume(record, "resume", "root");
-	await expect(policy.confirmResume({ ...record, overrideRequest: {} }, "blank", "root")).rejects.toThrow(/damaged/);
+	await policy.confirmResume(record, { prompt: "resume", caller: "root" });
+	await expect(
+		policy.confirmResume({ ...record, overrideRequest: {} }, { prompt: "blank", caller: "root" }),
+	).rejects.toThrow(/damaged/);
 });

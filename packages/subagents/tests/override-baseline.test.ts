@@ -1,10 +1,12 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { setAgentModels } from "../src/model-resolver.ts";
 import { admitModelSelection, type ModelSelection, selectModel } from "../src/model-selection.ts";
-import { setModelTiers } from "../src/model-tiers.ts";
+import { setModelTiers, setRouterTiers } from "../src/model-tiers.ts";
 import { createNestedSubagentTools } from "../src/nested-tools.ts";
-import { OverridePolicy } from "../src/override-policy.ts";
 import { bootLaunchStack, expectHeld, heldTool, warmLaunchStack } from "./fixtures/launch-stack.ts";
+import { OWNED_TRANSCRIPT } from "./fixtures/writer-claim.ts";
 
 beforeAll(() => warmLaunchStack());
 
@@ -12,7 +14,7 @@ const WORKER = "general-purpose";
 
 /** A runs on an approved override while its configured route is `route`; `blocked` refs are over quota. */
 async function overriddenParent(route: string, resolution = {}) {
-	const stack = await bootLaunchStack();
+	const stack = await bootLaunchStack({ globalSettings: { requireOverrideApproval: true } });
 	const { manager, pi, context, select } = stack;
 	const { runAgent } = await import("../src/agent-runner.ts");
 	const models = ["session", "x", "y", "one-off"].map((id) => ({ provider: "test", id, name: id }));
@@ -36,9 +38,7 @@ async function overriddenParent(route: string, resolution = {}) {
 		setModelTiers(undefined, undefined);
 		setAgentModels(undefined);
 	});
-	const overrides = new OverridePolicy(true);
-	Object.assign(manager, { overrides });
-	overrides.bind(context);
+	const { overrides } = manager;
 	select.mockResolvedValue("Approve once");
 
 	const selection = selectModel({
@@ -49,7 +49,10 @@ async function overriddenParent(route: string, resolution = {}) {
 		cwd: context.cwd,
 	});
 	if (typeof selection === "string") throw new Error(selection);
-	const overrideClaim = await overrides.approve("root", WORKER, "go", { model: "test/one-off" }, selection);
+	const overrideClaim = await overrides.approve(
+		{ caller: "root", type: WORKER, prompt: "go", selection },
+		{ model: "test/one-off" },
+	);
 	const gate = stack.holdAt(heldTool);
 	const parentId = manager.spawn(pi, context, WORKER, "go", {
 		description: "A",
@@ -92,6 +95,58 @@ async function overriddenParent(route: string, resolution = {}) {
 	return { stack, manager, parentId, nested, blocked, admitted };
 }
 
+it.each(["nested", "rpc", "reopen"])("refuses a %s tier that becomes unavailable during admission", async (path) => {
+	const { stack, manager, parentId, nested, admitted } = await overriddenParent("test/session", { routerTiers: true });
+	// The router previews a member but returns no resolved model at admission.
+	setRouterTiers({ portable: [{ model: "test/x" }] });
+	const refusal = /stale queued dispatch/;
+	if (path === "nested") {
+		expect((await nested(parentId, { model: "@portable" })).text).toMatch(refusal);
+	} else if (path === "rpc") {
+		await stack.busHandlers.get("subagents:rpc:spawn")!({
+			requestId: "tier",
+			type: WORKER,
+			prompt: "work",
+			options: { model: "@portable" },
+		});
+		expect(stack.emitted).toContainEqual({
+			event: "subagents:rpc:spawn:reply:tier",
+			payload: { success: false, error: expect.stringMatching(refusal) },
+		});
+	} else {
+		const sessionFile = join(stack.context.cwd, "spent.jsonl");
+		writeFileSync(sessionFile, OWNED_TRANSCRIPT);
+		manager.rememberTombstone({
+			id: "spent",
+			handle: "spent",
+			type: WORKER,
+			description: "spent override",
+			completedAt: 0,
+			sessionFile,
+			overrideRequest: { model: "test/one-off" },
+		});
+		setAgentModels({ [WORKER]: "@portable" });
+		Object.assign(stack.context, { model: undefined });
+		expect((await stack.agent({ resume: "spent" })).content[0].text).toMatch(refusal);
+	}
+	expect(admitted).toEqual(["router/portable"]);
+	expect((await import("../src/agent-runner.ts")).runAgent).toHaveBeenCalledTimes(1);
+});
+
+it("allows member failover within both approved and configured tiers", async () => {
+	const { parentId, nested, blocked } = await overriddenParent("test/session");
+	blocked.add("test/x");
+	expect((await nested(parentId, { model: "@pair" })).model).toBe("y");
+	setAgentModels({ [WORKER]: "@pair" });
+	expect((await nested(parentId)).model).toBe("y");
+});
+
+it("allows baseline failover for a thinking-only override", async () => {
+	const { parentId, nested, blocked } = await overriddenParent("@pair");
+	blocked.add("test/x");
+	expect((await nested(parentId, { thinking: "low" })).model).toBe("y");
+});
+
 it("admits the baseline tier when an unconfigured child launches", async () => {
 	const { parentId, nested, blocked, admitted, manager, stack } = await overriddenParent("@pair");
 	expect(admitted).toEqual([]);
@@ -103,7 +158,7 @@ it("admits the baseline tier when an unconfigured child launches", async () => {
 	expect(record.modelTier).toBeUndefined();
 	// A later confirmation previews the admitted model, not the pre-admission `x`.
 	record.overrideRequest = { thinking: "low" };
-	const recheck = await manager.overrides.confirmResume(record, "again", parentId);
+	const recheck = await manager.overrides.confirmResume(record, { prompt: "again", caller: parentId });
 	expect(recheck).not.toThrow();
 	expect(stack.select).toHaveBeenCalledTimes(2);
 });

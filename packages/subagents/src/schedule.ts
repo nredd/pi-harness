@@ -26,7 +26,7 @@ import { getAgentConfig, resolveSpawnType } from "./agent-types.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
 import { resolveTurnCap } from "./invocation-config.ts";
 import { notifyScopeWarning } from "./model-scope.ts";
-import { admitModelSelection, type ModelSelection, selectModel } from "./model-selection.ts";
+import { admitModelSelection, definitionInputs, type ModelSelection, selectModel } from "./model-selection.ts";
 import { type OverrideClaim, type OverrideRequest, overrideFields } from "./override-policy.ts";
 import {
 	type AdmissionOptions,
@@ -49,16 +49,14 @@ export type ScheduleChangeEvent =
 	| { type: "fired"; jobId: string; agentId: string; name: string }
 	| { type: "error"; jobId: string; error: string };
 
-/** The approved call, held in memory beside its claim so a later edit of the job is refused. */
-interface HeldClaim {
-	claim: OverrideClaim;
-	call: string;
-}
+/** After an edit retain only the request for refusal, even if the edit cleared the explicit fields. */
+type HeldClaim = { claim: OverrideClaim; call: string } | { claim: Pick<OverrideClaim, "request">; call: undefined };
 
 /** The fields of a job an approval covers: everything that reaches the launch, but not its start time. */
 function approvedCall(job: ScheduledSubagent): string {
 	return JSON.stringify([
 		job.scheduleType,
+		job.until,
 		job.subagent_type,
 		job.prompt,
 		job.model,
@@ -222,7 +220,7 @@ export class SubagentScheduler {
 	private deadlines = new Map<string, TimerHandle>();
 	private scheduled = new Map<string, object>();
 	private parkBudgets = new Map<string, ParkBudget>();
-	/** Unspent approvals by job id. */
+	/** Scheduled approvals and invalidated requests by job id. */
 	private claims = new Map<string, HeldClaim>();
 	private admissions = new Map<string, Set<AbortController>>();
 	/** Newest pending admission per job that wrote "running", with the status it replaced. */
@@ -364,7 +362,7 @@ export class SubagentScheduler {
 		const { overrides } = this.requireManager();
 		if (fields.length > 0 && overrides.enabled) {
 			const refuse = (reason: string): Error =>
-				overrides.refuse(requestOf(job, fields), reason, "root", job.subagent_type);
+				overrides.refuse(requestOf(job, fields), reason, { caller: "root", type: job.subagent_type });
 			if (job.scheduleType !== "once") throw refuse("a recurring schedule cannot carry a one-off override");
 			if (!overrideClaim) throw refuse("no approval for this scheduled call");
 		}
@@ -402,7 +400,9 @@ export class SubagentScheduler {
 		const store = this.requireStore();
 		// A new schedule restarts slot numbering; the old one's last slot would block it.
 		let scheduleChanged = false;
+		let timingChanged = false;
 		const updated = store.update(id, (job) => {
+			timingChanged = timing !== undefined || ("quotaParked" in patch && patch.quotaParked !== job.quotaParked);
 			if (patch.schedule !== undefined && patch.schedule !== job.schedule) {
 				scheduleChanged = true;
 				return { ...patch, lastSlot: undefined };
@@ -410,6 +410,11 @@ export class SubagentScheduler {
 			return patch;
 		});
 		if (!updated) return undefined;
+		// Only the scheduler's own quota re-park may move an approved launch.
+		const held = this.claims.get(id);
+		if (held && (timingChanged || scheduleChanged || !updated.enabled || held.call !== approvedCall(updated))) {
+			this.claims.set(id, { claim: { request: held.claim.request }, call: undefined });
+		}
 		this.unscheduleJob(id);
 		if (updated.enabled) {
 			const nextTiming =
@@ -511,6 +516,7 @@ export class SubagentScheduler {
 				} else {
 					// Past timestamp (never a quota park, which always arms) — disable, mark error, never fire
 					this.scheduled.delete(job.id);
+					this.claims.delete(job.id);
 					store.update(job.id, { enabled: false, lastStatus: "error" });
 					this.emit({ type: "error", jobId: job.id, error: `Scheduled time ${job.schedule} is in the past` });
 				}
@@ -525,6 +531,7 @@ export class SubagentScheduler {
 		} catch (err) {
 			// Nothing armed, so no token: a stale entry would admit a fire for a job with no timer.
 			this.scheduled.delete(job.id);
+			this.claims.delete(job.id);
 			this.emit({ type: "error", jobId: job.id, error: err instanceof Error ? err.message : String(err) });
 		}
 	}
@@ -753,9 +760,7 @@ export class SubagentScheduler {
 			? selectModel({
 					homeDir: this.options.homeDir,
 					agentType: dispatch.type,
-					definitionModel: config?.model,
-					definitionThinking: config?.thinking,
-					agentLabel: config?.displayName,
+					...definitionInputs(config),
 					paramModel: inputs.model,
 					parentModel: ctx.model,
 					registry: ctx.modelRegistry,
@@ -769,12 +774,11 @@ export class SubagentScheduler {
 		}
 		// `dispatch.ok` held, or `selection` would be its message. Throws on a stale approval, before admission.
 		if (inputs.claim)
-			this.requireManager().overrides.validate(
-				inputs.claim,
-				(dispatch as { type: string }).type,
-				job.prompt,
+			this.requireManager().overrides.validate(inputs.claim, {
+				type: (dispatch as { type: string }).type,
+				prompt: job.prompt,
 				selection,
-			);
+			});
 		notifyScopeWarning(ctx, selection.scopeWarning, this.warnedScopeMessages);
 		return selection;
 	}
@@ -799,8 +803,7 @@ export class SubagentScheduler {
 			throw overrides.refuse(
 				held?.claim.request ?? requestOf(job, fields),
 				"scheduled approval spent, changed or lost on restart",
-				"root",
-				job.subagent_type,
+				{ caller: "root", type: job.subagent_type },
 			);
 		}
 		return {

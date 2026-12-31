@@ -7,6 +7,7 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { ModelFallback } from "./model-resolver.ts";
 import type { ModelSelection } from "./model-selection.ts";
 import type { TierDisclosure } from "./model-tiers.ts";
+import type { OverrideRequest } from "./override-policy.ts";
 import type { PlanGate, PlanToolPolicy } from "./plan-mode-children.ts";
 import type { BudgetLease } from "./process-budget.ts";
 import type { LifetimeUsage } from "./usage.ts";
@@ -330,7 +331,7 @@ export interface AgentRecord {
 	 */
 	modelSelection?: ModelSelection;
 	/** Request provenance only, never a grant. */
-	overrideRequest?: import("./override-policy.ts").OverrideRequest;
+	overrideRequest?: OverrideRequest;
 	/**
 	 * Selection without the one-off model, for unconfigured descendants to inherit. Its tier binding is
 	 * admitted when one launches. Null means no safe baseline.

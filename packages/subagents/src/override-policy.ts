@@ -34,6 +34,18 @@ function currentRoute(selection: ModelSelection, expected: string): boolean {
 	return typeof fresh !== "string" && route(fresh) === expected && route(selection) === expected;
 }
 
+interface Assignment {
+	type: string;
+	prompt: string;
+	selection: ModelSelection;
+}
+
+interface DecisionTarget {
+	caller: string;
+	type: string;
+	selection?: ModelSelection;
+}
+
 interface Dispatch {
 	root: ExtensionContext;
 	session: string;
@@ -82,9 +94,7 @@ export class OverridePolicy {
 			this.record(
 				record.overrideRequest,
 				"started",
-				record.parentAgentId ?? "root",
-				record.type,
-				record.modelSelection,
+				{ caller: record.parentAgentId ?? "root", type: record.type, selection: record.modelSelection },
 				model,
 				thinking,
 			);
@@ -93,9 +103,7 @@ export class OverridePolicy {
 	private record(
 		request: OverrideRequest,
 		outcome: string,
-		caller: string,
-		type: string,
-		selection?: ModelSelection,
+		{ caller, type, selection }: DecisionTarget,
 		selected = selection?.model,
 		thinking?: string,
 	) {
@@ -115,8 +123,8 @@ export class OverridePolicy {
 	}
 
 	/** Record fixed refusal reasons only, never an assignment, arbitrary exception or credential. */
-	refuse(request: OverrideRequest, reason: string, caller: string, type: string, selection?: ModelSelection): Error {
-		this.record(request, reason, caller, type, selection);
+	refuse(request: OverrideRequest, reason: string, { caller, type, selection }: DecisionTarget): Error {
+		this.record(request, reason, { caller, type, selection });
 		const fields = overrideFields(request).join(" and ") || "model or thinking";
 		return new Error(
 			`Agent ${fields} override refused: ${reason}. Request fresh owner confirmation or start a new agent without model or thinking if normal routing is allowed. Otherwise keep the slot PENDING.`,
@@ -133,7 +141,7 @@ export class OverridePolicy {
 			request.model !== claim.request.model ||
 			request.thinking !== claim.request.thinking
 		)
-			throw this.refuse(request, "missing, changed or spent confirmation", "schedule", "unknown");
+			throw this.refuse(request, "missing, changed or spent confirmation", { caller: "schedule", type: "unknown" });
 		this.claims.delete(claim);
 		delete dispatch.signal;
 		const held = Object.freeze({ request: claim.request });
@@ -143,11 +151,8 @@ export class OverridePolicy {
 
 	/** Request confirmation after selection but before any admission or scheduling side effects. */
 	async approve(
-		caller: string,
-		type: string,
-		prompt: string,
+		{ caller, type, prompt, selection }: Assignment & { caller: string },
 		params: OverrideRequest,
-		selection: ModelSelection,
 		signal?: AbortSignal,
 		action: "launch" | "resume" | "reopen" = "launch",
 	): Promise<OverrideClaim | undefined> {
@@ -158,7 +163,7 @@ export class OverridePolicy {
 			thinking: fields.includes("thinking") ? params.thinking : undefined,
 		});
 		const root = this.root;
-		const deny = (reason: string) => this.refuse(request, reason, caller, type, selection);
+		const deny = (reason: string) => this.refuse(request, reason, { caller, type, selection });
 		if (!root?.hasUI || root.mode === "print" || root.mode === "json") throw deny("no trusted root UI");
 		if (signal?.aborted) throw deny("cancelled");
 		const dispatch = {
@@ -209,8 +214,8 @@ export class OverridePolicy {
 			if (answer !== "Approve once" || controller.signal.aborted) throw deny("denied, cancelled or timed out");
 			const claim = Object.freeze({ request });
 			this.claims.set(claim, dispatch);
-			this.validate(claim, type, prompt, selection);
-			this.record(request, "approved once", caller, type, selection);
+			this.validate(claim, { type, prompt, selection });
+			this.record(request, "approved once", { caller, type, selection });
 			return claim;
 		} finally {
 			timer?.cancel();
@@ -221,7 +226,7 @@ export class OverridePolicy {
 	}
 
 	/** Validate again before a deferred admission. A tier covers its binding, not a particular member. */
-	validate(claim: OverrideClaim, type: string, prompt: string, selection: ModelSelection): Dispatch {
+	validate(claim: OverrideClaim, { type, prompt, selection }: Assignment): Dispatch {
 		const dispatch = this.claims.get(claim);
 		if (
 			!dispatch ||
@@ -232,13 +237,11 @@ export class OverridePolicy {
 			dispatch.prompt !== prompt ||
 			!currentRoute(selection, dispatch.route)
 		) {
-			throw this.refuse(
-				claim.request,
-				"missing, spent or stale confirmation",
-				dispatch?.caller ?? "unknown",
+			throw this.refuse(claim.request, "missing, spent or stale confirmation", {
+				caller: dispatch?.caller ?? "unknown",
 				type,
 				selection,
-			);
+			});
 		}
 		return dispatch;
 	}
@@ -246,26 +249,22 @@ export class OverridePolicy {
 	/** Consume synchronously before queueing. Keep only a recheck for this exact run. */
 	consume(
 		claim: OverrideClaim,
-		type: string,
-		prompt: string,
-		selection: ModelSelection,
-		thinking?: string,
-		parent?: string,
+		{ type, prompt, selection, thinking, parent }: Assignment & { thinking?: string; parent?: string },
 	): () => void {
-		const dispatch = this.validate(claim, type, prompt, selection);
+		const dispatch = this.validate(claim, { type, prompt, selection });
 		this.claims.delete(claim);
 		if (
 			(claim.request.thinking !== undefined && claim.request.thinking !== thinking) ||
 			(parent ?? "root") !== (dispatch.caller === "rpc" ? "root" : dispatch.caller)
 		)
-			throw this.refuse(claim.request, "changed dispatch", dispatch.caller, type, selection);
+			throw this.refuse(claim.request, "changed dispatch", { caller: dispatch.caller, type, selection });
 		return () => {
 			if (
 				dispatch.root !== this.root ||
 				dispatch.session !== dispatch.root.sessionManager.getSessionId() ||
 				!currentRoute(selection, dispatch.route)
 			)
-				throw this.refuse(claim.request, "stale queued dispatch", dispatch.caller, type, selection);
+				throw this.refuse(claim.request, "stale queued dispatch", { caller: dispatch.caller, type, selection });
 		};
 	}
 
@@ -275,24 +274,26 @@ export class OverridePolicy {
 	 */
 	async confirmResume(
 		record: Pick<AgentRecord, "type" | "overrideRequest" | "modelSelection">,
-		prompt: string,
-		caller: string,
+		{ prompt, caller }: { prompt: string; caller: string },
 		signal?: AbortSignal,
 		action: "resume" | "reopen" = "resume",
 	): Promise<(() => void) | undefined> {
 		if (!this.enabled || !record.overrideRequest) return;
 		if (!record.modelSelection)
-			throw this.refuse(record.overrideRequest, "saved route unavailable", caller, record.type);
+			throw this.refuse(record.overrideRequest, "saved route unavailable", { caller, type: record.type });
 		const claim = await this.approve(
-			caller,
-			record.type,
-			prompt,
+			{ caller, type: record.type, prompt, selection: record.modelSelection },
 			record.overrideRequest,
-			record.modelSelection,
 			signal,
 			action,
 		);
-		if (!claim) throw this.refuse(record.overrideRequest, "damaged saved request", caller, record.type);
-		return this.consume(claim, record.type, prompt, record.modelSelection, claim.request.thinking, caller);
+		if (!claim) throw this.refuse(record.overrideRequest, "damaged saved request", { caller, type: record.type });
+		return this.consume(claim, {
+			type: record.type,
+			prompt,
+			selection: record.modelSelection,
+			thinking: claim.request.thinking,
+			parent: caller,
+		});
 	}
 }

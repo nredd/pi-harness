@@ -17,6 +17,7 @@ import {
 	setMaxSubagentDepth,
 } from "../src/nested-tools.ts";
 import { encodeCwd, transcriptRoot } from "../src/output-file.ts";
+import { OverridePolicy } from "../src/override-policy.ts";
 import { resetPackageState, setProjectTrusted } from "../src/package-resources.ts";
 
 let cwd: string;
@@ -108,13 +109,19 @@ afterEach(() => {
 	setScopeModelsEnabled(false);
 });
 
-it("refuses an unconfigured child without a safe pre-override fallback", async () => {
-	records.set("parent-1", { baselineModel: null });
-	const result = await execute(tools()[0], { subagent_type: "scout", description: "read", prompt: "read" });
-	expect(result.isError).toBe(true);
-	expect(result.content[0].text).toContain("no safe parent fallback");
-	expect(spawnAndWait).not.toHaveBeenCalled();
-});
+it.each([false, true])(
+	"refuses an unconfigured child without a safe pre-override fallback (audit: %s)",
+	async (audit) => {
+		const overrides = new OverridePolicy(true);
+		if (audit) manager = { ...manager, overrides };
+		records.set("parent-1", { baselineModel: null });
+		const result = await execute(tools()[0], { subagent_type: "scout", description: "read", prompt: "read" });
+		expect(result.isError).toBe(true);
+		expect(result.content[0].text).toContain("no safe parent fallback");
+		if (audit) expect(overrides.decisions().at(-1)).toContain("no safe parent fallback");
+		expect(spawnAndWait).not.toHaveBeenCalled();
+	},
+);
 
 describe("nested type availability (#331, #333)", () => {
 	const opts = () => ({ configCwd: cwd, projectTrusted: true, homeDir: join(cwd, "home") });

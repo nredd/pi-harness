@@ -46,9 +46,11 @@ import {
 import { notifyScopeWarning } from "./model-scope.ts";
 import {
 	admitModelSelection,
+	definitionInputs,
 	describeSelection,
 	type ModelSelection,
 	modelSelectionNote,
+	needsModelAdmission,
 	selectionInputs,
 	selectModel,
 } from "./model-selection.ts";
@@ -958,12 +960,11 @@ export class AgentManager {
 			selectModel({
 				homeDir: options.homeDir ?? this.homeDir,
 				agentType: type,
-				definitionModel: getAgentConfig(type)?.model,
+				...definitionInputs(getAgentConfig(type)),
 				paramModel: options.model,
 				parentModel: ctx.model,
 				registry: ctx.modelRegistry,
 				cwd: options.configCwd ?? ctx.cwd,
-				agentLabel: getAgentConfig(type)?.displayName,
 			});
 		if (typeof selection === "string") throw new Error(selection);
 		if (!options.modelSelection) notifyScopeWarning(ctx, selection.scopeWarning, this.warnedScopeMessages);
@@ -971,31 +972,33 @@ export class AgentManager {
 		const inputs = selectionInputs(selection);
 		if (this.overrides.enabled) {
 			if (!inputs || inputs.agentType !== type || (!claim && selection.source === "param")) {
-				throw this.overrides.refuse(
-					{ model: selection.requested ?? "unknown" },
-					"unverified selection",
-					options.parentAgentId ?? "root",
+				throw this.overrides.refuse({ model: selection.requested ?? "unknown" }, "unverified selection", {
+					caller: options.parentAgentId ?? "root",
 					type,
 					selection,
-				);
+				});
 			}
 			if (
 				claim?.request.thinking === undefined &&
 				options.thinkingLevel != null &&
 				options.thinkingLevel !== inputs.definitionThinking
 			) {
-				throw this.overrides.refuse(
-					{ thinking: options.thinkingLevel },
-					"unverified effort",
-					options.parentAgentId ?? "root",
+				throw this.overrides.refuse({ thinking: options.thinkingLevel }, "unverified effort", {
+					caller: options.parentAgentId ?? "root",
 					type,
 					selection,
-				);
+				});
 			}
 		}
 		// A reopen confirms before spawning and passes its own recheck instead of a claim.
 		const recheckOverride = claim
-			? this.overrides.consume(claim, type, prompt, selection, options.thinkingLevel, options.parentAgentId)
+			? this.overrides.consume(claim, {
+					type,
+					prompt,
+					selection,
+					thinking: options.thinkingLevel,
+					parent: options.parentAgentId,
+				})
 			: options.recheckOverride;
 		const baseline = claim?.request.model ? selectModel({ ...inputs!, paramModel: undefined }) : undefined;
 		options = { ...options, model: selection.model, modelSelection: selection, recheckOverride };
@@ -1353,8 +1356,11 @@ export class AgentManager {
 		try {
 			options.recheckOverride?.();
 			const selected = options.modelSelection;
-			if (selected && (selected.parentBaseline || (selected.tierBinding && !selected.tierAdmitted))) {
+			if (selected && needsModelAdmission(selected)) {
+				const hadTierBinding = Boolean(selected.tierBinding);
 				const block = await admitModelSelection(selected, ctx.modelRegistry, pi.events);
+				// Admission may drop an approved tier, but an inherited baseline is free to fail over.
+				if (hadTierBinding) options.recheckOverride?.();
 				// A child that only inherits an admitted parent has no tier of its own to disclose.
 				if (selected.tier) record.modelTier = tierDisclosure(selected.tier);
 				record.modelFallback = selected.fallback;
@@ -1901,8 +1907,7 @@ export class AgentManager {
 			try {
 				recheckOverride = await this.overrides.confirmResume(
 					record,
-					prompt,
-					record.parentAgentId ?? "root",
+					{ prompt, caller: record.parentAgentId ?? "root" },
 					options?.approvalSignal ?? signal,
 				);
 			} finally {

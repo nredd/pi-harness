@@ -77,14 +77,12 @@ describe("scheduled override approval", () => {
 	it("refuses an unapproved or recurring explicit field before any write", () => {
 		const { scheduler, refuse, defer } = setup();
 		expect(() => scheduler.addJob(job(explicit))).toThrow(/override refused: no approval/);
-		expect(refuse).toHaveBeenLastCalledWith(explicit, expect.any(String), "root", "general-purpose");
+		expect(refuse).toHaveBeenLastCalledWith(explicit, expect.any(String), { caller: "root", type: "general-purpose" });
 		expect(() => scheduler.addJob(job({ thinking: "low" }))).toThrow(/no approval/);
-		expect(refuse).toHaveBeenLastCalledWith(
-			{ model: undefined, thinking: "low" },
-			expect.any(String),
-			"root",
-			"general-purpose",
-		);
+		expect(refuse).toHaveBeenLastCalledWith({ model: undefined, thinking: "low" }, expect.any(String), {
+			caller: "root",
+			type: "general-purpose",
+		});
 		expect(() => scheduler.addJob(job({ ...explicit, schedule: "5m" }), undefined, claim)).toThrow(/recurring/);
 		expect(scheduler.list()).toEqual([]);
 		expect(defer).not.toHaveBeenCalled();
@@ -97,8 +95,13 @@ describe("scheduled override approval", () => {
 		expect(defer).toHaveBeenCalledExactlyOnceWith(marked, "work", explicit);
 		expect(stored(id).overrideFields).toEqual(["model", "thinking"]);
 		expect(readFileSync(path, "utf8")).not.toContain("claim-marker");
+		scheduler.updateJob(id, { name: "renamed" });
 		await clock.advance(60_000);
-		expect(validate).toHaveBeenCalledWith(marked, "general-purpose", "work", expect.anything());
+		expect(validate).toHaveBeenCalledWith(marked, {
+			type: "general-purpose",
+			prompt: "work",
+			selection: expect.anything(),
+		});
 		expect(spawn).toHaveBeenCalledOnce();
 		expect(spawn.mock.calls[0]?.[4]).toMatchObject({
 			thinkingLevel: "max",
@@ -207,6 +210,46 @@ describe("scheduled override approval", () => {
 		expect(errors().at(-1)).toContain("override refused");
 	});
 
+	it.each(["past timestamp", "timer error"])("discards approval on arming failure: %s", async (kind) => {
+		const { scheduler, clock, spawn, errors, stored } = setup();
+		if (kind === "timer error") {
+			vi.spyOn(clock, "setTimeout").mockImplementationOnce(() => {
+				throw new Error("timer error");
+			});
+		}
+		const schedule = kind === "past timestamp" ? "+0s" : "+1m";
+		const { id } = scheduler.addJob(job({ ...explicit, schedule }), undefined, claim);
+		expect(errors()).toEqual([expect.stringContaining(kind === "past timestamp" ? "in the past" : "timer error")]);
+		if (kind === "past timestamp") expect(stored(id)).toMatchObject({ enabled: false, lastStatus: "error" });
+		scheduler.updateJob(id, { enabled: true, schedule: new Date(clock.now() + 60_000).toISOString() });
+		await clock.advance(60_000);
+		expect(spawn).not.toHaveBeenCalled();
+		expect(errors().at(-1)).toContain("override refused");
+	});
+
+	it.each(["reschedule", "disable", "reverted edit", "quota timing", "quota mode"])(
+		"invalidates the original approval on %s",
+		async (change) => {
+			const { scheduler, clock, spawn, errors } = setup();
+			const input = job({ ...explicit, quotaParked: change === "quota timing" });
+			const { id } = scheduler.addJob(input, undefined, claim);
+			if (change === "reschedule") scheduler.updateJob(id, { schedule: new Date(clock.now() + 1000).toISOString() });
+			if (change === "disable") {
+				scheduler.updateJob(id, { enabled: false });
+				scheduler.updateJob(id, { enabled: true });
+			}
+			if (change === "reverted edit") {
+				scheduler.updateJob(id, { prompt: "changed" });
+				scheduler.updateJob(id, { prompt: input.prompt });
+			}
+			if (change === "quota timing") scheduler.updateJob(id, {}, { kind: "wait", waitMs: 1000 });
+			if (change === "quota mode") scheduler.updateJob(id, { quotaParked: true });
+			await clock.advance(60_000);
+			expect(spawn).not.toHaveBeenCalled();
+			expect(errors()).toEqual([expect.stringContaining("override refused")]);
+		},
+	);
+
 	it("refuses an approved job whose fields were cleared", async () => {
 		const { scheduler, clock, spawn, refuse, errors } = setup();
 		const { id } = scheduler.addJob(job(explicit), undefined, claim);
@@ -214,7 +257,10 @@ describe("scheduled override approval", () => {
 		await clock.advance(60_000);
 		expect(spawn).not.toHaveBeenCalled();
 		expect(errors()).toEqual([expect.stringContaining("override refused")]);
-		expect(refuse).toHaveBeenLastCalledWith(claim.request, expect.any(String), "root", "general-purpose");
+		expect(refuse).toHaveBeenLastCalledWith(claim.request, expect.any(String), {
+			caller: "root",
+			type: "general-purpose",
+		});
 	});
 
 	it("keeps the stored values and behaviour when approval is off, and refuses them once it is on", async () => {

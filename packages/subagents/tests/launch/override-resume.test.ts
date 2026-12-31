@@ -2,19 +2,16 @@
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as modelSelection from "../../src/model-selection.ts";
-import { OverridePolicy } from "../../src/override-policy.ts";
 import { bootLaunchStack, expectHeld, heldTool, warmLaunchStack } from "../fixtures/launch-stack.ts";
 
 beforeAll(() => warmLaunchStack());
 
-/** One finished run that had a one-off `thinking`, under a policy that requires approval. */
-async function finished() {
-	const stack = await bootLaunchStack();
+/** One finished run that had a one-off `thinking`, requiring approval by default. */
+async function finished(enabled = true) {
+	const stack = await bootLaunchStack({ globalSettings: { requireOverrideApproval: enabled } });
 	// Imported here: the launch stack's runner double must register before anything loads the runner.
 	const { resumeAgent, runAgent } = await import("../../src/agent-runner.ts");
-	const overrides = new OverridePolicy(true);
-	Object.assign(stack.manager, { overrides });
-	overrides.bind(stack.context);
+	const { overrides } = stack.manager;
 	const gate = stack.holdAt(heldTool);
 	await stack.agent({ run_in_background: true });
 	const id = await expectHeld(gate);
@@ -149,8 +146,22 @@ describe("evicted reopen", () => {
 		stack.record.overrideRequest = { model: "test/one-off" };
 		stack.evict();
 		expect((await resume(stack, true)).content[0].text).toContain("no configured model");
+		expect(stack.manager.overrides.decisions().at(-1)).toContain("no configured model");
 		expect(stack.select).not.toHaveBeenCalled();
 		expect(stack.starts()).toBe(1);
+	});
+
+	it("keeps ordinary saved-session behavior when approval is disabled", async () => {
+		const stack = await finished(false);
+		stack.record.overrideRequest = { model: "test/one-off" };
+		stack.evict();
+		const gate = stack.holdAt(heldTool);
+		const resumed = resume(stack, true);
+		await expectHeld(gate);
+		gate.release();
+		await resumed;
+		expect(stack.select).not.toHaveBeenCalled();
+		expect(stack.starts()).toBe(2);
 	});
 
 	it("rechecks a reopen that waited for a slot, and starts nothing once it is stale", async () => {

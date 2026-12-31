@@ -1,19 +1,14 @@
 import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { selectModel } from "../../src/model-selection.ts";
 import { setModelTiers } from "../../src/model-tiers.ts";
-import { OverridePolicy } from "../../src/override-policy.ts";
 import { resetBudgetForTests, setBudgetPolicy } from "../../src/process-budget.ts";
 import { flush } from "../fixtures/boot-extension.ts";
 import { bootLaunchStack, expectHeld, heldTool, warmLaunchStack } from "../fixtures/launch-stack.ts";
 
 beforeAll(() => warmLaunchStack());
 
-async function protectedStack() {
-	const stack = await bootLaunchStack();
-	const overrides = new OverridePolicy(true);
-	Object.assign(stack.manager, { overrides });
-	overrides.bind(stack.context);
-	return stack;
+function protectedStack() {
+	return bootLaunchStack({ globalSettings: { requireOverrideApproval: true } });
 }
 
 it("rejects forged selection metadata and direct overrides before creating a record", async () => {
@@ -127,7 +122,8 @@ it("consumes before a failed start and accepts only a new decision", async () =>
 	});
 	if (typeof selection === "string") throw new Error(selection);
 	select.mockResolvedValue("Approve once");
-	const confirm = () => manager.overrides.approve("root", type, "go", { thinking: "low" }, selection);
+	const confirm = () =>
+		manager.overrides.approve({ caller: "root", type, prompt: "go", selection }, { thinking: "low" });
 	const overrideClaim = await confirm();
 	const options = { description: "read", thinkingLevel: "low" as const, overrideClaim, modelSelection: selection };
 	const fail = vi.fn(() => {
@@ -159,7 +155,10 @@ it.each([undefined, "@unmapped"])(
 		});
 		if (typeof selection === "string") throw new Error(selection);
 		select.mockResolvedValue("Approve once");
-		const overrideClaim = await manager.overrides.approve("rpc", type, "go", { model: "test/one" }, selection);
+		const overrideClaim = await manager.overrides.approve(
+			{ caller: "rpc", type, prompt: "go", selection },
+			{ model: "test/one" },
+		);
 		const id = manager.spawn(pi, context, type, "go", {
 			description: "review",
 			modelSelection: selection,

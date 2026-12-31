@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFile
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -1457,6 +1458,35 @@ describe("agent-runner session persistence", () => {
 		expect(existsSync(claimPath)).toBe(false);
 	});
 
+	it("replaces a saved virtual override before the reopened child answers", async () => {
+		const { SessionManager } = await vi.importActual<typeof import("@earendil-works/pi-coding-agent")>(
+			"@earendil-works/pi-coding-agent",
+		);
+		const dir = realpathSync(makeTestTempDir("runner-model-", onTestFinished));
+		const saved = SessionManager.create(ctx.cwd, dir);
+		saved.appendMessage(fauxAssistantMessage("previous answer"));
+		saved.appendModelChange("router", "frontier");
+		const file = saved.getSessionFile()!;
+		sessionManagerOpen.mockImplementationOnce(() => Object.assign(SessionManager.open(file), { kind: "reopened" }));
+		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
+		const { session } = createSession("OK");
+		session.model = { provider: "kid", id: "child" };
+		createAgentSession.mockResolvedValue({ session: Object.assign(session, { thinkingLevel: "medium" }) });
+		let savedModel: unknown;
+		session.prompt.mockImplementationOnce(async () => {
+			savedModel = SessionManager.open(file).buildSessionContext().model;
+		});
+
+		await runAgent(ctx, "Explore", "carry on", {
+			pi,
+			model: session.model as never,
+			thinkingLevel: "medium",
+			resumeSessionFile: file,
+			configuredThinking: true,
+		});
+		expect(savedModel).toEqual({ provider: "kid", modelId: "child" });
+	});
+
 	it.each([
 		["the model's default", "high", "low", "high"],
 		["the global default", undefined, "low", "low"],
@@ -1474,7 +1504,11 @@ describe("agent-runner session persistence", () => {
 		const file = join(realpathSync(makeTestTempDir("runner-effort-", onTestFinished)), "explore.jsonl");
 		writeFileSync(file, "{}\n");
 		const appendThinkingLevelChange = vi.fn();
-		sessionManagerOpen.mockImplementationOnce(() => ({ kind: "reopened", appendThinkingLevelChange }));
+		sessionManagerOpen.mockImplementationOnce(() => ({
+			kind: "reopened",
+			appendModelChange: vi.fn(),
+			appendThinkingLevelChange,
+		}));
 
 		await runAgent(ctx, "Explore", "carry on", {
 			pi,

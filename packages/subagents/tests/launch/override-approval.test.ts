@@ -54,8 +54,7 @@ describe("synchronous top-level spawn", () => {
 		expect(manager.overrides.refuse).toHaveBeenCalledExactlyOnceWith(
 			params,
 			expect.stringContaining("subagents:rpc:spawn"),
-			"registry",
-			"general-purpose",
+			{ caller: "registry", type: "general-purpose" },
 		);
 		expect(manager.spawn).not.toHaveBeenCalled();
 	});
@@ -90,11 +89,8 @@ describe("awaitable top-level launch", () => {
 		const signal = new AbortController().signal;
 		await launchTopLevel(pi, ctx, "general-purpose", "review it", { ...options, signal, overrideClaim: "forged" });
 		expect(manager.overrides.approve).toHaveBeenCalledExactlyOnceWith(
-			"rpc",
-			"general-purpose",
-			"review it",
+			{ caller: "rpc", type: "general-purpose", prompt: "review it", selection: expect.objectContaining({ model }) },
 			params,
-			expect.objectContaining({ model }),
 			signal,
 		);
 		expect(spawned(manager).overrideClaim).toBe(claim);

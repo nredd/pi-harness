@@ -4,19 +4,14 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { registerAgents } from "../../src/agent-types.ts";
 import { loadCustomAgents } from "../../src/custom-agents.ts";
-import { OverridePolicy } from "../../src/override-policy.ts";
 import { bootLaunchStack, expectHeld, heldTool, warmLaunchStack } from "../fixtures/launch-stack.ts";
 
 beforeAll(() => warmLaunchStack());
 
 async function protectedStack() {
-	const stack = await bootLaunchStack();
+	const stack = await bootLaunchStack({ globalSettings: { requireOverrideApproval: true } });
 	// Imported here: the launch stack's runner double must register before anything loads the runner.
 	const { runAgent } = await import("../../src/agent-runner.ts");
-	// The setting is global-only and the fixture writes project settings, so the policy is swapped in.
-	const overrides = new OverridePolicy(true);
-	Object.assign(stack.manager, { overrides });
-	overrides.bind(stack.context);
 	stack.select.mockImplementation(async () => "Approve once");
 	const define = (thinking: string) => {
 		const agents = join(stack.context.cwd, ".pi", "agents");

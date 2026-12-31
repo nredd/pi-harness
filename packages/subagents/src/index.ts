@@ -175,6 +175,7 @@ import { type ModelFallback, setAgentModels, setModelAliases, setModelScopeProvi
 import { isScopeModelsEnabled, notifyScopeWarning, setScopeModelsEnabled } from "./model-scope.ts";
 import {
 	admitModelSelection,
+	definitionInputs,
 	describeSelection,
 	modelIdentityNote,
 	modelSelectionNote,
@@ -3228,13 +3229,11 @@ Terse command-style prompts produce shallow, generic work.
 				: selectModel({
 						homeDir: options.homeDir,
 						agentType: subagentType,
-						definitionModel: customConfig?.model,
-						definitionThinking: customConfig?.thinking,
+						...definitionInputs(customConfig),
 						paramModel: params.model,
 						parentModel: ctx.model,
 						registry: ctx.modelRegistry,
 						cwd: ctx.cwd,
-						agentLabel: customConfig?.displayName,
 					});
 			if (typeof selection === "string") return { ...textResult(selection), isError: true };
 			let overrideClaim: OverrideClaim | undefined;
@@ -3242,11 +3241,8 @@ Terse command-style prompts produce shallow, generic work.
 			if (selection && manager.overrides.enabled && !params.schedule && explicit.length) {
 				try {
 					overrideClaim = await manager.overrides.approve(
-						"root",
-						subagentType,
-						params.prompt,
+						{ caller: "root", type: subagentType, prompt: params.prompt, selection },
 						params,
-						selection,
 						signal,
 					);
 				} catch (err) {
@@ -3419,19 +3415,14 @@ Terse command-style prompts produce shallow, generic work.
 				try {
 					if (manager.overrides.enabled && explicit.length) {
 						if (SubagentScheduler.detectSchedule(params.schedule as string, clock.now()).type !== "once")
-							throw manager.overrides.refuse(
-								params,
-								"recurring schedule requires configured routing",
-								"root",
-								subagentType,
+							throw manager.overrides.refuse(params, "recurring schedule requires configured routing", {
+								caller: "root",
+								type: subagentType,
 								selection,
-							);
+							});
 						overrideClaim = await manager.overrides.approve(
-							"root",
-							subagentType,
-							params.prompt,
+							{ caller: "root", type: subagentType, prompt: params.prompt, selection: selection! },
 							params,
-							selection!,
 							signal,
 						);
 					}

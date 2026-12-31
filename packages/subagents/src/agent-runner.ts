@@ -631,8 +631,8 @@ export interface RunOptions {
 	 */
 	verifyResumeFile?: () => string | undefined;
 	/**
-	 * Run `resumeSessionFile` at the configured or default effort and record it there,
-	 * instead of restoring the file's last one, which may be a spent override. Internal.
+	 * Record the resolved model and configured or default effort in `resumeSessionFile`
+	 * so a later reopen cannot restore a spent override. Internal.
 	 */
 	configuredThinking?: boolean;
 	/**
@@ -1714,8 +1714,11 @@ async function runClaimedAgent(
 	}
 
 	const { session } = await runInChildSessionContext(() => createAgentSession(sessionOpts));
-	// Pi does not record an explicit effort on an existing session; a later reopen would restore the old one.
-	if (options.configuredThinking) sessionManager.appendThinkingLevelChange(session.thinkingLevel);
+	// Pi skips these entries on reopen. A saved virtual model outlasts even a new physical reply.
+	if (options.configuredThinking) {
+		sessionManager.appendModelChange(childModel.provider, childModel.id);
+		sessionManager.appendThinkingLevelChange(session.thinkingLevel);
+	}
 	childMonitors.setSessionId(session.sessionManager?.getSessionId?.());
 	attachChildMonitors(session, childMonitors);
 
