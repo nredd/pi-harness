@@ -37,6 +37,12 @@ it("treats a design critic like any other call, binds the route and never logs a
 	);
 	expect(policy.decisions().join()).not.toContain("private assignment");
 	expect(policy.decisions().join()).toContain("approved once");
+	policy.started({ type: call[1], overrideRequest: request, modelSelection: selected }, undefined, "low");
+	expect(JSON.parse(policy.decisions().at(-1)!)).toMatchObject({
+		thinking: "off",
+		effectiveThinking: "low",
+		outcome: "started",
+	});
 	const validate = (s: ModelSelection) => policy.validate(claim, call[1], call[2], s);
 	expect(() => policy.validate({ ...claim }, call[1], call[2], selected)).toThrow(/missing/);
 	expect(() => policy.validate(claim, "worker", call[2], selected)).toThrow(/stale/);
@@ -104,15 +110,20 @@ it("times out a stalled UI, cancels waiting requests, and ignores late answers",
 });
 
 it("serializes owner decisions without blocking default routes", async () => {
+	vi.useFakeTimers();
 	const policy = new OverridePolicy(true);
 	const first = deferred<string>();
-	const select = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValue("Approve once");
+	const next = deferred<string>();
+	const select = vi.fn().mockReturnValueOnce(first.promise).mockReturnValue(next.promise);
 	policy.bind(root(select));
 	const one = policy.approve(...call);
 	const two = policy.approve("root", "worker", "assignment B", request, selected);
-	await policy.approve("root", "worker", "ordinary", {}, selected);
+	await policy.approve("root", "worker", "ordinary", { thinking: " " }, selected);
+	await vi.advanceTimersByTimeAsync(59_000);
 	first.resolve("Deny");
 	await expect(one).rejects.toThrow(/denied/);
+	await vi.advanceTimersByTimeAsync(2_000);
+	next.resolve("Approve once");
 	const claim = (await two)!;
 	expect(select).toHaveBeenCalledTimes(2);
 	expect(() => policy.defer(claim, "other", request)).toThrow(/changed/);

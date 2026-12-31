@@ -331,8 +331,11 @@ export interface AgentRecord {
 	modelSelection?: ModelSelection;
 	/** Request provenance only, never a grant. */
 	overrideRequest?: import("./override-policy.ts").OverrideRequest;
-	/** Parent fallback without the one-off model. Null means no safe baseline. */
-	baselineModel?: ModelSelection["model"] | null;
+	/**
+	 * Selection without the one-off model, for unconfigured descendants to inherit. Its tier binding is
+	 * admitted when one launches. Null means no safe baseline.
+	 */
+	baselineModel?: ModelSelection | null;
 	/** Actual run's tier provenance, preserved through eviction and replay. */
 	modelTier?: TierDisclosure;
 	/** Prior evicted run's outcome, never the continuation's selection or disclosure. */

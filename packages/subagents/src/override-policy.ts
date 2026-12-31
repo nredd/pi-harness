@@ -1,7 +1,7 @@
 /** One root UI decision per explicit dispatch. Never persist the capability or forward it to a child. */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { type Clock, realClock } from "./clock.ts";
+import { type Clock, realClock, type TimerHandle } from "./clock.ts";
 import { type ModelSelection, safeRef, selectionInputs, selectModel } from "./model-selection.ts";
 import type { AgentRecord } from "./types.ts";
 
@@ -23,11 +23,9 @@ function route(selection: ModelSelection): string {
 	]);
 }
 
-/** Explicit inputs only: blank model names are unset; even thinking "off" is a request. */
+/** Explicit inputs only: blank values are unset; even thinking "off" is a request. */
 export function overrideFields(params: OverrideRequest) {
-	return (["model", "thinking"] as const).filter((field) =>
-		field === "model" ? params.model?.trim() : params.thinking != null,
-	);
+	return (["model", "thinking"] as const).filter((field) => params[field]?.trim());
 }
 
 function currentRoute(selection: ModelSelection, expected: string): boolean {
@@ -74,8 +72,33 @@ export class OverridePolicy {
 		return this.history.slice();
 	}
 
-	private record(request: OverrideRequest, outcome: string, caller: string, type: string, selection?: ModelSelection) {
-		const selected = selection?.model;
+	/** Record what the session reports after tier admission and effort normalization. */
+	started(
+		record: Pick<AgentRecord, "overrideRequest" | "parentAgentId" | "type" | "modelSelection">,
+		model: ModelSelection["model"],
+		thinking: string,
+	): void {
+		if (record.overrideRequest)
+			this.record(
+				record.overrideRequest,
+				"started",
+				record.parentAgentId ?? "root",
+				record.type,
+				record.modelSelection,
+				model,
+				thinking,
+			);
+	}
+
+	private record(
+		request: OverrideRequest,
+		outcome: string,
+		caller: string,
+		type: string,
+		selection?: ModelSelection,
+		selected = selection?.model,
+		thinking?: string,
+	) {
 		this.history.push(
 			JSON.stringify({
 				caller: safeRef(caller),
@@ -84,6 +107,7 @@ export class OverridePolicy {
 				model: safeRef(request.model),
 				thinking: safeRef(request.thinking),
 				effective: safeRef(selected && `${selected.provider}/${selected.id}`),
+				effectiveThinking: safeRef(thinking),
 				outcome,
 			}),
 		);
@@ -131,7 +155,7 @@ export class OverridePolicy {
 		if (!this.enabled || !fields.length) return undefined;
 		const request = Object.freeze({
 			model: fields.includes("model") ? params.model : undefined,
-			thinking: params.thinking ?? undefined,
+			thinking: fields.includes("thinking") ? params.thinking : undefined,
 		});
 		const root = this.root;
 		const deny = (reason: string) => this.refuse(request, reason, caller, type, selection);
@@ -149,7 +173,7 @@ export class OverridePolicy {
 		const controller = new AbortController();
 		this.pending.add(controller);
 		const cancel = () => controller.abort();
-		const timer = this.clock.setTimeout(cancel, 60_000);
+		let timer: TimerHandle | undefined;
 		signal?.addEventListener("abort", cancel, { once: true });
 		const aborted = new Promise<undefined>((resolve) =>
 			controller.signal.addEventListener("abort", () => resolve(undefined), { once: true }),
@@ -165,6 +189,7 @@ export class OverridePolicy {
 		try {
 			await Promise.race([ahead, aborted]);
 			if (controller.signal.aborted) throw deny("cancelled while waiting");
+			timer = this.clock.setTimeout(cancel, 60_000);
 			const selected = selection.model;
 			const title = `Agent override (one ${action})\n${JSON.stringify({
 				caller,
@@ -188,7 +213,7 @@ export class OverridePolicy {
 			this.record(request, "approved once", caller, type, selection);
 			return claim;
 		} finally {
-			timer.cancel();
+			timer?.cancel();
 			signal?.removeEventListener("abort", cancel);
 			this.pending.delete(controller);
 			release();
@@ -244,14 +269,17 @@ export class OverridePolicy {
 		};
 	}
 
-	/** Completed sessions keep their route but never the previous confirmation. */
+	/**
+	 * Completed sessions keep their route but never the previous confirmation. Spends the new one
+	 * and returns the recheck a delayed start must run first.
+	 */
 	async confirmResume(
 		record: Pick<AgentRecord, "type" | "overrideRequest" | "modelSelection">,
 		prompt: string,
 		caller: string,
 		signal?: AbortSignal,
 		action: "resume" | "reopen" = "resume",
-	): Promise<void> {
+	): Promise<(() => void) | undefined> {
 		if (!this.enabled || !record.overrideRequest) return;
 		if (!record.modelSelection)
 			throw this.refuse(record.overrideRequest, "saved route unavailable", caller, record.type);
@@ -265,6 +293,6 @@ export class OverridePolicy {
 			action,
 		);
 		if (!claim) throw this.refuse(record.overrideRequest, "damaged saved request", caller, record.type);
-		this.claims.delete(claim);
+		return this.consume(claim, record.type, prompt, record.modelSelection, claim.request.thinking, caller);
 	}
 }

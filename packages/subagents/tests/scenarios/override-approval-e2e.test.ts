@@ -239,6 +239,48 @@ describe("one-off override approval e2e", () => {
 		expect(starts.slice(before).map((start) => start.as)).toEqual(["root-4"]);
 	});
 
+	it("reopens an evicted run at its default effort, not the spent `thinking`, also the second time", async () => {
+		const titles: string[] = [];
+		const { s, h, starts, results, ids } = await host(
+			async (title) => {
+				titles.push(title);
+				return "Approve once";
+			},
+			// A reasoning model, and a saved session to reopen.
+			{ agentModels: { critic: "kid/child" }, rememberAgents: true },
+		);
+		// The type has no `thinking:`, so only the session file remembers the one-off.
+		await round(h, results, {
+			as: "root-1",
+			calls: [agent("critic", { as: "once" }, { thinking: "max" }), agent("critic", { as: "control" })],
+		});
+		const completed: string[] = [];
+		s.pi?.events.on("subagents:completed", (event) => completed.push((event as { id: string }).id));
+		for (const [at, as] of [
+			[2, "reopened"],
+			[3, "again"],
+		] as const) {
+			// Past the retention window, so the resume reopens the saved session.
+			await s.clock.advance(61 * 60_000);
+			// The advance delivers held completion notices, each a parent turn of its own.
+			await vi.waitFor(() => expect(h.session.isStreaming).toBe(false));
+			// A reopened run keeps its description, so this always names the newest id.
+			const from = ids.get("once") ?? "";
+			await round(h, results, {
+				as: `root-${at}`,
+				calls: [agent("critic", { as }, { resume: from, run_in_background: true as never })],
+			});
+			await vi.waitFor(() => expect(completed.filter((id) => id !== from)).toContain(ids.get("once")));
+			expect(ids.get("once")).not.toBe(from);
+		}
+		const effort = (as: string) => starts.find((start) => start.as === as)?.reasoning;
+		expect(effort("once")).not.toBe(effort("control"));
+		expect(effort("reopened")).toBe(effort("control"));
+		expect(effort("again")).toBe(effort("control"));
+		// The launch and its one reopen: the reopened run is on its configured route.
+		expect(titles).toHaveLength(2);
+	});
+
 	it.each([
 		["model", { model: "once/big" }],
 		["thinking", { thinking: "off" }],

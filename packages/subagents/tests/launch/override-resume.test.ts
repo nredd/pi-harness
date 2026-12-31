@@ -31,7 +31,7 @@ async function finished() {
 		stack.select.mockReturnValue(reply.promise);
 		return (choice: string) => reply.resolve(choice);
 	};
-	return { ...stack, id, record, answer, starts, evict, pendingAnswer };
+	return { ...stack, id, record, overrides, answer, starts, evict, pendingAnswer };
 }
 
 const resume = (stack: Awaited<ReturnType<typeof finished>>, background: boolean) =>
@@ -106,7 +106,7 @@ describe("evicted reopen", () => {
 		expect(stack.starts()).toBe(1);
 	});
 
-	it("reopens once approved, still marked as overridden", async () => {
+	it("reopens once approved on the configured route, no longer marked as overridden", async () => {
 		const stack = await finished();
 		stack.evict();
 		stack.answer("Approve once");
@@ -114,32 +114,71 @@ describe("evicted reopen", () => {
 		const resumed = resume(stack, true);
 		const next = await expectHeld(gate);
 		expect(next).not.toBe(stack.id);
-		expect(stack.manager.getRecord(next)?.overrideRequest).toEqual({ thinking: "max" });
-		expect(stack.pi.appendEntry).toHaveBeenCalledWith(
-			"subagents:record",
-			expect.objectContaining({ id: next, overrideRequest: { thinking: "max" } }),
-		);
+		expect(stack.manager.getRecord(next)?.overrideRequest).toBeUndefined();
+		const rows = stack.pi.appendEntry.mock.calls
+			.map((call: unknown[]) => call[1])
+			.filter((row: any) => row.id === next);
+		expect(rows.length).toBeGreaterThan(0);
+		for (const row of rows) expect(row).not.toHaveProperty("overrideRequest");
 		gate.release();
 		await resumed;
+		// Its next round is an ordinary resume: no dialog, so it also works without a UI.
+		await stack.agent({ resume: next, prompt: "another round", run_in_background: false });
+		expect(stack.select).toHaveBeenCalledOnce();
+		expect(stack.starts()).toBe(3);
 	});
 
-	it.each([
-		["keeps the configured fallback", false],
-		["leaves no fallback without a configured model", true],
-	])("%s for descendants of a reopened one-off model", async (_name, unrouted) => {
+	it("replaces a one-off model with the configured one", async () => {
 		const stack = await finished();
 		stack.record.overrideRequest = { model: "test/one-off" };
 		stack.evict();
 		stack.answer("Approve once");
 		// The parent's model is the only route this type has.
-		if (!unrouted) Object.assign(stack.context, { model: { provider: "test", id: "configured", name: "configured" } });
+		Object.assign(stack.context, { model: { provider: "test", id: "configured", name: "configured" } });
 		const gate = stack.holdAt(heldTool);
 		const resumed = resume(stack, true);
 		const next = await expectHeld(gate);
-		expect(stack.manager.getRecord(next)?.baselineModel).toBe(unrouted ? null : undefined);
+		expect(stack.manager.getRecord(next)?.modelSelection?.model?.id).toBe("configured");
 		expect(stack.select.mock.calls[0]![0]).toContain("test/one-off");
 		gate.release();
 		await resumed;
+	});
+
+	it("refuses a one-off model with no configured model to replace it", async () => {
+		const stack = await finished();
+		stack.record.overrideRequest = { model: "test/one-off" };
+		stack.evict();
+		expect((await resume(stack, true)).content[0].text).toContain("no configured model");
+		expect(stack.select).not.toHaveBeenCalled();
+		expect(stack.starts()).toBe(1);
+	});
+
+	it("rechecks a reopen that waited for a slot, and starts nothing once it is stale", async () => {
+		const stack = await finished();
+		stack.evict();
+		stack.answer("Approve once");
+		stack.manager.setMaxConcurrent(1);
+		const gate = stack.holdAt(heldTool);
+		await stack.agent({ run_in_background: true, description: "slot holder" });
+		await expectHeld(gate);
+		const resumed = resume(stack, true);
+		await vi.waitFor(() => expect(stack.manager.latestId(stack.id)).not.toBe(stack.id));
+		// The session that confirmed it is gone by the time a slot frees up.
+		stack.overrides.bind(undefined);
+		gate.release();
+		// A queued reopen was already announced, so the refusal lands on the new record.
+		const announced = (await resumed).content[0].text;
+		const next = stack.manager.getRecord(/Agent ID: (\S+)/.exec(announced)![1]!)!;
+		await vi.waitFor(() => expect(next.status).toBe("error"));
+		expect(next.error).toMatch(/stale queued dispatch/);
+		expect(stack.starts()).toBe(2);
+		// Still reopenable, and only with a new confirmation.
+		expect(stack.manager.latestId(stack.id)).toBe(stack.id);
+		stack.overrides.bind(stack.context);
+		stack.manager.setMaxConcurrent(10);
+		await resume(stack, true);
+		expect(stack.select).toHaveBeenCalledTimes(2);
+		expect(stack.starts()).toBe(3);
 	});
 
 	it("asks once for two reopens, and drops an answer the session no longer wants", async () => {

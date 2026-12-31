@@ -149,8 +149,11 @@ describe("resolveAgentInvocationConfig — thinking precedence", () => {
 		expect(resolved.thinking).toBe("max");
 	});
 
-	it("uses the agent thinking default when the caller omits it", () => {
-		const resolved = resolveAgentInvocationConfig(makeConfig({ thinking: "low" }), { model: "provider/param-model" });
+	it.each([undefined, "", " "])("uses the agent default for unset thinking %j", (thinking) => {
+		const resolved = resolveAgentInvocationConfig(makeConfig({ thinking: "low" }), {
+			model: "provider/param-model",
+			thinking,
+		});
 
 		expect(resolved.thinking).toBe("low");
 	});

@@ -631,6 +631,11 @@ export interface RunOptions {
 	 */
 	verifyResumeFile?: () => string | undefined;
 	/**
+	 * Run `resumeSessionFile` at the configured or default effort and record it there,
+	 * instead of restoring the file's last one, which may be a spent override. Internal.
+	 */
+	configuredThinking?: boolean;
+	/**
 	 * True when another agent spawned this one. Only top-level agents get a
 	 * handle, so only they can be reopened by name — which is the whole reason
 	 * `rememberAgents` persists a session at all. A nested run's transcript would
@@ -1528,8 +1533,15 @@ async function runClaimedAgent(
 	const childModel = await childModelFor(ctx.modelRegistry, services.modelRuntime, model);
 	if (options.modelSelection.fallback) options.onModelFallback?.(options.modelSelection.fallback);
 
-	const thinkingLevel =
+	let thinkingLevel =
 		options.thinkingLevel ?? tierThinking(options.modelSelection.tierBinding, childModel) ?? agentConfig?.thinking;
+	if (options.configuredThinking) {
+		// What a fresh session would get. Pi does not export its own last resort, "medium".
+		thinkingLevel ??=
+			(childModel && sessionSettingsManager.getModelThinkingLevel(childModel.provider, childModel.id)) ??
+			sessionSettingsManager.getDefaultThinkingLevel() ??
+			"medium";
+	}
 
 	const disallowedSet = agentConfig?.disallowedTools ? new Set(agentConfig.disallowedTools) : undefined;
 
@@ -1702,6 +1714,8 @@ async function runClaimedAgent(
 	}
 
 	const { session } = await runInChildSessionContext(() => createAgentSession(sessionOpts));
+	// Pi does not record an explicit effort on an existing session; a later reopen would restore the old one.
+	if (options.configuredThinking) sessionManager.appendThinkingLevelChange(session.thinkingLevel);
 	childMonitors.setSessionId(session.sessionManager?.getSessionId?.());
 	attachChildMonitors(session, childMonitors);
 

@@ -1,0 +1,168 @@
+import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
+import { setAgentModels } from "../src/model-resolver.ts";
+import { admitModelSelection, type ModelSelection, selectModel } from "../src/model-selection.ts";
+import { setModelTiers } from "../src/model-tiers.ts";
+import { createNestedSubagentTools } from "../src/nested-tools.ts";
+import { OverridePolicy } from "../src/override-policy.ts";
+import { bootLaunchStack, expectHeld, heldTool, warmLaunchStack } from "./fixtures/launch-stack.ts";
+
+beforeAll(() => warmLaunchStack());
+
+const WORKER = "general-purpose";
+
+/** A runs on an approved override while its configured route is `route`; `blocked` refs are over quota. */
+async function overriddenParent(route: string, resolution = {}) {
+	const stack = await bootLaunchStack();
+	const { manager, pi, context, select } = stack;
+	const { runAgent } = await import("../src/agent-runner.ts");
+	const models = ["session", "x", "y", "one-off"].map((id) => ({ provider: "test", id, name: id }));
+	const registry = {
+		find: (provider: string, id: string) => models.find((m) => m.provider === provider && m.id === id),
+		getAll: () => models,
+		getAvailable: () => models,
+	};
+	Object.assign(context, { modelRegistry: registry, model: models[0] });
+	const blocked = new Set<string>();
+	const admitted: string[] = [];
+	const stop = pi.events.on("router:rpc:admit", (data: unknown) => {
+		const { requestId, model } = data as { requestId: string; model: string };
+		admitted.push(model);
+		pi.events.emit(`router:rpc:admit:reply:${requestId}`, { success: true, data: { ok: !blocked.has(model) } });
+	});
+	setModelTiers({ pair: ["test/x", "test/y"], gone: ["test/missing"] }, resolution);
+	setAgentModels({ [WORKER]: route });
+	onTestFinished(() => {
+		stop();
+		setModelTiers(undefined, undefined);
+		setAgentModels(undefined);
+	});
+	const overrides = new OverridePolicy(true);
+	Object.assign(manager, { overrides });
+	overrides.bind(context);
+	select.mockResolvedValue("Approve once");
+
+	const selection = selectModel({
+		agentType: WORKER,
+		paramModel: "test/one-off",
+		parentModel: context.model,
+		registry: context.modelRegistry,
+		cwd: context.cwd,
+	});
+	if (typeof selection === "string") throw new Error(selection);
+	const overrideClaim = await overrides.approve("root", WORKER, "go", { model: "test/one-off" }, selection);
+	const gate = stack.holdAt(heldTool);
+	const parentId = manager.spawn(pi, context, WORKER, "go", {
+		description: "A",
+		modelSelection: selection,
+		overrideClaim,
+		isBackground: true,
+	});
+	await expectHeld(gate);
+	setAgentModels(undefined);
+	// A's session runs on the one-off model, which its descendants see as `ctx.model`.
+	const childContext = { ...context, model: models[3] };
+
+	/** Launch from `parent` through its real nested `Agent` tool and report what the runner was handed. */
+	async function nested(parent: string, params: object = {}) {
+		const agent = createNestedSubagentTools({
+			manager,
+			pi,
+			parentAgentId: parent,
+			depth: manager.getRecord(parent)!.depth!,
+			maxSubagentDepth: 5,
+			allowedSubagents: "all",
+			configCwd: context.cwd,
+			projectTrusted: true,
+		}).find((tool) => tool.name === "Agent")!;
+		const child = stack.holdAt(heldTool);
+		const before = vi.mocked(runAgent).mock.calls.length;
+		const result = agent.execute(
+			"nested",
+			{ subagent_type: WORKER, description: "child", prompt: "work", run_in_background: true, ...params },
+			undefined,
+			undefined,
+			childContext,
+		);
+		const answer = (await result) as { isError?: boolean; content: { text: string }[] };
+		if (answer.isError) return { id: "", model: undefined, text: answer.content[0]!.text, options: undefined };
+		const id = await expectHeld(child);
+		const options = vi.mocked(runAgent).mock.calls[before]![3];
+		return { id, model: options.modelSelection.model?.id, text: answer.content[0]!.text, options };
+	}
+	return { stack, manager, parentId, nested, blocked, admitted };
+}
+
+it("admits the baseline tier when an unconfigured child launches", async () => {
+	const { parentId, nested, blocked, admitted, manager, stack } = await overriddenParent("@pair");
+	expect(admitted).toEqual([]);
+	blocked.add("test/x");
+	const child = await nested(parentId);
+	expect(child.model).toBe("y");
+	expect(admitted).toEqual(["test/x", "test/y"]);
+	const record = manager.getRecord(child.id)!;
+	expect(record.modelTier).toBeUndefined();
+	// A later confirmation previews the admitted model, not the pre-admission `x`.
+	record.overrideRequest = { thinking: "low" };
+	const recheck = await manager.overrides.confirmResume(record, "again", parentId);
+	expect(recheck).not.toThrow();
+	expect(stack.select).toHaveBeenCalledTimes(2);
+});
+
+it("carries the pending baseline through further overrides to a grandchild", async () => {
+	const { parentId, nested, blocked } = await overriddenParent("@pair");
+	blocked.add("test/x");
+	// B is itself overridden, so its baseline is still A's configured tier.
+	const b = await nested(parentId, { model: "test/one-off" });
+	expect(b.model).toBe("one-off");
+	expect((await nested(b.id)).model).toBe("y");
+});
+
+it("refuses the child when every baseline member is over quota", async () => {
+	const { parentId, nested, blocked, manager } = await overriddenParent("@pair");
+	blocked.add("test/x").add("test/y");
+	expect((await nested(parentId)).text).toMatch(/exhausted[\s\S]*was not started/);
+	expect([...manager.records()].filter((record) => record.parentAgentId === parentId)).toEqual([]);
+});
+
+it("falls back to the admitted baseline when the child's own tier is unavailable", async () => {
+	const { parentId, nested, blocked } = await overriddenParent("@pair");
+	blocked.add("test/x");
+	for (const route of ["@gone", "@unmapped"]) {
+		setAgentModels({ [WORKER]: route });
+		const child = await nested(parentId);
+		expect(child.model).toBe("y");
+		expect(child.options?.modelSelection.fallback?.used).toBe("test/y");
+	}
+});
+
+it.each([true, false])(
+	"admits the baseline if a child tier disappears after selection (exhausted: %s)",
+	async (exhausted) => {
+		const { parentId, manager, stack, blocked } = await overriddenParent("@pair");
+		blocked.add("test/x");
+		if (exhausted) blocked.add("test/y");
+		const selection: ModelSelection = {
+			source: "param",
+			model: stack.context.model,
+			outcome: "resolved",
+			tierBinding: { kind: "static", tier: "gone", members: ["test/missing"] },
+			parentBaseline: manager.getRecord(parentId)!.baselineModel!,
+		};
+		const block = await admitModelSelection(selection, stack.context.modelRegistry, stack.pi.events);
+		if (exhausted) expect(block).toBeDefined();
+		else {
+			expect(block).toBeUndefined();
+			expect(selection.fallback?.used).toBe("test/y");
+		}
+	},
+);
+
+it("admits the parent only when the child ends up on its model", async () => {
+	const { parentId, nested, blocked, admitted } = await overriddenParent("@pair");
+	blocked.add("test/x").add("test/y");
+	setAgentModels({ [WORKER]: "test/session" });
+	expect((await nested(parentId)).model).toBe("session");
+	expect(admitted).toEqual([]);
+	setAgentModels({ [WORKER]: "@gone" });
+	expect((await nested(parentId)).text).toMatch(/exhausted[\s\S]*was not started/);
+});

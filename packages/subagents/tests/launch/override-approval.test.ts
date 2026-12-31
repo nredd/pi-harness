@@ -60,9 +60,9 @@ describe("synchronous top-level spawn", () => {
 		expect(manager.spawn).not.toHaveBeenCalled();
 	});
 
-	it("starts an unset launch and strips a forged claim", () => {
+	it.each([null, " "])("starts an unset launch (%j) and strips a forged claim", (thinkingLevel) => {
 		const { manager, spawnTopLevel } = setup();
-		spawnTopLevel(pi, ctx, "general-purpose", "x", { model: " ", thinkingLevel: null, overrideClaim: claim });
+		spawnTopLevel(pi, ctx, "general-purpose", "x", { model: " ", thinkingLevel, overrideClaim: claim });
 		expect(spawned(manager)).not.toHaveProperty("overrideClaim");
 	});
 

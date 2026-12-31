@@ -57,7 +57,7 @@ export function couldNotResume(target: string, failure: ReopenFailure): string {
 /**
  * The one-off fields a launch passes, or undefined when it passes neither.
  * Presence is what counts: a value equal to the configured default is still an
- * override. A null or blank `model` and a null `thinkingLevel` mean unset.
+ * override. Null or blank `model` and `thinkingLevel` mean unset.
  */
 function requestedOverrides(options: { model?: unknown; thinkingLevel?: unknown }) {
 	const { model, thinkingLevel } = options;
@@ -179,6 +179,8 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 
 	const sanitize = (options: any) => {
 		const safeOptions = { ...(options ?? {}) };
+		if (typeof safeOptions.thinkingLevel === "string" && !safeOptions.thinkingLevel.trim())
+			delete safeOptions.thinkingLevel;
 		delete safeOptions.parentAgentId;
 		delete safeOptions.depth;
 		delete safeOptions.maxSubagentDepth;
@@ -212,6 +214,8 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		// Approval authority comes only from `manager.overrides`, never from a caller.
 		delete safeOptions.overrideClaim;
 		delete safeOptions.recheckOverride;
+		// Only a confirmed reopen may replace the effort its session file records.
+		delete safeOptions.configuredThinking;
 		delete safeOptions.previousModelTier;
 		delete safeOptions.previousModelFallback;
 		return safeOptions;
@@ -298,7 +302,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		type: string,
 		prompt: string,
 		signal?: AbortSignal,
-	): Promise<{ selection: ModelSelection } | { refusal: string }> {
+	): Promise<{ selection: ModelSelection; recheckOverride?: () => void } | { refusal: string }> {
 		if (awaitingReopenApproval.has(entry.id)) return { refusal: "its override confirmation is already pending." };
 		const config = getAgentConfig(type);
 		const selection = selectModel({
@@ -311,9 +315,13 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			agentLabel: config?.displayName,
 		});
 		if (typeof selection === "string") return { refusal: selection };
+		// Without a configured model the session file would restore the one-off.
+		if (entry.overrideRequest!.model && !selection.model)
+			return { refusal: "it has no configured model to replace its override; start a new agent instead." };
 		awaitingReopenApproval.add(entry.id);
+		let recheckOverride: (() => void) | undefined;
 		try {
-			await manager.overrides.confirmResume(
+			recheckOverride = await manager.overrides.confirmResume(
 				{ type, overrideRequest: entry.overrideRequest, modelSelection: selection },
 				prompt,
 				"root",
@@ -328,7 +336,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		// A session switch may have dropped the conversation while the owner decided.
 		if (!manager.tombstoneById(entry.id)) return { refusal: "it is no longer reopenable in this session." };
 		notifyScopeWarning(ctx, selection.scopeWarning, manager.warnedScopeMessages);
-		return { selection };
+		return { selection, recheckOverride };
 	}
 
 	/**
@@ -408,12 +416,21 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			return { ok: false, failure: { reason: "type-unavailable", type: entry.type } };
 		}
 
-		const overrideRequest = entry.overrideRequest;
 		let approvedSelection: ModelSelection | undefined;
-		if (overrideRequest) {
+		let recheckOverride: (() => void) | undefined;
+		if (entry.overrideRequest) {
 			const confirmed = await confirmReopen(ctx, entry, dispatch.type, prompt, opts.signal);
 			if ("refusal" in confirmed) return { ok: false, failure: { reason: "spawn-failed", message: confirmed.refusal } };
 			approvedSelection = confirmed.selection;
+			// A queued reopen fails after it was announced: the old id must stay reopenable.
+			recheckOverride = () => {
+				try {
+					confirmed.recheckOverride?.();
+				} catch (err) {
+					manager.unlinkSuccessor(entry.id);
+					throw err;
+				}
+			};
 		}
 
 		let id: string | undefined;
@@ -427,20 +444,9 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 				requiredTools: opts.requiredTools,
 				reclaim: { handle: entry.handle, alias: entry.alias },
 				previousId: entry.id,
-				// The conversation stays an overridden one: its next round asks again. Set
-				// before the start, so the first journal row already carries it.
-				...(overrideRequest
-					? {
-							modelSelection: approvedSelection,
-							onPrepare: (agentId: string) => {
-								const record = manager.getRecord(agentId)!;
-								record.overrideRequest = overrideRequest;
-								// The approved route is the configured one, so descendants may inherit it.
-								// Without a model the session file could restore the one-off, so refuse them.
-								if (!approvedSelection!.model) record.baselineModel = null;
-							},
-						}
-					: {}),
+				// The approved reopen runs the configured route and effort, so the new record
+				// carries no override: nothing of the one-off is left to confirm later.
+				...(approvedSelection ? { modelSelection: approvedSelection, configuredThinking: true, recheckOverride } : {}),
 				resumeSessionFile: entry.sessionFile,
 				verifyResumeFile,
 				// Historical disclosures never replace the continuation's current selection.

@@ -93,6 +93,8 @@ export interface ModelSelection {
 	tierParent?: Model<Api>;
 	/** Startup-only enabledModels allowlist carried from preflight into tier admission. */
 	tierScope?: Set<string>;
+	/** Startup-only unadmitted tier selection behind the parent model, when that model is only a preview. */
+	parentBaseline?: ModelSelection;
 }
 
 /** Inputs in dispatch precedence order, including shadowed defaults; blank strings are unset. */
@@ -150,6 +152,8 @@ export interface ModelSelectionRequest {
 	definitionModel?: string;
 	paramModel?: string | Model<Api> | null;
 	parentModel: Model<Api> | undefined;
+	/** The selection `parentModel` previews, when it is not what the parent runs on. */
+	parentBaseline?: ModelSelection;
 	registry: ModelRegistry;
 	cwd: string;
 	agentLabel?: string;
@@ -209,6 +213,10 @@ function prepareModelSelection(request: ModelSelectionRequest, allowed?: Readonl
 			}
 		}
 	}
+	// Only a selection that can end up on the parent model needs the parent's admission.
+	const parent = request.parentBaseline;
+	const pending = parent && (parent.parentBaseline || (parent.tierBinding && !parent.tierAdmitted));
+	if (pending && (selection.outcome !== "resolved" || selection.tierBinding)) selection.parentBaseline = parent;
 	return selection;
 }
 
@@ -322,6 +330,26 @@ export function modelSelectionNote(
 		.join("\n");
 }
 
+/** Admit a copy of the pending parent selection, so each descendant gets current quota state. */
+async function admitParentBaseline(
+	selection: ModelSelection,
+	registry: ModelRegistry,
+	events: AdmissionEvents,
+	options: AdmissionOptions,
+) {
+	const parent = { ...selection.parentBaseline! };
+	const block = await admitModelSelection(parent, registry, events, options);
+	if (block) {
+		selection.tier = parent.tier;
+		return { block, model: parent.model };
+	}
+	delete selection.parentBaseline;
+	// Later rechecks preview from the model the parent was admitted on.
+	const inputs = inputsBySelection.get(selection);
+	if (inputs) inputsBySelection.set(selection, { ...inputs, parentModel: parent.model, parentBaseline: undefined });
+	return { block, model: parent.model };
+}
+
 /** Admission for tiers is made once and is shared by every transport. */
 export async function admitModelSelection(
 	selection: ModelSelection,
@@ -329,6 +357,12 @@ export async function admitModelSelection(
 	events: AdmissionEvents,
 	options: AdmissionOptions = {},
 ): Promise<QuotaBlock | undefined> {
+	if (selection.parentBaseline && !selection.tierBinding) {
+		const parent = await admitParentBaseline(selection, registry, events, options);
+		if (parent.block) return parent.block;
+		selection.model = parent.model;
+		if (selection.fallback) selection.fallback = modelFallbackTo(selection.fallback.input, parent.model);
+	}
 	if (!selection.tierBinding || selection.tierAdmitted)
 		return selection.tier?.kind === "exhausted" ? selection.tier.block : undefined;
 	selection.tier = await resolveTier(selection.tierBinding.tier, {
@@ -345,11 +379,17 @@ export async function admitModelSelection(
 	if (selection.tier.kind === "unavailable") {
 		if (getModelResolution().onUnavailable === "error")
 			throw new Error(`Model tier @${selection.tier.tier} is unavailable.`);
+		if (selection.parentBaseline) {
+			const parent = await admitParentBaseline(selection, registry, events, options);
+			if (parent.block) return parent.block;
+			selection.tierParent = parent.model;
+		}
 		selection.model = selection.tierParent;
 		selection.outcome = "fallback";
 		selection.fallback = modelFallbackTo(selection.requested ?? `@${selection.tier.tier}`, selection.tierParent);
 		delete selection.tierBinding;
 	}
 	delete selection.tierParent;
+	delete selection.parentBaseline;
 	return undefined;
 }

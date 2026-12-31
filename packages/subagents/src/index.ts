@@ -5391,7 +5391,8 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	}
 
 	pi.registerCommand("agents", {
-		description: "Manage agents (propose-tiers to preview or apply-tiers to confirm and save modelTiers)",
+		description:
+			"Manage agents (overrides for decisions, propose-tiers to preview or apply-tiers to confirm and save modelTiers)",
 		handler: async (args, ctx) => {
 			const action = args.trim();
 			if (action === "overrides") {
@@ -5418,7 +5419,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 				return;
 			}
 			if ((ctx.mode === "print" || ctx.mode === "json") && !ctx.hasUI) {
-				process.stderr.write("usage: /agents roster|audit|propose-tiers (the menu needs TUI or RPC mode)\n");
+				process.stderr.write("usage: /agents roster|audit|propose-tiers|overrides (the menu needs TUI or RPC mode)\n");
 				return;
 			}
 			await showAgentsMenu(ctx);

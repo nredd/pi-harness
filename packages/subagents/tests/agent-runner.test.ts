@@ -1457,6 +1457,36 @@ describe("agent-runner session persistence", () => {
 		expect(existsSync(claimPath)).toBe(false);
 	});
 
+	it.each([
+		["the model's default", "high", "low", "high"],
+		["the global default", undefined, "low", "low"],
+		["Pi's own default", undefined, undefined, "medium"],
+	])("records %s effort on a reopen that must not restore the file's", async (_name, perModel, global, expected) => {
+		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
+		const settings = settingsManagerCreate();
+		settingsManagerCreate.mockReturnValueOnce({
+			...settings,
+			getModelThinkingLevel: () => perModel,
+			getDefaultThinkingLevel: () => global,
+		} as typeof settings);
+		const { session } = createSession("OK");
+		createAgentSession.mockResolvedValue({ session: Object.assign(session, { thinkingLevel: expected }) });
+		const file = join(realpathSync(makeTestTempDir("runner-effort-", onTestFinished)), "explore.jsonl");
+		writeFileSync(file, "{}\n");
+		const appendThinkingLevelChange = vi.fn();
+		sessionManagerOpen.mockImplementationOnce(() => ({ kind: "reopened", appendThinkingLevelChange }));
+
+		await runAgent(ctx, "Explore", "carry on", {
+			pi,
+			model: { provider: "fixture", id: "model" } as never,
+			resumeSessionFile: file,
+			configuredThinking: true,
+		});
+
+		expect(createAgentSession.mock.calls.at(-1)![0].thinkingLevel).toBe(expected);
+		expect(appendThinkingLevelChange).toHaveBeenCalledExactlyOnceWith(expected);
+	});
+
 	it("refuses a reopen another writer holds, or its recheck refuses, without opening it", async () => {
 		const file = join(realpathSync(makeTestTempDir("runner-held-", onTestFinished)), "explore.jsonl");
 		writeFileSync(file, "{}\n");

@@ -502,6 +502,8 @@ interface SpawnOptions {
 	resumeSessionFile?: string;
 	/** Internal, like `resumeSessionFile`: rechecks it under its writer claim before the open. */
 	verifyResumeFile?: () => string | undefined;
+	/** Internal, like `resumeSessionFile`: see `RunOptions.configuredThinking`. */
+	configuredThinking?: boolean;
 	/**
 	 * Take an evicted agent's names back verbatim instead of allocating fresh
 	 * ones, so a resumed conversation keeps the handle the user just typed —
@@ -991,8 +993,10 @@ export class AgentManager {
 				);
 			}
 		}
-		const recheckOverride =
-			claim && this.overrides.consume(claim, type, prompt, selection, options.thinkingLevel, options.parentAgentId);
+		// A reopen confirms before spawning and passes its own recheck instead of a claim.
+		const recheckOverride = claim
+			? this.overrides.consume(claim, type, prompt, selection, options.thinkingLevel, options.parentAgentId)
+			: options.recheckOverride;
 		const baseline = claim?.request.model ? selectModel({ ...inputs!, paramModel: undefined }) : undefined;
 		options = { ...options, model: selection.model, modelSelection: selection, recheckOverride };
 		pi = this.survivingPi(pi);
@@ -1042,7 +1046,7 @@ export class AgentManager {
 			modelSelection: selection,
 			overrideRequest: claim?.request,
 			baselineModel:
-				baseline === undefined ? undefined : typeof baseline === "string" ? null : (baseline.model ?? null),
+				baseline === undefined ? undefined : typeof baseline !== "string" && baseline.model ? baseline : null,
 			modelTier: selection.tier ? tierDisclosure(selection.tier) : undefined,
 			previousModelTier: options.previousModelTier,
 			previousModelFallback: options.previousModelFallback,
@@ -1348,11 +1352,12 @@ export class AgentManager {
 		// Hold the pool slot BEFORE awaiting admission, just as for worktree creation.
 		try {
 			options.recheckOverride?.();
-			if (options.modelSelection?.tierBinding && !options.modelSelection.tierAdmitted) {
-				const block = await admitModelSelection(options.modelSelection, ctx.modelRegistry, pi.events);
-				// Admitting an unadmitted binding always resolves its `tier`.
-				record.modelTier = tierDisclosure(options.modelSelection.tier!);
-				record.modelFallback = options.modelSelection.fallback;
+			const selected = options.modelSelection;
+			if (selected && (selected.parentBaseline || (selected.tierBinding && !selected.tierAdmitted))) {
+				const block = await admitModelSelection(selected, ctx.modelRegistry, pi.events);
+				// A child that only inherits an admitted parent has no tier of its own to disclose.
+				if (selected.tier) record.modelTier = tierDisclosure(selected.tier);
+				record.modelFallback = selected.fallback;
 				if (block) throw new Error(`${modelSelectionNote(record)} ${describeBlock(block)} The agent was not started.`);
 				if (record.abortController?.signal.aborted || options.signal?.aborted)
 					throw new Error("Agent aborted during model admission.");
@@ -1487,6 +1492,7 @@ export class AgentManager {
 			backgroundWake: this.backgroundWakeFor(id),
 			resumeSessionFile: options.resumeSessionFile,
 			verifyResumeFile: options.verifyResumeFile,
+			configuredThinking: options.configuredThinking,
 			nested: options.parentAgentId !== undefined,
 			// Worktree wins for the working dir (the agent must run in the copy —
 			// which, with a custom cwd, was created from that target). Config stays
@@ -1568,6 +1574,7 @@ export class AgentManager {
 						}
 					}
 				}
+				this.overrides.started(record, session.model, session.thinkingLevel);
 				// The transcript says it too: it is what someone opens to find out what ran.
 				if (record.modelFallback && record.outputFile)
 					appendModelFallbackEntry(record.outputFile, record.id, record.modelFallback);
@@ -1886,11 +1893,13 @@ export class AgentManager {
 		if (record.status === "running" || record.status === "queued" || record.resultFinalizing) return undefined;
 		// A spent override never carries into another run. Only an overridden record
 		// awaits here, so an ordinary resume still flips its status synchronously.
+		// A start that then waits rechecks the confirmed session and route, like a queued spawn.
+		let recheckOverride: (() => void) | undefined;
 		if (record.overrideRequest) {
 			if (this.awaitingResumeApproval.has(id)) return undefined;
 			this.awaitingResumeApproval.add(id);
 			try {
-				await this.overrides.confirmResume(
+				recheckOverride = await this.overrides.confirmResume(
 					record,
 					prompt,
 					record.parentAgentId ?? "root",
@@ -1958,6 +1967,16 @@ export class AgentManager {
 					record,
 					pool,
 					async () => {
+						try {
+							recheckOverride?.();
+						} catch (err) {
+							// Refused before `startResume` charged the pool: only the lease is held.
+							this.failResume(record, err);
+							this.releaseLease(record);
+							this.onComplete?.(record);
+							this.drainQueue();
+							return;
+						}
 						try {
 							start();
 						} catch {
@@ -2040,6 +2059,8 @@ export class AgentManager {
 		record.resultFinalizing = true;
 		record.inlineResume = true;
 		try {
+			// Only a run that waited for its lease; a refusal settles like any failed resume.
+			if (lease === undefined) recheckOverride?.();
 			// Positive evidence for the reap notice: only a live signal means the prompt runs.
 			record.ranThisRun = record.status === "running";
 			if (record.ranThisRun) this.onRunJournal?.(record);
