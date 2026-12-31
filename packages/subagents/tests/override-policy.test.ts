@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { type ModelSelection, selectModel } from "../src/model-selection.ts";
 import { OverridePolicy } from "../src/override-policy.ts";
 
-function root(select = async () => "Approve once") {
+function root(select: (title: string) => Promise<string> = async () => "Approve once") {
 	return {
 		hasUI: true,
 		mode: "tui",
@@ -140,6 +140,18 @@ it("serializes owner decisions without blocking default routes", async () => {
 	const held = policy.defer(claim, "assignment B", request);
 	policy.consume(held, { type: "worker", prompt: "assignment B", selection: selected, thinking: "off" });
 	expect(() => policy.defer(claim, "assignment B", request)).toThrow(/spent/);
+});
+
+it("keeps the route and requested fields next to the choices after a long assignment", async () => {
+	const select = vi.fn(async (_title: string) => "Approve once");
+	const policy = new OverridePolicy(true);
+	policy.bind(root(select));
+	const prompt = "x".repeat(8000);
+	await policy.approve({ ...call[0], prompt }, request);
+	const title = select.mock.calls[0]![0];
+	expect(title).toContain(prompt);
+	const end = title.slice(title.indexOf(prompt) + prompt.length);
+	for (const field of ["route", "caller", "target", "model", "thinking"]) expect(end).toContain(`"${field}":`);
 });
 
 it("asks through a bound SDK UI even when the host keeps the default print mode", async () => {

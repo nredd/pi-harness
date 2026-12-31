@@ -197,14 +197,15 @@ export class OverridePolicy {
 			if (controller.signal.aborted) throw deny("cancelled while waiting");
 			timer = this.clock.setTimeout(cancel, 60_000);
 			const selected = selection.model;
+			// Keep the decision fields beside the choices even when the assignment fills the viewport.
 			const title = `Agent override (one ${action})\n${JSON.stringify({
+				assignment: prompt,
+				route: selection.tierBinding ?? (selected && `${selected.provider}/${selected.id}`) ?? "session default",
 				caller,
 				target: type,
 				...(action === "reopen"
 					? { previousOverride: request, reopen: "configured route, not the previous override" }
 					: { model: request.model ?? null, thinking: request.thinking ?? null }),
-				route: selection.tierBinding ?? (selected && `${selected.provider}/${selected.id}`) ?? "session default",
-				assignment: prompt,
 			})}`;
 			const answer = await Promise.race([
 				aborted,
