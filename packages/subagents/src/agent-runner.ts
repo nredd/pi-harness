@@ -634,7 +634,7 @@ export interface RunOptions {
 	 * Record the resolved model and configured or default effort in `resumeSessionFile`
 	 * so a later reopen cannot restore a spent override. Internal.
 	 */
-	configuredThinking?: boolean;
+	restoreConfiguredRoute?: boolean;
 	/**
 	 * True when another agent spawned this one. Only top-level agents get a
 	 * handle, so only they can be reopened by name — which is the whole reason
@@ -1535,7 +1535,7 @@ async function runClaimedAgent(
 
 	let thinkingLevel =
 		options.thinkingLevel ?? tierThinking(options.modelSelection.tierBinding, childModel) ?? agentConfig?.thinking;
-	if (options.configuredThinking) {
+	if (options.restoreConfiguredRoute) {
 		// What a fresh session would get. Pi does not export its own last resort, "medium".
 		thinkingLevel ??=
 			(childModel && sessionSettingsManager.getModelThinkingLevel(childModel.provider, childModel.id)) ??
@@ -1715,7 +1715,7 @@ async function runClaimedAgent(
 
 	const { session } = await runInChildSessionContext(() => createAgentSession(sessionOpts));
 	// Pi skips these entries on reopen. A saved virtual model outlasts even a new physical reply.
-	if (options.configuredThinking) {
+	if (options.restoreConfiguredRoute) {
 		sessionManager.appendModelChange(childModel.provider, childModel.id);
 		sessionManager.appendThinkingLevelChange(session.thinkingLevel);
 	}

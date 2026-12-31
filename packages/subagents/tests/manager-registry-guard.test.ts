@@ -173,9 +173,9 @@ describe("the registry spawn strips internal capabilities", () => {
 	});
 
 	it("refuses a forged effort reset, which only a confirmed reopen may ask for", async () => {
-		const { root, runOpts } = forge({ configuredThinking: true });
+		const { root, runOpts } = forge({ restoreConfiguredRoute: true });
 
-		expect(runOpts().configuredThinking).toBeUndefined();
+		expect(runOpts().restoreConfiguredRoute).toBeUndefined();
 		await root.lifecycle.get("session_shutdown")?.();
 	});
 

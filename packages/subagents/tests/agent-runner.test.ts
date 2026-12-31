@@ -1482,7 +1482,7 @@ describe("agent-runner session persistence", () => {
 			model: session.model as never,
 			thinkingLevel: "medium",
 			resumeSessionFile: file,
-			configuredThinking: true,
+			restoreConfiguredRoute: true,
 		});
 		expect(savedModel).toEqual({ provider: "kid", modelId: "child" });
 	});
@@ -1514,7 +1514,7 @@ describe("agent-runner session persistence", () => {
 			pi,
 			model: { provider: "fixture", id: "model" } as never,
 			resumeSessionFile: file,
-			configuredThinking: true,
+			restoreConfiguredRoute: true,
 		});
 
 		expect(createAgentSession.mock.calls.at(-1)![0].thinkingLevel).toBe(expected);

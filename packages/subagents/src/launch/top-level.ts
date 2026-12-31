@@ -215,7 +215,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		delete safeOptions.overrideClaim;
 		delete safeOptions.recheckOverride;
 		// Only a confirmed reopen may replace the effort its session file records.
-		delete safeOptions.configuredThinking;
+		delete safeOptions.restoreConfiguredRoute;
 		delete safeOptions.previousModelTier;
 		delete safeOptions.previousModelFallback;
 		return safeOptions;
@@ -445,7 +445,9 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 				previousId: entry.id,
 				// The approved reopen runs the configured route and effort, so the new record
 				// carries no override: nothing of the one-off is left to confirm later.
-				...(approvedSelection ? { modelSelection: approvedSelection, configuredThinking: true, recheckOverride } : {}),
+				...(approvedSelection
+					? { modelSelection: approvedSelection, restoreConfiguredRoute: true, recheckOverride }
+					: {}),
 				resumeSessionFile: entry.sessionFile,
 				verifyResumeFile,
 				// Historical disclosures never replace the continuation's current selection.

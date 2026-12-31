@@ -501,7 +501,7 @@ export interface ScheduledSubagent {
 	 * stored value is a captured configured one. Absent on jobs written before it was recorded.
 	 * Never carries authority.
 	 */
-	overrideFields?: ("model" | "thinking")[];
+	overrideFields?: (keyof OverrideRequest)[];
 	max_turns?: number;
 	isolated?: boolean;
 	isolation?: IsolationMode;

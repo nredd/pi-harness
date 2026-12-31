@@ -2,7 +2,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { expect, it, vi } from "vitest";
-import type { ModelSelection } from "../src/model-selection.ts";
+import { type ModelSelection, selectModel } from "../src/model-selection.ts";
 import { OverridePolicy } from "../src/override-policy.ts";
 
 function root(select = async () => "Approve once") {
@@ -13,14 +13,16 @@ function root(select = async () => "Approve once") {
 		ui: { select },
 	} as unknown as ExtensionContext;
 }
-const selected: ModelSelection = {
-	source: "param",
-	requested: "@frontier",
-	model: undefined,
-	outcome: "resolved",
-	tierBinding: { kind: "routed", tier: "frontier", profile: "router/profile" },
-};
-const request = { model: "@frontier", thinking: "off" };
+const request = { model: "test/explicit", thinking: "off" };
+const model = { provider: "test", id: "explicit", name: "explicit" };
+const selected = selectModel({
+	agentType: "review-coherence",
+	cwd: process.cwd(),
+	parentModel: undefined,
+	paramModel: request.model,
+	registry: { find: () => model, getAll: () => [model] },
+});
+if (typeof selected === "string") throw new Error(selected);
 const call = [
 	{ caller: "root", type: "review-coherence", prompt: "private assignment", selection: selected },
 	request,
@@ -52,9 +54,8 @@ it("treats a design critic like any other call, binds the route and never logs a
 		/stale/,
 	);
 	expect(() => policy.validate(claim, { type: call[0].type, prompt: "copy", selection: selected })).toThrow(/stale/);
-	expect(() => validate({ ...selected, requested: "router/profile" })).toThrow(/stale/);
-	expect(() => validate({ ...selected, tierBinding: undefined })).toThrow(/stale/);
-	validate({ ...selected, tierAdmitted: true });
+	expect(() => validate({ ...selected })).toThrow(/stale/);
+	validate(selected);
 	const recheck = policy.consume(claim, { ...call[0], thinking: "off" });
 	expect(() => validate(selected)).toThrow(/spent/);
 	recheck();
@@ -139,6 +140,14 @@ it("serializes owner decisions without blocking default routes", async () => {
 	const held = policy.defer(claim, "assignment B", request);
 	policy.consume(held, { type: "worker", prompt: "assignment B", selection: selected, thinking: "off" });
 	expect(() => policy.defer(claim, "assignment B", request)).toThrow(/spent/);
+});
+
+it("asks through a bound SDK UI even when the host keeps the default print mode", async () => {
+	const select = vi.fn(async () => "Approve once");
+	const policy = new OverridePolicy(true);
+	policy.bind({ ...root(select), mode: "print" });
+	expect(await policy.approve(...call)).toBeDefined();
+	expect(select).toHaveBeenCalledOnce();
 });
 
 it("bounds headless decisions and never trusts an old receipt for resume", async () => {

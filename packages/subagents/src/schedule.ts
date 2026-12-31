@@ -69,7 +69,7 @@ function approvedCall(job: ScheduledSubagent): string {
 }
 
 /** The request a stored job makes for `fields`, for the policy's refusal. */
-function requestOf(job: ScheduledSubagent, fields: readonly ("model" | "thinking")[]): OverrideRequest {
+function requestOf(job: ScheduledSubagent, fields: readonly (keyof OverrideRequest)[]): OverrideRequest {
 	return {
 		model: fields.includes("model") ? job.model : undefined,
 		thinking: fields.includes("thinking") ? job.thinking : undefined,
@@ -86,7 +86,7 @@ export interface NewJobInput {
 	model?: string;
 	thinking?: ThinkingLevel;
 	/** The explicitly passed fields; omitted counts every supplied `model`/`thinking` as explicit. */
-	overrideFields?: readonly ("model" | "thinking")[];
+	overrideFields?: readonly (keyof OverrideRequest)[];
 	max_turns?: number;
 	isolated?: boolean;
 	isolation?: IsolationMode;
@@ -318,7 +318,7 @@ export class SubagentScheduler {
 	 * Build a `ScheduledSubagent` from user input. Validates the schedule
 	 * format and tags `scheduleType`. Throws on invalid input.
 	 */
-	buildJob(input: NewJobInput): ScheduledSubagent {
+	buildJob(input: NewJobInput): ScheduledSubagent & { overrideFields: (keyof OverrideRequest)[] } {
 		const detected = SubagentScheduler.detectSchedule(input.schedule, this.clock.now());
 		return {
 			id: nanoid(10),
@@ -358,7 +358,7 @@ export class SubagentScheduler {
 		}
 		// Validate before reaping: a rejected add must not delete anything.
 		const job = this.buildJob(input);
-		const fields = job.overrideFields as ("model" | "thinking")[];
+		const fields = job.overrideFields;
 		const { overrides } = this.requireManager();
 		if (fields.length > 0 && overrides.enabled) {
 			const refuse = (reason: string): Error =>
@@ -802,7 +802,7 @@ export class SubagentScheduler {
 		if (!held || held.call !== approvedCall(job)) {
 			throw overrides.refuse(
 				held?.claim.request ?? requestOf(job, fields),
-				"scheduled approval spent, changed or lost on restart",
+				"scheduled approval spent, changed or lost on restart; recreate older jobs with saved model or thinking values",
 				{ caller: "root", type: job.subagent_type },
 			);
 		}

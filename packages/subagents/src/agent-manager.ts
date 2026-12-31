@@ -504,8 +504,8 @@ interface SpawnOptions {
 	resumeSessionFile?: string;
 	/** Internal, like `resumeSessionFile`: rechecks it under its writer claim before the open. */
 	verifyResumeFile?: () => string | undefined;
-	/** Internal, like `resumeSessionFile`: see `RunOptions.configuredThinking`. */
-	configuredThinking?: boolean;
+	/** Internal, like `resumeSessionFile`: see `RunOptions.restoreConfiguredRoute`. */
+	restoreConfiguredRoute?: boolean;
 	/**
 	 * Take an evicted agent's names back verbatim instead of allocating fresh
 	 * ones, so a resumed conversation keeps the handle the user just typed —
@@ -1498,7 +1498,7 @@ export class AgentManager {
 			backgroundWake: this.backgroundWakeFor(id),
 			resumeSessionFile: options.resumeSessionFile,
 			verifyResumeFile: options.verifyResumeFile,
-			configuredThinking: options.configuredThinking,
+			restoreConfiguredRoute: options.restoreConfiguredRoute,
 			nested: options.parentAgentId !== undefined,
 			// Worktree wins for the working dir (the agent must run in the copy —
 			// which, with a custom cwd, was created from that target). Config stays

@@ -28,9 +28,10 @@ export function overrideFields(params: OverrideRequest) {
 	return (["model", "thinking"] as const).filter((field) => params[field]?.trim());
 }
 
-function currentRoute(selection: ModelSelection, expected: string): boolean {
+function routeUnchanged(selection: ModelSelection, expected: string): boolean {
 	const inputs = selectionInputs(selection);
-	const fresh = inputs ? selectModel(inputs) : selection;
+	if (!inputs) return false;
+	const fresh = selectModel(inputs);
 	return typeof fresh !== "string" && route(fresh) === expected && route(selection) === expected;
 }
 
@@ -164,7 +165,7 @@ export class OverridePolicy {
 		});
 		const root = this.root;
 		const deny = (reason: string) => this.refuse(request, reason, { caller, type, selection });
-		if (!root?.hasUI || root.mode === "print" || root.mode === "json") throw deny("no trusted root UI");
+		if (!root?.hasUI) throw deny("no trusted root UI");
 		if (signal?.aborted) throw deny("cancelled");
 		const dispatch = {
 			root,
@@ -235,7 +236,7 @@ export class OverridePolicy {
 			dispatch.signal?.aborted ||
 			dispatch.type !== type ||
 			dispatch.prompt !== prompt ||
-			!currentRoute(selection, dispatch.route)
+			!routeUnchanged(selection, dispatch.route)
 		) {
 			throw this.refuse(claim.request, "missing, spent or stale confirmation", {
 				caller: dispatch?.caller ?? "unknown",
@@ -262,7 +263,7 @@ export class OverridePolicy {
 			if (
 				dispatch.root !== this.root ||
 				dispatch.session !== dispatch.root.sessionManager.getSessionId() ||
-				!currentRoute(selection, dispatch.route)
+				!routeUnchanged(selection, dispatch.route)
 			)
 				throw this.refuse(claim.request, "stale queued dispatch", { caller: dispatch.caller, type, selection });
 		};

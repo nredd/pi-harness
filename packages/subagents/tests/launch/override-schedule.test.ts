@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { registerAgents } from "../../src/agent-types.ts";
 import { loadCustomAgents } from "../../src/custom-agents.ts";
+import { PLAN_MODE_STATE_QUERY, PLAN_SCHEDULE_REFUSAL } from "../../src/plan-mode-children.ts";
 import { bootLaunchStack, expectHeld, heldTool, warmLaunchStack } from "../fixtures/launch-stack.ts";
 
 beforeAll(() => warmLaunchStack());
@@ -70,6 +71,19 @@ describe("scheduled override at the launch seam", () => {
 		expect(stack.launched()).toEqual(["high"]);
 		expect(stack.select).not.toHaveBeenCalled();
 		gate.release();
+	});
+
+	it("does not write a job when Plan mode starts during confirmation", async () => {
+		const stack = await protectedStack();
+		stack.select.mockImplementationOnce(async () => {
+			stack.pi.events.on(PLAN_MODE_STATE_QUERY, (data: unknown) =>
+				(data as { reply(state: unknown): void }).reply({ version: 1, active: true, evaluate: () => "blocked" }),
+			);
+			return "Approve once";
+		});
+		const result = await stack.schedule({ thinking: "max" });
+		expect(result.content[0].text).toBe(PLAN_SCHEDULE_REFUSAL);
+		expect(stack.scheduler.list()).toEqual([]);
 	});
 
 	it("refuses a recurring override and records it", async () => {

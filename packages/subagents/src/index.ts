@@ -3425,6 +3425,8 @@ Terse command-style prompts produce shallow, generic work.
 							params,
 							signal,
 						);
+						// Plan mode can start while the owner is answering the dialog.
+						if (planningNow(pi.events)) return rejectedResult(PLAN_SCHEDULE_REFUSAL);
 					}
 					const job = scheduler.addJob(
 						{
