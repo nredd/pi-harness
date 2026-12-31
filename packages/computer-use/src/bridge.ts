@@ -139,6 +139,7 @@ import {
 } from "./platform/coerce.ts";
 import { currentPlatformBackend } from "./platform/index.ts";
 import { LINUX_X11_CHECKED } from "./platform/linux/backend.ts";
+import { replyLost } from "./platform/reply-lost.ts";
 import type {
 	BrowserAppIdentity,
 	FramePoints,
@@ -1661,7 +1662,8 @@ async function helperAct(
 ): Promise<ExecutionTrace> {
 	const checked = (candidate: HelperActResult): HelperActResult => {
 		if (!candidate || !["worked", "didnt", "unknown"].includes(candidate.outcome)) {
-			throw new Error("Helper act returned an invalid result without an outcome.");
+			// The request was written and answered with nothing that settles it.
+			throw replyLost(new Error("Helper act returned an invalid result without an outcome."));
 		}
 		return candidate;
 	};
@@ -1683,6 +1685,14 @@ async function helperAct(
 			() => currentPlatformBackend.act(helperActRequest(target, action, "foreground"), { signal, timeoutMs }),
 			signal,
 		).catch(timedOut);
+	// A retry follows a written background request, so its uncoded failure, an abort included, is an unknown delivery.
+	const retryInForeground = () =>
+		actInForeground().catch((error: unknown) => {
+			if (typeof (error as { code?: unknown } | undefined)?.code === "string") throw error;
+			throw Object.assign(new Error(errorMessage(error), { cause: error }), {
+				evidence: { deliveryUncertain: true },
+			});
+		});
 	if ((action.usesCurrentFocus || action.needsForeground) && !headless) {
 		const foreground = checked(await actInForeground());
 		const trace = executionTraceFromAct(foreground, "foreground");
@@ -1697,7 +1707,7 @@ async function helperAct(
 				.catch(timedOut),
 		);
 		if (canRetryInForeground(action, result, headless)) {
-			const foreground = checked(await actInForeground());
+			const foreground = checked(await retryInForeground());
 			const trace = executionTraceFromAct(foreground, "foreground");
 			trace.backgroundFirst = true;
 			trace.escalatedToForeground = true;
@@ -1714,7 +1724,7 @@ async function helperAct(
 	} catch (error) {
 		const code = (error as Error & { code?: string })?.code;
 		if (code !== "foreground_required" || headless) throw error;
-		const foreground = checked(await actInForeground());
+		const foreground = checked(await retryInForeground());
 		const trace = executionTraceFromAct(foreground, "foreground");
 		trace.backgroundFirst = true;
 		trace.escalatedToForeground = true;
@@ -3244,12 +3254,11 @@ async function dispatchUiTransaction(
 				timeoutMs: Math.max(COMMAND_TIMEOUT_MS, textLength * TEXT_MS_PER_CHARACTER + 6_000),
 			});
 		} catch (error) {
-			// Any step may have run, so no step index is known: the whole batch is unknown.
 			if (!isReplyLost(error)) throw error;
-			return { ...aggregateExecutions([]), outcome: "unknown", ...replyLostStop(error) };
+			return lostBatch(error);
 		}
-		if (!result.steps || result.steps.length === 0)
-			throw new Error("Native action transaction returned no checked steps.");
+		if (!result?.steps?.length)
+			return lostBatch(replyLost(new Error("Native action transaction returned no checked steps.")));
 		const execution = aggregateExecutions(result.steps.map((step) => executionTraceFromAct(step, "ax_only")));
 		const batchTrace = executionTraceFromAct(result, "ax_only");
 		execution.outcome = result.outcome;
@@ -3282,46 +3291,54 @@ async function dispatchUiTransaction(
 				steps.push(step);
 				return stoppedTransaction(steps);
 			}
-			// A refusal thrown after an earlier step ran, e.g. sticky `input_unsafe` or a helper shutting down,
-			// keeps that checked prefix and its stop index: the transaction is `unknown`, never a bare error.
-			if (!isStopRefusal(failure)) throw error;
-			if (!failure.evidence && steps.length === 0) throw error;
-			steps.push(
-				executionTraceFromAct(
-					{ outcome: "didnt", error: { code: failure.code, message: failure.message }, evidence: failure.evidence },
-					"foreground",
-				),
-			);
+			// Whatever else was thrown, coded or not, never hides the steps that ran. With none, and no evidence of
+			// delivery, nothing ran and nothing is waiting for a reply: a plain error.
+			if (steps.length === 0 && !failure?.evidence && !HELPER_FAILURE_CODES.has(failure?.code ?? "")) throw error;
+			steps.push(thrownStep(error, signal));
 			return stoppedTransaction(steps);
 		}
 	}
 	return aggregateExecutions(steps);
 }
 
-/** Refusals a per-action dispatch records as a `didnt` stop instead of throwing, once a step ran or with evidence. */
-const STOP_REFUSAL_CODES = new Set([
-	"app_blocked",
-	"input_deadline_expired",
-	"input_unsafe",
-	"cancelled",
-	"root_stale",
-]);
+/** Helper codes that report a failure, not a refusal: macOS can raise both after posting part of an action. */
+const HELPER_FAILURE_CODES = new Set(["input_failed", "internal_error"]);
+
+function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
 
 /**
- * Windows helper refusals that post nothing for their step: keyboard focus and edit-control refusals, and
- * `invalid_request`, which the helper only answers before delivery. Other helpers' use of these codes keeps throwing.
+ * The stop step of an action that threw anything but `reply_lost`. Every client rejects a written request it cannot
+ * answer for as `reply_lost`, so a refusal code is the helper's answer and a codeless abort without evidence came
+ * before the action's first send: `helperAct` adds evidence to what a foreground retry throws.
  */
-const WINDOWS_STOP_REFUSAL_CODES = new Set(["focus_not_acquired", "target_not_editable", "invalid_request"]);
-
-function isStopRefusal(error: unknown): error is Error & { code: string; evidence?: Record<string, unknown> } {
-	const failure = error as { code?: string; helperRefused?: boolean } | undefined;
-	// Any acknowledged WSL host refusal stops the transaction; its code set is the Windows helper's, not this list.
-	const code = failure?.code ?? "";
-	return (
-		failure?.helperRefused === true ||
-		STOP_REFUSAL_CODES.has(code) ||
-		(currentPlatformBackend.name === "windows" && WINDOWS_STOP_REFUSAL_CODES.has(code))
+function thrownStep(error: unknown, signal?: AbortSignal): ExecutionTrace {
+	const failure = error as { code?: unknown; evidence?: Record<string, unknown> } | undefined;
+	const unsent = signal?.aborted && !failure?.evidence;
+	const code = typeof failure?.code === "string" && failure.code ? failure.code : unsent ? "aborted" : undefined;
+	if (code === undefined || HELPER_FAILURE_CODES.has(code)) return failedStep(error, code, failure?.evidence);
+	return executionTraceFromAct(
+		{ outcome: "didnt", error: { code, message: errorMessage(error) }, evidence: failure?.evidence },
+		"foreground",
 	);
+}
+
+/** The stop step of an action that failed rather than refused: it may have run, in part or in full. */
+function failedStep(error: unknown, code = "action_failed", evidence?: Record<string, unknown>): ExecutionTrace {
+	return executionTraceFromAct(
+		{
+			outcome: "unknown",
+			error: { code, message: errorMessage(error) },
+			evidence: { ...evidence, deliveryUncertain: true },
+		},
+		"foreground",
+	);
+}
+
+/** A batch whose steps are unknown: any of them may have run, so no step index is known. */
+function lostBatch(error: Error & { code: "reply_lost" }): ExecutionTrace {
+	return { ...aggregateExecutions([]), outcome: "unknown", ...replyLostStop(error) };
 }
 
 function isReplyLost(error: unknown): error is Error & { code: "reply_lost" } {
@@ -3663,6 +3680,9 @@ export async function terminalDesktopActionResult(
 	return { content: [{ type: "text", text: `${result}${scrollText}` }], details };
 }
 
+/** The replay decision once input ran: never replay, check it. */
+const REPLAY_UNSAFE = { retrySafe: false, check: "it" } as const;
+
 /** How a stopped transaction reads: its opening sentence and its one replay decision. */
 interface StopReport {
 	/** The stopped action, its refusal or error code and what may have been delivered, without replay guidance. */
@@ -3677,9 +3697,13 @@ interface StopReport {
  * The one formatter for a stopped transaction, shared by successor, terminal and aborted results: an indeterminate
  * step, a keyboard stop, or any other defined `stoppedAt`. Undefined for an unstopped transaction.
  *
- * Only a first action that stopped as `didnt` with a refusal code or `0` posted units, no uncertain delivery and no
- * unconfirmed release, establishes that nothing was posted. An errorless `didnt` does not: e.g. a scroll posts
- * events and then sees no change. Every other stop may have delivered input and is never replayed.
+ * Only a first action that stopped as `didnt` with a refusal code (not from Linux, not a failure code) or `0` posted
+ * units, no uncertain delivery and no unconfirmed release, establishes that nothing was posted. An errorless `didnt`
+ * does not: e.g. a scroll posts events and then sees no change. Every other stop may have delivered input and is never
+ * replayed.
+ *
+ * A later action is said not to have run only after an abort before its first send (`aborted`). A helper's answer
+ * never proves that: the action may have moved focus, set a selection or fallen back after a sent call.
  */
 function stopReport(execution: ExecutionTrace): StopReport | undefined {
 	const unknownIndex = indeterminateStepIndex(execution);
@@ -3709,12 +3733,18 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 	// The wording describes the Windows helper's refusals, native or over WSL2.
 	const guidance = currentPlatformBackend.name === "windows" ? refusalGuidance(code) : undefined;
 	const hint = guidance === undefined ? "" : ` ${guidance}`;
+	// A first action posted nothing: no uncertainty, and a count of zero or, with no count, a refusal code. Not a
+	// failure code's, nor a Linux refusal's: a fallback there can refuse after the AT-SPI call it replaces was sent.
 	const nothingPosted =
 		index === 0 &&
 		execution.outcome === "didnt" &&
 		!uncertain &&
 		!stuck &&
-		(postedCount === 0 || (postedCount === undefined && code !== undefined));
+		(postedCount === 0 ||
+			(postedCount === undefined &&
+				code !== undefined &&
+				!HELPER_FAILURE_CODES.has(code) &&
+				currentPlatformBackend.name !== "linux"));
 	if (nothingPosted)
 		return {
 			opening: `Stopped at action 1${refusal}: nothing was posted, so a retry is safe.${hint}`,
@@ -3722,9 +3752,11 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 			check: "it",
 		};
 	const atAction = index === undefined ? "" : ` at action ${index + 1}`;
-	const prefix = !index
-		? ""
-		: ` ${index === 1 ? "Action 1" : `Actions 1-${index}`} ran before it and may have delivered input.`;
+	const notRun = index && code === "aborted" ? ` Action ${index + 1} did not run.` : "";
+	const prefix = !index ? "" : ` ${ranActions(index)} before it and may have delivered input.${notRun}`;
+	// A failure's code, if it has one, does not say what happened, so its message is shown.
+	const failed = code === "action_failed" || HELPER_FAILURE_CODES.has(code!);
+	const cause = failed ? ` Cause: ${quotedTitle(execution.error!.message, MAX_MESSAGE_CHARS)}.` : "";
 	if (keyboard) {
 		const posted =
 			typeof units === "number"
@@ -3734,7 +3766,7 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 					: "";
 		const more = uncertain ? " More input may have been delivered." : "";
 		return {
-			opening: `Stopped${atAction}${refusal}.${posted}${more}${stuck}${prefix}${hint}`,
+			opening: `Stopped${atAction}${refusal}.${posted}${more}${stuck}${prefix}${cause}${hint}`,
 			retrySafe: false,
 			check: "it",
 		};
@@ -3744,6 +3776,11 @@ function stopReport(execution: ExecutionTrace): StopReport | undefined {
 		retrySafe: false,
 		check: "it",
 	};
+}
+
+/** "Action 1 ran" or "Actions 1-N ran". */
+function ranActions(count: number): string {
+	return count === 1 ? "Action 1 ran" : `Actions 1-${count} ran`;
 }
 
 /**
@@ -3928,17 +3965,16 @@ async function performDesktopTransaction(
 				}
 				if (signal?.aborted) {
 					clearDesktopOperationState(state);
-					// The abort ends only the follow-up observation: a stopped transaction keeps its trace and stop text.
+					// The abort ends only the follow-up observation: what ran, and any stop, is still reported.
 					const stop = stopReport(execution);
-					if (stop)
-						throw Object.assign(
-							new ComputerUseError(
-								execution.error?.code ?? "aborted",
-								`${stop.opening} The follow-up observation was aborted. ${observeAgainGuidance(stop)}${scrollLines(executedActions, execution)}`,
-							),
-							{ execution, cause: error },
-						);
-					throw error;
+					const opening = stop ? stop.opening : `${ranActions(executedActions.length)}.`;
+					throw Object.assign(
+						new ComputerUseError(
+							(stop && execution.error?.code) || "aborted",
+							`${opening} The follow-up observation was aborted. ${observeAgainGuidance(stop ?? REPLAY_UNSAFE)}${scrollLines(executedActions, execution)}`,
+						),
+						{ execution, cause: error },
+					);
 				}
 				return await terminalDesktopActionResult(
 					target,
@@ -3997,6 +4033,11 @@ async function performBrowserTransaction(
 			throw new Error(`Browser ${action.action} requires an actionable @e ref owned by ${params.stateId}.`);
 		}
 		if (action.ref && !target) throw new Error(`Browser ${action.action} ref must be owned by ${params.stateId}.`);
+		if (action.action === "drag" && normalizeActionPath(action.path).length < 2)
+			throw new ComputerUseError(
+				"invalid_args",
+				`CDP drag requires at least two points, got ${normalizeActionPath(action.path).length}.`,
+			);
 		return { action, target };
 	});
 	return await withBrowserWrite(contextId, async () => {
@@ -4010,8 +4051,8 @@ async function performBrowserTransaction(
 				throw new StateRevokedError();
 			}
 		};
-		for (const { action, target } of prepared) {
-			ensureActive();
+		const steps: ExecutionTrace[] = [];
+		const dispatch = async ({ action, target }: (typeof prepared)[number]) => {
 			let worked = false;
 			if (action.action === "press" || (action.action === "click" && action.ref)) {
 				worked = true;
@@ -4055,41 +4096,83 @@ async function performBrowserTransaction(
 			else worked = await cdpMouseForContext(contextId, action.x!, action.y!, "mouseMoved"); // `moveMouse`, the only action left
 			if (!worked)
 				throw new Error("The browser root became unavailable during the action transaction. Observe it again.");
+		};
+		for (const entry of prepared) {
+			// An abort sends nothing further; with no earlier action nothing was sent at all, so it is a plain one.
+			if (signal?.aborted && steps.length > 0)
+				throw browserStop([...steps, thrownStep(new Error("Operation aborted."), signal)]);
+			throwIfAborted(signal);
+			ensureActive();
+			try {
+				await dispatch(entry);
+			} catch (error) {
+				if (error instanceof StateRevokedError) throw error;
+				// The page may have received it: a CDP timeout or close can follow delivery.
+				throw browserStop([...steps, failedStep(error)], error);
+			}
+			steps.push(executionTraceFromAct({ outcome: "worked" }, "foreground"));
 		}
-		if (condition) {
-			const deadline = Date.now() + condition.timeoutMs;
-			let satisfied = false;
-			do {
-				const { browser: snapshot, recorded } = await readAndRecordBrowserSnapshot(
-					contextId,
-					resourceKey,
-					browserPriorProvenances(expectedWatermark, baseProvenance, baseRevokedByPoll),
-					`Browser root '${contextId}' is no longer available. Observe it again.`,
-				);
-				if (recorded.revoked) {
-					baseRevokedByPoll = true;
-					expectedWatermark = revocation.browserProvenance(
+		try {
+			if (condition) {
+				const deadline = Date.now() + condition.timeoutMs;
+				let satisfied = false;
+				do {
+					const { browser: snapshot, recorded } = await readAndRecordBrowserSnapshot(
+						contextId,
 						resourceKey,
-						undefined,
-						recorded.generation,
-						recorded.ledgerId,
+						browserPriorProvenances(expectedWatermark, baseProvenance, baseRevokedByPoll),
+						`Browser root '${contextId}' is no longer available. Observe it again.`,
 					);
-				}
-				if (condition.gone) {
-					satisfied = !recorded.protected && !outlineConditionPresent(restoreOutline(snapshot.outline), condition);
-				} else {
-					satisfied =
-						!snapshot.outlineIncomplete && outlineConditionPresent(restoreOutline(snapshot.outline), condition);
-				}
-				if (!satisfied) await sleep(100, signal);
-			} while (!satisfied && Date.now() < deadline);
-			if (!satisfied)
-				throw new Error(
-					`The browser action was delivered but its postcondition was not satisfied within ${condition.timeoutMs}ms.`,
-				);
+					if (recorded.revoked) {
+						baseRevokedByPoll = true;
+						expectedWatermark = revocation.browserProvenance(
+							resourceKey,
+							undefined,
+							recorded.generation,
+							recorded.ledgerId,
+						);
+					}
+					if (condition.gone) {
+						satisfied = !recorded.protected && !outlineConditionPresent(restoreOutline(snapshot.outline), condition);
+					} else {
+						satisfied =
+							!snapshot.outlineIncomplete && outlineConditionPresent(restoreOutline(snapshot.outline), condition);
+					}
+					if (!satisfied) await sleep(100, signal);
+				} while (!satisfied && Date.now() < deadline);
+				if (!satisfied)
+					throw new Error(
+						`The browser action was delivered but its postcondition was not satisfied within ${condition.timeoutMs}ms.`,
+					);
+			}
+			return (await refreshBrowserSnapshot(contextId, "act_ui", baseView, { expectedWatermark, baseRevokedByPoll }))
+				.result;
+		} catch (error) {
+			if (error instanceof StateRevokedError) throw error;
+			// Every action ran: only what was to be seen afterwards is missing.
+			const ran = `${ranActions(steps.length)}.`;
+			const again = observeAgainGuidance(REPLAY_UNSAFE);
+			const message = signal?.aborted
+				? `${ran} The follow-up observation was aborted. ${again}`
+				: `${ran} ${again}\n${renderedText(errorMessage(error), MAX_MESSAGE_CHARS)}`;
+			throw Object.assign(
+				new ComputerUseError(signal?.aborted ? "aborted" : "post_action_observation_failed", message),
+				{
+					execution: aggregateExecutions(steps),
+					cause: error,
+				},
+			);
 		}
-		return (await refreshBrowserSnapshot(contextId, "act_ui", baseView, { expectedWatermark, baseRevokedByPoll }))
-			.result;
+	});
+}
+
+/** The error of a browser transaction stopped at its last step, worded like a desktop stop. */
+function browserStop(steps: ExecutionTrace[], cause?: unknown): Error {
+	const execution = stoppedTransaction(steps);
+	const stop = stopReport(execution)!;
+	return Object.assign(new ComputerUseError(execution.error!.code!, `${stop.opening} ${observeAgainGuidance(stop)}`), {
+		execution,
+		cause,
 	});
 }
 

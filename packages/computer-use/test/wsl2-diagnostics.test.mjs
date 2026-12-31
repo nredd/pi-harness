@@ -905,6 +905,24 @@ test("two WSL sessions queue on one lease, including complete actBatch requests"
 	});
 });
 
+// The bridge tells an unsent action from a sent one by this: a codeless abort, like every other client's.
+test("an abort while another session holds the WSL lease carries no code and writes nothing", async () => {
+	await withClient(async (_client, config, actual) => {
+		await actual.command("listRoots");
+		await mkdir(config.lock);
+		const frames = spawnFault.frames.length;
+		const abort = new AbortController();
+		const queued = actual.command("act", {}, { signal: abort.signal }).catch((error) => error);
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		abort.abort();
+		const error = await queued;
+		assert.equal(error.message, "Operation aborted.");
+		assert.equal(error.code, undefined);
+		assert.equal(spawnFault.frames.length, frames);
+		await rm(config.lock, { recursive: true });
+	});
+});
+
 test("WSL provenance refuses changed, linked and nonexecutable helpers before spawning", async () => {
 	await withClient(async (client, config) => {
 		const abort = AbortSignal.abort();
@@ -1050,7 +1068,9 @@ for (const command of [
 ]) {
 	test(`WSL retains the lease and closes permanently after uncertain ${command}`, async () => {
 		await withClient(async (client, config) => {
-			await assert.rejects(client.command(command, {}, { timeoutMs: command === "hang" ? 150 : 3000 }), {
+			// The timeout must hit a written command: a slow diagnostics exchange before it is a plain error.
+			await client.command("echo");
+			await assert.rejects(client.command(command, {}, { timeoutMs: command === "hang" ? 1000 : 3000 }), {
 				code: "reply_lost",
 			});
 			assert.ok((await stat(config.lock)).isDirectory());
@@ -1349,12 +1369,58 @@ test("changed lease identity is never removed", async () => {
 			return result;
 		};
 		try {
-			await assert.rejects(client.command("echo"), /lease changed/);
+			await assert.rejects(client.command("echo"), { code: "reply_lost", message: /lease changed/ });
 			assert.ok((await stat(config.lock)).isDirectory());
 		} finally {
 			fsFault.lstat = undefined;
 		}
 	});
+});
+
+test("a changed lease after refused diagnostics stays a plain error: the command was never written", async () => {
+	const source = fixture.replace("integrity_level: 8192, capabilities:", "integrity_level: 8192, ignored:");
+	await withClient(async (_client, config, actual) => {
+		const fs = await vi.importActual("node:fs/promises");
+		let count = 0;
+		fsFault.lstat = async (...args) => {
+			const result = await fs.lstat(...args);
+			if (++count === 2) return { ...result, ino: result.ino + 1, isDirectory: () => true };
+			return result;
+		};
+		try {
+			await assert.rejects(actual.command("act"), (error) => {
+				assert.match(error.message, /lease changed/);
+				assert.equal(error.code, undefined);
+				return true;
+			});
+			assert.deepEqual(
+				spawnFault.frames.map((frame) => frame.cmd),
+				["diagnostics"],
+			);
+			assert.ok((await stat(config.lock)).isDirectory());
+		} finally {
+			fsFault.lstat = undefined;
+		}
+	}, source);
+});
+
+test("diagnostics that never reply are not a lost reply of the command that was never written", async () => {
+	const source = fixture.replace(
+		"if (r.cmd === 'hang') return;",
+		"if (r.cmd === 'hang' || r.cmd === 'diagnostics') return;",
+	);
+	await withClient(async (_client, config, actual) => {
+		await assert.rejects(actual.command("act", {}, { timeoutMs: 300 }), (error) => {
+			assert.match(error.message, /timed out; input lease retained/);
+			assert.equal(error.code, undefined);
+			return true;
+		});
+		assert.deepEqual(
+			spawnFault.frames.map((frame) => frame.cmd),
+			["diagnostics"],
+		);
+		assert.ok((await stat(config.lock)).isDirectory());
+	}, source);
 });
 
 test("disposal during delayed acquisition retains a late lease and refuses concurrent sends", async () => {

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, test, vi } from "vitest";
-import { cdpError, startFakeCdp } from "../tests/fixtures/fake-cdp.mjs";
+import { cdpError, DISCONNECT, NO_REPLY, startFakeCdp } from "../tests/fixtures/fake-cdp.mjs";
 import { installFakeDesktop } from "../tests/support/fake-desktop.mjs";
 
 /**
@@ -20,6 +20,9 @@ const ax = (nodeId, role, name, extra = {}) => ({
 	name: { type: "computedString", value: name },
 	...extra,
 });
+
+const RAN = " Action 1 ran before it and may have delivered input.";
+const AGAIN = "Do not replay the transaction: call find_roots, then observe_ui to check whether it took effect.";
 
 /** Page with a link, a button, a textbox and a node without a backend id, all under one web area. */
 const PAGE = [
@@ -343,10 +346,14 @@ test("a padded stateId resolves the same state and its refs", async ({ onTestFin
 	);
 });
 
-test("a drag without a path reports the failure and leaves the page without input", async ({ onTestFinished }) => {
-	const { act, stateId, paramsOf } = await observePage(onTestFinished);
-	await assert.rejects(() => act({ stateId, actions: [{ action: "drag" }] }), /drag\.path|at least two points/);
+test("a drag without a path is refused before any input or epoch change", async ({ onTestFinished }) => {
+	const { act, stateId, refs, paramsOf } = await observePage(onTestFinished);
+	await assert.rejects(() => act({ stateId, actions: [{ action: "drag" }] }), {
+		message: "CDP drag requires at least two points, got 0.",
+	});
 	assert.deepEqual(paramsOf("Input.dispatchMouseEvent"), []);
+	// The state is still the live one.
+	await act({ stateId, actions: [{ action: "press", ref: refs.Save }] });
 });
 
 test("browser actions reject bad targets before any input", async ({ onTestFinished }) => {
@@ -422,7 +429,9 @@ test("act_ui reports a page that disappears mid-transaction and stays on the bas
 					{ action: "press", ref: refs.Docs },
 				],
 			}),
-		/The browser root became unavailable during the action transaction\. Observe it again\./,
+		{
+			message: `Stopped at action 2 (action_failed). More input may have been delivered.${RAN} Cause: "The browser root became unavailable during the action transaction. Observe it again.". ${AGAIN}`,
+		},
 	);
 	assert.equal(paramsOf("DOM.resolveNode").length, 1, "the second action never ran");
 });
@@ -433,10 +442,9 @@ test("act_ui reports a vanished page when the successor snapshot cannot be taken
 		cdp.setTargets([]);
 		return {};
 	});
-	await assert.rejects(
-		() => act({ stateId, actions: [{ action: "press", ref: refs.Save }] }),
-		/Browser root 'browser:page1' is no longer available\. Call find_roots and observe_ui again\./,
-	);
+	await assert.rejects(() => act({ stateId, actions: [{ action: "press", ref: refs.Save }] }), {
+		message: `Action 1 ran. ${AGAIN}\nBrowser root 'browser:page1' is no longer available. Call find_roots and observe_ui again.`,
+	});
 });
 
 test("expect on a browser transaction passes once the page shows the text", async ({ onTestFinished }) => {
@@ -476,7 +484,9 @@ test("expect absent passes when the text is absent and fails when it stays", asy
 				actions: [{ action: "press", ref: refs.Save }],
 				expect: { text: "Save", until: "absent", timeoutMs: 100 },
 			}),
-		/The browser action was delivered but its postcondition was not satisfied within 100ms\./,
+		{
+			message: `Action 1 ran. ${AGAIN}\nThe browser action was delivered but its postcondition was not satisfied within 100ms.`,
+		},
 	);
 });
 
@@ -523,7 +533,7 @@ test("an abort during the first postcondition poll stops the transaction after t
 				{ stateId, actions: [{ action: "press", ref: refs.Save }], expect: { text: "Never", timeoutMs: 20_000 } },
 				abort.signal,
 			),
-		/^Error: Operation aborted\.$/,
+		{ message: `Action 1 ran. The follow-up observation was aborted. ${AGAIN}` },
 	);
 	assert.equal(paramsOf("Runtime.callFunctionOn").length, 1, "the press was delivered before the wait was cancelled");
 });
@@ -629,4 +639,150 @@ test("browser scroll refuses a delta that rounds to zero and cuts a large one to
 	assert.deepEqual(scrolled(), []);
 	await act({ stateId, actions: [{ action: "scroll", scrollX: 50_000, scrollY: -50_000 }] });
 	assert.deepEqual(scrolled(), ["window.scrollBy(10000, -10000)"]);
+});
+
+/** Two presses on the fake page: action 1 is delivered, then `second` handles action 2's page call. */
+async function failSecond(onTestFinished, second) {
+	const observed = await observePage(onTestFinished);
+	let calls = 0;
+	observed.cdp.handle("Runtime.callFunctionOn", (params, ctx) => (++calls === 1 ? {} : second(params, ctx)));
+	const { act, stateId, refs } = observed;
+	const actions = [
+		{ action: "press", ref: refs.Save },
+		{ action: "press", ref: refs.Docs },
+	];
+	return { ...observed, run: (signal) => act({ stateId, actions: [...actions, ...actions] }, signal) };
+}
+
+test.for([
+	{ exit: "a CDP error", second: () => cdpError("Node is detached"), cause: "CDP error: Node is detached" },
+	{ exit: "a page that drops the socket", second: () => DISCONNECT, cause: undefined },
+])("$exit at action 2 names action 1, is unknown and stops", async ({ second, cause }, { onTestFinished }) => {
+	const { run, paramsOf } = await failSecond(onTestFinished, second);
+	await assert.rejects(run(), (error) => {
+		assert.ok(
+			error.message.startsWith(
+				`Stopped at action 2 (action_failed). More input may have been delivered.${RAN} Cause: "${cause ?? ""}`,
+			),
+			error.message,
+		);
+		assert.ok(error.message.endsWith(`". ${AGAIN}`), error.message);
+		assert.equal(error.code, "action_failed");
+		assert.ok(error.cause instanceof Error, "the original error is kept");
+		assert.equal(error.execution.outcome, "unknown");
+		assert.equal(error.execution.stoppedAt, 1);
+		assert.deepEqual(
+			error.execution.steps.map((step) => step.outcome),
+			["worked", "unknown"],
+		);
+		assert.deepEqual(error.execution.evidence, { deliveryUncertain: true });
+		return true;
+	});
+	assert.equal(paramsOf("Runtime.callFunctionOn").length, 2, "nothing after the failed action is sent");
+});
+
+test("a CDP timeout on the first action is unknown delivery, never a bare error", async ({ onTestFinished }) => {
+	const { act, stateId, refs, cdp } = await observePage(onTestFinished);
+	cdp.handle("Runtime.callFunctionOn", () => NO_REPLY);
+	await assert.rejects(act({ stateId, actions: [{ action: "press", ref: refs.Save }] }), {
+		message: `Stopped at action 1 (action_failed). More input may have been delivered. Cause: "CDP command 'Runtime.callFunctionOn' timed out after 5000ms.". ${AGAIN}`,
+	});
+}, 20_000);
+
+test("an abort between actions never sends the next one and names what ran", async ({ onTestFinished }) => {
+	const abort = new AbortController();
+	const observed = await observePage(onTestFinished);
+	const { act, stateId, refs, cdp, paramsOf } = observed;
+	cdp.handle("Runtime.callFunctionOn", () => {
+		abort.abort();
+		return {};
+	});
+	const actions = [
+		{ action: "press", ref: refs.Save },
+		{ action: "press", ref: refs.Docs },
+	];
+	await assert.rejects(act({ stateId, actions }, abort.signal), (error) => {
+		assert.equal(
+			error.message,
+			`Stopped at action 2 (aborted); whether the transaction was delivered is unknown.${RAN} Action 2 did not run. ${AGAIN}`,
+		);
+		assert.equal(error.code, "aborted");
+		assert.deepEqual(
+			error.execution.steps.map((step) => step.outcome),
+			["worked", "didnt"],
+		);
+		return true;
+	});
+	assert.equal(paramsOf("Runtime.callFunctionOn").length, 1);
+	assert.equal(paramsOf("DOM.resolveNode").length, 1);
+});
+
+test("an abort before the first action stays a bare abort and sends nothing", async ({ onTestFinished }) => {
+	const { act, stateId, refs, methods } = await observePage(onTestFinished);
+	const { revocation } = await import("../src/revocation.ts");
+	const abort = new AbortController();
+	const original = revocation.browserProvenance.bind(revocation);
+	// The first read inside the write lock, before the first action.
+	const spy = vi.spyOn(revocation, "browserProvenance").mockImplementationOnce((...args) => {
+		abort.abort();
+		return original(...args);
+	});
+	onTestFinished(() => spy.mockRestore());
+	const baseline = methods().length;
+	await assert.rejects(act({ stateId, actions: [{ action: "press", ref: refs.Save }] }, abort.signal), {
+		message: "Operation aborted.",
+	});
+	assert.equal(abort.signal.aborted, true);
+	assert.equal(methods().length, baseline);
+});
+
+test.for([
+	{ at: "between two clicks of one action", clickCount: 2 },
+	{ at: "before the successor snapshot", clickCount: 1 },
+])("a revocation $at stays a StateRevokedError, with no step report", async ({ clickCount }, { onTestFinished }) => {
+	const { act, stateId, refs, cdp, paramsOf } = await observePage(onTestFinished);
+	const { revocation, StateRevokedError } = await import("../src/revocation.ts");
+	const original = revocation.allAllowed.bind(revocation);
+	let revoke = false;
+	const spy = vi.spyOn(revocation, "allAllowed").mockImplementation((entries) => {
+		if (!revoke) return original(entries);
+		revoke = false;
+		return false;
+	});
+	onTestFinished(() => spy.mockRestore());
+	cdp.handle("Runtime.callFunctionOn", () => {
+		revoke = true;
+		return {};
+	});
+	await assert.rejects(
+		act({ stateId, actions: [{ action: "click", ref: refs.Save, clickCount }] }),
+		(error) => error instanceof StateRevokedError,
+	);
+	assert.equal(paramsOf("Runtime.callFunctionOn").length, 1);
+});
+
+test("a final snapshot that fails after every action ran says which ran and not to replay", async ({
+	onTestFinished,
+}) => {
+	const { act, stateId, refs, cdp } = await observePage(onTestFinished);
+	let presses = 0;
+	cdp.handle("Runtime.callFunctionOn", () => {
+		if (++presses === 2) cdp.setTargets([]);
+		return {};
+	});
+	const actions = [
+		{ action: "press", ref: refs.Save },
+		{ action: "press", ref: refs.Docs },
+	];
+	await assert.rejects(act({ stateId, actions }), (error) => {
+		assert.equal(
+			error.message,
+			`Actions 1-2 ran. ${AGAIN}\nBrowser root 'browser:page1' is no longer available. Call find_roots and observe_ui again.`,
+		);
+		assert.equal(error.code, "post_action_observation_failed");
+		assert.equal(error.execution.outcome, "worked");
+		assert.equal(error.execution.actionCount, 2);
+		assert.match(error.cause.message, /is no longer available/);
+		return true;
+	});
 });

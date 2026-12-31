@@ -362,10 +362,10 @@ describe("Windows helper client", () => {
 		});
 		const { client } = await windows({ helper: { engine } });
 		// A v6 helper predates outline `isPassword` signaling and redaction.
-		await assert.rejects(
-			client.command("old"),
-			/Windows helper protocol mismatch: expected 7, got 6\. Restart Pi to use the installed helper\./,
-		);
+		await assert.rejects(client.command("old"), {
+			code: "reply_lost",
+			message: /Windows helper protocol mismatch: expected 7, got 6\. Restart Pi to use the installed helper\./,
+		});
 		await assert.rejects(client.command("unversioned"), /expected 7, got unknown\./);
 	});
 
@@ -447,7 +447,7 @@ describe("Windows helper client", () => {
 		assert.equal(settled, undefined, "the dead child's close must not fail the successor's command");
 		client.dispose();
 		const error = await pending;
-		assert.equal(error.code, undefined);
+		assert.equal(error.code, "reply_lost", "the request was written, so its delivery is unknown");
 		assert.match(error.message, /closed because the Pi session ended/);
 	});
 
@@ -1241,10 +1241,10 @@ describe("Linux helper client", () => {
 			unversioned: (request) => raw(`${JSON.stringify({ id: request.id, ok: true, result: {} })}\n`),
 		});
 		const { client } = await linux({ helper: { engine } });
-		await assert.rejects(
-			client.command("old"),
-			/Linux helper protocol mismatch: expected 11, got 4\. Restart Pi to use the installed helper\./,
-		);
+		await assert.rejects(client.command("old"), {
+			code: "reply_lost",
+			message: /Linux helper protocol mismatch: expected 11, got 4\. Restart Pi to use the installed helper\./,
+		});
 		await assert.rejects(client.command("unversioned"), /expected 11, got unknown\./);
 	});
 

@@ -44,14 +44,16 @@ without waiting for the command deadline. Cancellation clears the local pending 
 listener; late replies are ignored. It does not stop native work already sent or kill the helper.
 A Windows helper command whose reply is lost after the write rejects with code `reply_lost`: a
 deadline (the `Helper command '<cmd>' timed out` message is unchanged), an abort (`Operation
-aborted.`), or a helper exit (`Windows helper exited before replying.`; the original error stays on
-`cause`, so `cause.code` is still `helper_disconnected`). `reply_lost` means only that no reply
+aborted.`), a session end, or a helper exit (`Windows helper exited before replying.`; the original error stays on
+`cause`, so `cause.code` is still `helper_disconnected`). A reply from another protocol version is `reply_lost`
+too, on Windows and Linux. `reply_lost` means only that no usable reply
 arrived: the write was attempted, so whether the helper ran the command is unknown.
 `act_ui` reads it for `act` and `actBatch` only. A per-step `act` stops that step as `unknown` with
 `stoppedAt` and keeps the completed prefix; a strict-headless `actBatch` is `unknown` with no step
 index. Both say not to replay the transaction, which is guidance, not enforcement. A read-only
 command that loses its reply (e.g. a look) is an observation failure, not a delivery question. An
-abort before the write (while the helper installs or starts) stays a plain `Operation aborted.`. A
+abort before the write (while the helper installs, starts or answers the capability probe) stays a plain
+`Operation aborted.`. A
 stdin write that fails (e.g. `EPIPE` from a helper that closed its pipe) rejects that command with
 the write error, never `reply_lost`, and the stream's `error` is handled.
 Deterministic client tests use scripted stdio helpers, not Windows UI or native coverage.
@@ -148,8 +150,10 @@ participating WSL session must use the same initially absent lease directory on 
 It serializes complete requests and batches, not Windows-native helpers, other automation or human
 input: do not run those concurrently. Requests are limited to 1 MiB, replies to 8 MiB and the queue
 to 32; the default deadline is 15 seconds, maximum 120. Complete correlated response envelopes
-are required. A timeout, disconnect, malformed frame or cancellation after send retains the lease,
-reports `reply_lost` and closes the transport; no uncertain action is replayed. Even a clean exit
+are required. A timeout, disconnect, malformed frame or cancellation after send retains the lease
+and closes the transport; no uncertain action is replayed. It reports `reply_lost` once the command
+itself was written, not when only the diagnostics probe before it was. A lease that cannot be
+released after the command was written is `reply_lost` too. Even a clean exit
 closes it, so a new helper cannot silently reuse old observations. Focus transfer checks the target
 against `blockedApps` before restoring or raising it and tries a zero-input `AttachThreadInput`
 handoff before falling back to the guarded `VK_MENU` hint, which refuses to post `Alt`
@@ -292,7 +296,8 @@ install a helper, change accessibility settings or grant privileges. #673 remain
   `focus_not_acquired`. Nothing is posted by such a refusal, so it is a normal error reply that keeps the helper and
   releases the lease, even after `SetFocus` moved focus. After `SetFocus`, the helper's message for a refusal before any
   input says focus may have moved, whatever its code (a read-back past the request deadline is
-  `input_deadline_expired`); a WSL2 error and a stopped transaction's text show only the code and its fixed guidance. A transaction keeps the steps delivered before a
+  `input_deadline_expired`); a WSL2 error and a stopped transaction's text show only the code and its fixed guidance,
+  except that a stopped transaction adds `Cause:` for a failure code. A transaction keeps the steps delivered before a
   `focus_not_acquired`, `target_not_editable` or `invalid_request` refusal and stops there. A ref, the root ref included, also needs its
   centre point uncovered (`occluded_target`); current focus does not. The helper does not click again after that
   verification or type into the previously focused field.
@@ -1268,16 +1273,37 @@ formatter opens with the stopped action and its refusal or error code (`unknown`
 whether it was delivered is unknown.` (with its code, e.g. `ax_delivery_unknown`, when that is not `timeout`). It names
 earlier actions that may have delivered input, keeps the root observation of a terminal result on its own line, and
 gives the replay decision once. Only a first action refused with a code or `0` posted units, with no uncertain delivery
-or unconfirmed release, says `nothing was posted, so a retry is safe`; an errorless `didnt` does not prove that, and
+or unconfirmed release, says `nothing was posted, so a retry is safe` (a code alone never does from the Linux helper, or
+for `input_failed` or `internal_error`); an errorless `didnt` does not prove that, and
 every other stop says not to replay the transaction (#1281). A helper's evidence reaches that text only in closed
 forms: an unconfirmed release is named only as `keycode N` or `button N` (`N` from 1 to 255), a posted count or stop
 index only as a bounded integer, a root change's words and ref only from their known sets; anything else reads
 `unknown` or is left out. Titles and error messages are not closed forms; they are
 [rendered on one line](#text-from-apps-pages-and-helpers) (#2057). On Windows, native or over WSL2, a stop also adds the
 [fixed guidance](#windows-host-control-from-wsl2) of a refusal code that has one. A successor result of an unstopped transaction reads
-`Executed N checked UI actions`. An abort during the follow-up observation of a stopped transaction throws the same stop
-text with its `execution` trace. Root-change lines and `successors` name roots as [Ref lifecycle](#ref-lifecycle)
-describes. The result is also:
+`Executed N checked UI actions`. An abort during the follow-up observation throws with its `execution` trace: the stop
+text of a stopped transaction, else which actions ran (`Actions 1-N ran.`), then that the observation was aborted, and
+not to replay unless nothing was posted.
+
+Once an action ran, nothing thrown by a later one hides it, coded or not: the transaction stops there (#2111).
+A refusal code, or an abort before the action's first request was written (`aborted`), records that action as `didnt`.
+The text adds `Action N did not run.` only for that abort: our own, the desktop lock wait included, before any request
+for the action was written. No helper refusal says it, since the action may have moved focus, set a selection or fallen
+back after a sent call. An abort or other uncoded failure of a foreground retry, after its background request was
+answered, is an uncoded failure like any other.
+Any other failure is `unknown`, with its message as `Cause: "..."` and the code `action_failed` if it has none. The helper codes
+`input_failed` and `internal_error` are such failures, at the first action too: macOS can raise them after posting. A
+written request whose answer settles nothing (no usable reply, a step reply without an outcome, a batch reply without
+checked steps) is `reply_lost`, also at the first action. Otherwise, with no earlier action and no evidence of delivery,
+the call fails with the plain error.
+
+A browser-state `act_ui` throws these stops with the same wording and an `execution` trace. It checks for an abort before
+each action. Any action that fails, the first included, is `action_failed`: the page may have received it before a CDP
+timeout or close. When every action ran and `expect` or the successor snapshot then fails, the error reads
+`Actions 1-N ran.`, says not to replay, and puts the failure on its own line. A revoked state stays a revocation error.
+A `drag` with fewer than two points is refused before any input.
+
+Root-change lines and `successors` name roots as [Ref lifecycle](#ref-lifecycle) describes. A terminal result is also:
 
 - `target_closed`, `cause: replaced`, `successors: [...]`: source root gone and new window, dialog or sheet
   roots of the same pid appeared and are still live (menus and popovers do not count). The text names each
@@ -3767,7 +3793,7 @@ These are the target, capture, modality, and post-action contracts the macOS pat
 
 ## Post-action outcomes
 
-Terminal `act_ui` results say the action was delivered, or say its delivery is unknown when the settled outcome is `unknown` without a stop (and not to replay it). A stopped transaction (`stoppedAt`, a keyboard stop or a timed-out or otherwise indeterminate action) is never called delivered, in a terminal or a successor result: its first line names the stopped action, its refusal or error code (`unknown` unless a plain identifier) and any actions that ran before it, the root observation follows on its own line, and the replay decision comes once. Only a first action refused with a code or `0` posted units says nothing was posted and a retry is safe; every other stop says not to replay the transaction (#1281). The result is also:
+Terminal `act_ui` results say the action was delivered, or say its delivery is unknown when the settled outcome is `unknown` without a stop (and not to replay it). A stopped transaction (`stoppedAt`, a keyboard stop or a timed-out or otherwise indeterminate action) is never called delivered, in a terminal or a successor result: its first line names the stopped action, its refusal or error code (`unknown` unless a plain identifier) and any actions that ran before it, the root observation follows on its own line, and the replay decision comes once. Only a first action refused with `0` posted units, or with a code (not from Linux, not `input_failed` or `internal_error`), says nothing was posted and a retry is safe; every other stop says not to replay the transaction (#1281). The result is also:
 
 - `target_closed`, `cause: replaced`, `successors: [...]`: source root gone and new roots of the same pid appeared. The text names each successor with its `@r` ref and asks for `observe_ui` on it.
 - `target_closed`, `cause: closed`: source root gone, nothing replaced it.
