@@ -147,6 +147,14 @@ export interface SubagentsSettings {
 	 */
 	scopeModels?: boolean;
 	/**
+	 * When true, a fresh launch that passes `model` or `thinking` needs the
+	 * owner's approval for that one call. Off when absent. Read from trusted
+	 * global/enterprise configuration only, like `agentModels`: a project file's
+	 * value is ignored with a warning. A trusted value that isn't a boolean
+	 * counts as `true`, so a typo can't switch the gate off.
+	 */
+	requireOverrideApproval?: boolean;
+	/**
 	 * When true, the three built-in default agents (general-purpose, Explore, Plan)
 	 * are not registered at startup. User-defined agents from project/global custom
 	 * agent dirs are completely unaffected — only the hardcoded DEFAULT_AGENTS are suppressed.
@@ -498,6 +506,12 @@ function sanitize(raw: unknown): SubagentsSettings {
 	if (typeof r.scopeModels === "boolean") {
 		out.scopeModels = r.scopeModels;
 	}
+	if (r.requireOverrideApproval !== undefined) {
+		if (typeof r.requireOverrideApproval !== "boolean") {
+			emitDiagnostic("Invalid requireOverrideApproval: expected a boolean; requiring approval.");
+		}
+		out.requireOverrideApproval = r.requireOverrideApproval !== false;
+	}
 	if (typeof r.disableDefaultAgents === "boolean") {
 		out.disableDefaultAgents = r.disableDefaultAgents;
 	}
@@ -660,6 +674,7 @@ export function loadSettings(cwd: string = process.cwd(), homeDir?: string): Sub
 		modelTiers: projectModelTiers,
 		modelResolution: projectModelResolution,
 		agentModels: projectAgentModels,
+		requireOverrideApproval: projectOverrideApproval,
 		maxActiveSubagents: projectMaxActive,
 		nestedSubagentReserve: projectReserve,
 		...project
@@ -677,6 +692,11 @@ export function loadSettings(cwd: string = process.cwd(), homeDir?: string): Sub
 	if (projectAgentModels !== undefined) {
 		emitDiagnostic(
 			"Ignoring agentModels in project .pi/subagents.json: per-agent models are read from trusted global configuration only.",
+		);
+	}
+	if (projectOverrideApproval !== undefined) {
+		emitDiagnostic(
+			"Ignoring requireOverrideApproval in project .pi/subagents.json: the approval policy is read from trusted global configuration only.",
 		);
 	}
 	// The process budget spans every session in the process, so no one

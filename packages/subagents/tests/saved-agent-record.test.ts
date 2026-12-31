@@ -360,3 +360,23 @@ describe("saved child validation", () => {
 		expect(checkSavedChild(options)).toEqual({ file: realpathSync(file) });
 	});
 });
+
+describe("saved override rows", () => {
+	const row = { id: "a", type: "general-purpose", description: "d", status: "completed" };
+
+	it.each([
+		[
+			{ model: "p/m", thinking: "max", claim: "x" },
+			{ model: "p/m", thinking: "max" },
+		],
+		[{ model: 1 }, {}],
+		["damaged", {}],
+		[null, {}],
+	])("reads %j as an override", (saved, expected) => {
+		expect(savedAgentNote({ ...row, overrideRequest: saved })?.overrideRequest).toEqual(expected);
+	});
+
+	it("leaves a default run unmarked", () => {
+		expect(savedAgentNote(row)).not.toHaveProperty("overrideRequest");
+	});
+});

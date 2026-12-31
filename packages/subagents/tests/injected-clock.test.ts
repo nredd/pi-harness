@@ -28,6 +28,7 @@ function schedulerFixture(events: AdmissionEvents = { emit: vi.fn(), on: () => (
 	const manager = {
 		spawn,
 		awaitStartup: async () => {},
+		overrides: { enabled: false },
 		getRecord: () => ({ status: "completed", promise: Promise.resolve("done") }),
 	} as unknown as AgentManager;
 	const store = new ScheduleStore(join(dir, "schedules.json"));

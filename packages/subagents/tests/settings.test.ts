@@ -457,6 +457,33 @@ describe("settings persistence", () => {
 			warn.mockRestore();
 		});
 
+		it("requireOverrideApproval loads from trusted configuration only, and stays off when absent", () => {
+			const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+			expect(loadSettings(projectDir).requireOverrideApproval).toBeUndefined();
+			writeGlobal({ requireOverrideApproval: true });
+			writeProject({ requireOverrideApproval: false });
+			expect(loadSettings(projectDir)).toEqual({ requireOverrideApproval: true });
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining("Ignoring requireOverrideApproval in project"));
+			writeManifest({ version: 1, subagents: { requireOverrideApproval: false } });
+			expect(loadSettings(projectDir).requireOverrideApproval).toBe(false);
+			warn.mockRestore();
+		});
+
+		it("a project file can't switch override approval on by itself", () => {
+			const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+			writeProject({ requireOverrideApproval: true });
+			expect(loadSettings(projectDir)).toEqual({});
+			warn.mockRestore();
+		});
+
+		it("requires approval when the trusted value isn't a boolean", () => {
+			const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+			writeGlobal({ requireOverrideApproval: "false" });
+			expect(loadSettings(projectDir).requireOverrideApproval).toBe(true);
+			expect(warn).toHaveBeenCalledWith(expect.stringContaining("Invalid requireOverrideApproval"));
+			warn.mockRestore();
+		});
+
 		it("applySettings resets agentModels when a session omits them", () => {
 			const setAgentModels = vi.fn();
 			applySettings({}, { setAgentModels, setModelAliases: vi.fn() } as unknown as SettingsAppliers);

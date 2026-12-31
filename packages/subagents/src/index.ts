@@ -212,6 +212,7 @@ import {
 	streamToOutputFile,
 	writeInitialEntry,
 } from "./output-file.ts";
+import { type OverrideClaim, OverridePolicy } from "./override-policy.ts";
 import {
 	getPackageAgentsGate,
 	invalidatePackageCache,
@@ -1246,6 +1247,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			handle: record.handle,
 			alias: record.alias,
 			previousId: record.previousId,
+			...(record.overrideRequest ? { overrideRequest: record.overrideRequest } : {}),
 			...(record.outputFile ? { outputFile: record.outputFile } : {}),
 			...savedSessionFields(record),
 			...(record.modelFallback ? { modelFallback: record.modelFallback } : {}),
@@ -1589,6 +1591,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				messageRef: message,
 			});
 		},
+		new OverridePolicy(bootSettings.requireOverrideApproval),
 	);
 
 	// Per-session dedup for `scopeWarning` toasts across top-level Agent calls, manager spawns, and scheduled fires.
@@ -1613,7 +1616,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// session's entry. The first activation (the root session) wins; child
 	// activations leave it alone.
 	const MANAGER_KEY = Symbol.for("pi-subagents:manager");
-	const { spawnTopLevel, reopenEvicted, startBackgroundResume } = createTopLevelLaunch({
+	const { spawnTopLevel, launchTopLevel, reopenEvicted, startBackgroundResume } = createTopLevelLaunch({
+		homeDir: options.homeDir,
 		pi,
 		manager,
 		clock,
@@ -1772,6 +1776,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// bound session_start, so a filtered-out activation never advertises (#142).
 	pi.on("session_start", async (_event, ctx) => {
 		currentCtx = ctx;
+		manager.overrides.bind(ctx);
 		recoverCompletionPresentation(ctx);
 		isTuiMode = ctx.mode === "tui";
 		// An SDK host may bind a UI and keep the default print mode. It lives on, so a later wake reaches it.
@@ -1917,7 +1922,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				pi,
 				getCtx: () => currentCtx,
 				manager: {
-					spawn: spawnTopLevel,
+					spawn: launchTopLevel,
 					awaitStartup: (id) => manager.awaitStartup(id),
 					resolve: (id) => resolveSessionRef(id, "none"),
 					hasRecord: (id) => manager.getRecord(id) !== undefined,
@@ -2183,6 +2188,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		rpcHandle?.unsubSteer();
 		rpcHandle = undefined;
 		currentCtx = undefined;
+		manager.overrides.bind();
 		// Only release the global slot if this activation claimed it — a child
 		// session's shutdown must not delete the root session's registry entry.
 		if (ownsManagerRegistry && (globalThis as any)[MANAGER_KEY] === registryEntry) {
@@ -2877,7 +2883,7 @@ If the target is already known, use a direct tool — \`read\` for a known path,
 - Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, etc.), since it is not aware of the user's intent.
 - If an agent's description says it should be used proactively, try to use it without the user having to ask for it first.
 - ${modelGuideline()}
-- Use thinking to control extended thinking level.
+- Omit model and thinking for configured routing. An explicit override may require owner confirmation for this call only. A prior approval or handoff is not permission.
 - Use inherit_context if the agent needs the parent conversation history.${isolationGuideline}${scheduleGuideline}
 
 ## Writing the prompt
@@ -3160,6 +3166,7 @@ Terse command-style prompts produce shallow, generic work.
 		// ---- Execute ----
 
 		execute: async (toolCallId, params, signal, onUpdate, ctx) => {
+			params = { ...params };
 			// Ensure we have UI context for widget rendering
 			widget.setUICtx(ctx.ui as UICtx);
 
@@ -3228,6 +3235,24 @@ Terse command-style prompts produce shallow, generic work.
 						agentLabel: customConfig?.displayName,
 					});
 			if (typeof selection === "string") return { ...textResult(selection), isError: true };
+			let overrideClaim: OverrideClaim | undefined;
+			if (selection && manager.overrides.enabled) {
+				try {
+					overrideClaim = await manager.overrides.approve(
+						"root",
+						subagentType,
+						params.prompt,
+						params,
+						selection,
+						signal,
+					);
+				} catch (err) {
+					return errorResult(errorMessage(err));
+				}
+			}
+			const overrideFields = (["model", "thinking"] as const).filter((field) =>
+				field === "model" ? params.model?.trim() : params.thinking != null,
+			);
 			const tierBlock =
 				selection?.tierBinding && !params.schedule
 					? await admitModelSelection(selection, ctx.modelRegistry, pi.events)
@@ -3391,20 +3416,25 @@ Terse command-style prompts produce shallow, generic work.
 				}
 				if (planningNow(pi.events)) return rejectedResult(PLAN_SCHEDULE_REFUSAL);
 				try {
-					const job = scheduler.addJob({
-						name: params.description as string,
-						description: params.description as string,
-						schedule: params.schedule as string,
-						// The caller's own name, not the substitute — the scheduler re-resolves
-						// at fire time, and the original is what a user edits.
-						subagent_type: requestedType,
-						prompt: params.prompt as string,
-						model: selection?.requested?.startsWith("@") ? selection.requested : (params.model as string | undefined),
-						thinking: thinking,
-						max_turns: params.max_turns,
-						isolated: isolated,
-						isolation: isolation,
-					});
+					const job = scheduler.addJob(
+						{
+							name: params.description as string,
+							description: params.description as string,
+							schedule: params.schedule as string,
+							// The caller's own name, not the substitute — the scheduler re-resolves
+							// at fire time, and the original is what a user edits.
+							subagent_type: requestedType,
+							prompt: params.prompt as string,
+							model: selection?.requested?.startsWith("@") ? selection.requested : (params.model as string | undefined),
+							thinking: thinking,
+							max_turns: params.max_turns,
+							isolated: isolated,
+							isolation: isolation,
+							overrideFields,
+						},
+						undefined,
+						overrideClaim,
+					);
 					const next = scheduler.getNextRun(job.id);
 					const untilNote = job.until ? `, until: ${job.until}` : "";
 					return textResult(
@@ -3490,6 +3520,7 @@ Terse command-style prompts produce shallow, generic work.
 					}
 					const reopened = await reopenEvicted(ctx, entry, params.prompt, {
 						toolCallId,
+						signal,
 						maxTurns: resolveTurnCap(params.max_turns, getAgentConfig(entry.type)?.maxTurns),
 						requiredTools,
 					});
@@ -3552,8 +3583,6 @@ Terse command-style prompts produce shallow, generic work.
 					planPolicy: manager.resumePlanPolicy(existing),
 				});
 				if (resumeToolRefusal !== undefined) return errorResult(`${continued}${resumeToolRefusal}`);
-				releaseTurnGroupSpawn(existing);
-
 				if (runInBackground) {
 					const id = existing.id;
 
@@ -3562,6 +3591,8 @@ Terse command-style prompts produce shallow, generic work.
 						maxTurns: resumeMaxTurns,
 						toolCallId,
 						requiredTools,
+						signal,
+						onAdmitted: () => releaseTurnGroupSpawn(existing),
 					});
 					if (!record) {
 						return errorResult(`Failed to resume agent "${params.resume}".`);
@@ -3596,17 +3627,23 @@ Terse command-style prompts produce shallow, generic work.
 					clock,
 				);
 				resumeState.session = existing.session;
-				agentActivity.set(existing.id, resumeState);
-				widget.markRunning(existing.id);
-				widget.ensureTimer();
-				fleet.ensureTimer();
-				fleet.update();
+				let admitted = false;
+				const showResume = () => {
+					admitted = true;
+					releaseTurnGroupSpawn(existing);
+					agentActivity.set(existing.id, resumeState);
+					widget.markRunning(existing.id);
+					widget.ensureTimer();
+					fleet.ensureTimer();
+					fleet.update();
+				};
 				let record: AgentRecord | undefined;
 				try {
 					record = await manager.resume(existing.id, params.prompt, signal, {
 						toolCallId,
 						maxTurns: resumeMaxTurns,
 						requiredTools,
+						onAdmitted: showResume,
 						onTurnEnd: resumeCallbacks.onTurnEnd,
 						onTextDelta: resumeCallbacks.onTextDelta,
 						onModelCall: resumeCallbacks.onModelCall,
@@ -3614,9 +3651,11 @@ Terse command-style prompts produce shallow, generic work.
 						onAssistantUsage: resumeCallbacks.onAssistantUsage,
 					});
 				} finally {
-					agentActivity.delete(existing.id);
-					widget.markFinished(existing.id);
-					fleet.onAgentFinished(existing.id);
+					if (admitted) {
+						agentActivity.delete(existing.id);
+						widget.markFinished(existing.id);
+						fleet.onAgentFinished(existing.id);
+					}
 				}
 				if (!record) {
 					return errorResult(`Failed to resume agent "${params.resume}".`);
@@ -3706,8 +3745,10 @@ Terse command-style prompts produce shallow, generic work.
 						isolated,
 						isolation,
 						quotaParked: true,
+						overrideFields,
 					},
 					{ kind: "wait", waitMs: plan.waitMs },
+					overrideClaim,
 				);
 				return textResult(
 					`${fallbackNoteFor(undefined)}${describeBlock(quotaBlock)} Queued "${job.name}" (id: ${job.id}) to start at ` +
@@ -3735,6 +3776,7 @@ Terse command-style prompts produce shallow, generic work.
 				// tool call failed, whereas a returned message reads to the model as a
 				// subagent that ran and reported this (#179).
 				id = manager.spawn(pi, ctx, subagentType, params.prompt, {
+					overrideClaim,
 					modelSelection: selection,
 					description: params.description,
 					name: params.name as string | undefined,
@@ -3901,6 +3943,7 @@ Terse command-style prompts produce shallow, generic work.
 						subagentType,
 						params.prompt,
 						{
+							overrideClaim,
 							modelSelection: selection,
 							description: params.description,
 							name: params.name as string | undefined,
@@ -4736,6 +4779,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 			modelTiers: undefined,
 			modelResolution: undefined,
 			agentModels: undefined,
+			requireOverrideApproval: undefined,
 			reportUsage: isReportUsageEnabled(),
 			showCost: isShowCostEnabled(),
 			showModel: isShowModelEnabled(),

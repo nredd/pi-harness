@@ -210,6 +210,15 @@ function prepareModelSelection(request: ModelSelectionRequest, allowed?: Readonl
 	return selection;
 }
 
+// A preview isn't authority. Keep its inputs out of records, so a launch can
+// recompute both the binding and the no-override fallback without trusting metadata.
+const inputsBySelection = new WeakMap<ModelSelection, ModelSelectionRequest>();
+
+/** Recover a local selector request, never one from serialized selection metadata. */
+export function selectionInputs(selection: ModelSelection) {
+	return inputsBySelection.get(selection);
+}
+
 /**
  * Choose an exact configured input or tier binding before record creation, then enforce scope.
  * Only explicit non-tier inputs retain fuzzy matching. Admission completes asynchronously
@@ -233,6 +242,7 @@ export function selectModel(request: ModelSelectionRequest): ModelSelection | st
 	});
 	if (scope.kind === "error") return scope.message;
 	if (scope.kind === "warn") selection.scopeWarning = scope.message;
+	inputsBySelection.set(selection, { ...request });
 	return selection;
 }
 

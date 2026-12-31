@@ -11,6 +11,8 @@
  *   - `executeJob` calls `manager.spawn(..., { bypassQueue: true })` instead
  *     of dispatching a user message — schedule fires bypass maxConcurrent so
  *     a 5-minute interval can't be deferred behind 4 long-running agents.
+ *   - With override approval on, an explicit `model`/`thinking` job is a one-shot
+ *     whose claim lives in memory only: never persisted, gone on stop or restart.
  *   - Result delivery is implicit: spawn → background completion → existing
  *     `subagent-notification` path. No new delivery code.
  */
@@ -25,6 +27,7 @@ import { type Clock, realClock, type TimerHandle } from "./clock.ts";
 import { resolveTurnCap } from "./invocation-config.ts";
 import { notifyScopeWarning } from "./model-scope.ts";
 import { admitModelSelection, type ModelSelection, selectModel } from "./model-selection.ts";
+import type { OverrideClaim } from "./override-policy.ts";
 import {
 	type AdmissionOptions,
 	checkAdmission,
@@ -46,6 +49,45 @@ export type ScheduleChangeEvent =
 	| { type: "fired"; jobId: string; agentId: string; name: string }
 	| { type: "error"; jobId: string; error: string };
 
+/** A launch argument that needs owner approval when the caller passes it explicitly. */
+export type OverrideField = "model" | "thinking";
+
+/** A persisted job plus the provenance of its stored `model` and `thinking`. Never carries authority. */
+export interface ScheduledDispatch extends ScheduledSubagent {
+	/**
+	 * The fields the caller passed explicitly; any other stored value is a captured
+	 * configured one. Absent on jobs written before provenance was recorded.
+	 */
+	overrideFields?: OverrideField[];
+}
+
+/** The approved call, held in memory beside its claim so a later edit of the job is refused. */
+interface HeldClaim {
+	claim: OverrideClaim;
+	call: string;
+}
+
+/** The fields of a job an approval covers: everything that reaches the launch, but not its start time. */
+function approvedCall(job: ScheduledDispatch): string {
+	return JSON.stringify([
+		job.scheduleType,
+		job.subagent_type,
+		job.prompt,
+		job.model,
+		job.thinking,
+		job.overrideFields,
+		job.max_turns,
+		job.isolated,
+		job.isolation,
+	]);
+}
+
+/** Stable refusal for an explicit field that has no usable approval. */
+function overrideRefusal(fields: readonly OverrideField[]): string {
+	const names = fields.map((field) => `\`${field}\``).join(" and ");
+	return `Scheduled override refused: no usable approval for ${names} (never granted, spent, changed or lost on restart). The agent was not started. Schedule a new one-shot without ${names}, or request approval again.`;
+}
+
 /** Params accepted at job creation — ID, timestamps, and state are derived. */
 export interface NewJobInput {
 	name: string;
@@ -55,6 +97,8 @@ export interface NewJobInput {
 	prompt: string;
 	model?: string;
 	thinking?: ThinkingLevel;
+	/** The explicitly passed fields; omitted counts every supplied `model`/`thinking` as explicit. */
+	overrideFields?: readonly OverrideField[];
 	max_turns?: number;
 	isolated?: boolean;
 	isolation?: IsolationMode;
@@ -188,6 +232,8 @@ export class SubagentScheduler {
 	private deadlines = new Map<string, TimerHandle>();
 	private scheduled = new Map<string, object>();
 	private parkBudgets = new Map<string, ParkBudget>();
+	/** Unspent approvals by job id. */
+	private claims = new Map<string, HeldClaim>();
 	private admissions = new Map<string, Set<AbortController>>();
 	/** Newest pending admission per job that wrote "running", with the status it replaced. */
 	private pendingRuns = new Map<string, { token: AbortController; prior: ScheduledSubagent["lastStatus"] }>();
@@ -262,6 +308,8 @@ export class SubagentScheduler {
 		this.admissions.clear();
 		this.pendingRuns.clear();
 		this.scheduled.clear();
+		// A re-bind or session switch cannot carry an approval over.
+		this.claims.clear();
 		// `parkBudgets` outlives a stop: a same-process re-bind resumes each park's elapsed wait.
 		this.store = undefined;
 		this.pi = undefined;
@@ -282,7 +330,7 @@ export class SubagentScheduler {
 	 * Build a `ScheduledSubagent` from user input. Validates the schedule
 	 * format and tags `scheduleType`. Throws on invalid input.
 	 */
-	buildJob(input: NewJobInput): ScheduledSubagent {
+	buildJob(input: NewJobInput): ScheduledDispatch {
 		const detected = SubagentScheduler.detectSchedule(input.schedule, this.clock.now());
 		return {
 			id: nanoid(10),
@@ -296,6 +344,9 @@ export class SubagentScheduler {
 			prompt: input.prompt,
 			model: input.model,
 			thinking: input.thinking,
+			overrideFields: input.overrideFields
+				? [...input.overrideFields]
+				: (["model", "thinking"] as const).filter((field) => input[field] !== undefined),
 			max_turns: input.max_turns,
 			isolated: input.isolated,
 			isolation: input.isolation,
@@ -306,8 +357,12 @@ export class SubagentScheduler {
 		};
 	}
 
-	/** Add a job, persist, and arm if enabled. `timing` arms a quota park against elapsed time. Returns the stored job. */
-	addJob(input: NewJobInput, timing?: ParkTiming): ScheduledSubagent {
+	/**
+	 * Add a job, persist, and arm if enabled. `timing` arms a quota park against elapsed time.
+	 * With override approval on, explicit fields need the `overrideClaim` approved for this call
+	 * and a one-shot schedule; nothing is written otherwise. Returns the stored job.
+	 */
+	addJob(input: NewJobInput, timing?: ParkTiming, overrideClaim?: OverrideClaim): ScheduledSubagent {
 		const store = this.requireStore();
 		// A run finalized by a pre-re-bind scheduler wrote through its own store.
 		store.reload();
@@ -317,9 +372,16 @@ export class SubagentScheduler {
 		}
 		// Validate before reaping: a rejected add must not delete anything.
 		const job = this.buildJob(input);
+		const fields = job.overrideFields as OverrideField[];
+		if (fields.length > 0 && this.requireManager().overrides.enabled) {
+			if (job.scheduleType !== "once")
+				throw new Error("A recurring schedule cannot carry a one-off `model` or `thinking` override.");
+			if (!overrideClaim) throw new Error(overrideRefusal(fields));
+		}
 		// A finished job only holds its name for display; the new job takes it over.
 		for (const old of sameName) this.removeJob(old.id);
 		store.add(job);
+		if (overrideClaim) this.claims.set(job.id, { claim: overrideClaim, call: approvedCall(job) });
 		const initialTiming =
 			timing ??
 			(job.quotaParked ? { kind: "wait", waitMs: new Date(job.schedule).getTime() - this.clock.now() } : undefined);
@@ -333,6 +395,7 @@ export class SubagentScheduler {
 		if (!store.get(id)) return false;
 		this.unscheduleJob(id);
 		this.parkBudgets.delete(id);
+		this.claims.delete(id);
 		const ok = store.remove(id);
 		if (ok) this.emit({ type: "removed", jobId: id });
 		return ok;
@@ -602,6 +665,7 @@ export class SubagentScheduler {
 	/** The deadline passed: stop timers and disable without firing. */
 	private expireJob(job: ScheduledSubagent): void {
 		this.unscheduleJob(job.id);
+		this.claims.delete(job.id);
 		const patch = { enabled: false, nextRun: undefined };
 		this.requireStore().update(job.id, patch);
 		this.emit({ type: "updated", job: { ...job, ...patch } });
@@ -692,13 +756,14 @@ export class SubagentScheduler {
 	): ModelSelection | undefined {
 		const dispatch = resolveSpawnType(job.subagent_type);
 		const config = dispatch.ok ? getAgentConfig(dispatch.type) : undefined;
+		const inputs = this.launchInputs(job);
 		const selection = dispatch.ok
 			? selectModel({
 					homeDir: this.options.homeDir,
 					agentType: dispatch.type,
 					definitionModel: config?.model,
 					agentLabel: config?.displayName,
-					paramModel: job.model,
+					paramModel: inputs.model,
 					parentModel: ctx.model,
 					registry: ctx.modelRegistry,
 					cwd: ctx.cwd,
@@ -709,8 +774,40 @@ export class SubagentScheduler {
 			this.emit({ type: "error", jobId: job.id, error: selection });
 			return undefined;
 		}
+		// `dispatch.ok` held, or `selection` would be its message. Throws on a stale approval, before admission.
+		if (inputs.claim)
+			this.requireManager().overrides.validate(
+				inputs.claim,
+				(dispatch as { type: string }).type,
+				job.prompt,
+				selection,
+			);
 		notifyScopeWarning(ctx, selection.scopeWarning, this.warnedScopeMessages);
 		return selection;
+	}
+
+	/**
+	 * The `model`, `thinking` and claim a fire may launch with. With override approval on,
+	 * only explicit fields are read from the file, so a captured or forged value falls back
+	 * to configuration. Throws when an explicit field, or one of unknown source, has no
+	 * approval for exactly this call.
+	 */
+	private launchInputs(job: ScheduledDispatch): {
+		model?: string;
+		thinking?: ThinkingLevel;
+		claim?: OverrideClaim;
+	} {
+		if (!this.requireManager().overrides.enabled) return { model: job.model, thinking: job.thinking };
+		const stored = (["model", "thinking"] as const).filter((field) => job[field] !== undefined);
+		const fields = job.overrideFields ?? stored;
+		if (fields.length === 0) return {};
+		const held = this.claims.get(job.id);
+		if (!held || held.call !== approvedCall(job)) throw new Error(overrideRefusal(fields));
+		return {
+			model: fields.includes("model") ? job.model : undefined,
+			thinking: fields.includes("thinking") ? job.thinking : undefined,
+			claim: held.claim,
+		};
 	}
 
 	/** Hand a resolved fire to admission or straight to spawn. */
@@ -759,6 +856,7 @@ export class SubagentScheduler {
 				return;
 			}
 			this.parkBudgets.delete(id);
+			this.claims.delete(id);
 			if (job.scheduleType === "once") this.emit({ type: "updated", job: updated });
 			this.emit({ type: "error", jobId: id, error });
 		};
@@ -907,6 +1005,9 @@ export class SubagentScheduler {
 			const dispatch = resolveSpawnType(job.subagent_type);
 			if (!dispatch.ok) throw new Error(dispatch.message);
 			const maxTurns = resolveTurnCap(job.max_turns, getAgentConfig(dispatch.type)?.maxTurns);
+			// Re-checked after any admission wait, then spent: one start, no refund.
+			const { thinking, claim } = this.launchInputs(job);
+			this.claims.delete(id);
 			agentId = manager.spawn(pi, ctx, dispatch.type, job.prompt, {
 				description: job.description,
 				isBackground: true,
@@ -915,7 +1016,8 @@ export class SubagentScheduler {
 				modelSelection: selection,
 				maxTurns,
 				isolated: job.isolated,
-				thinkingLevel: job.thinking,
+				thinkingLevel: thinking,
+				overrideClaim: claim,
 				isolation: job.isolation,
 				// A scheduled run has no tool call to build this, so without it the
 				// conversation viewer shows nothing about how the job was configured.
@@ -923,7 +1025,7 @@ export class SubagentScheduler {
 				// one when the session reports it, and naming the pre-session pick here
 				// would only be right until then.
 				invocation: {
-					thinking: job.thinking,
+					thinking,
 					// Normalized like the Agent tool's own snapshot: `0` means unlimited,
 					// and rendering it as "max turns: 0" would read as a limit of none.
 					maxTurns: normalizeMaxTurns(maxTurns),
@@ -986,6 +1088,7 @@ export class SubagentScheduler {
 		patch: Partial<ScheduledSubagent> & { lastRun: string },
 	): void {
 		this.parkBudgets.delete(id);
+		this.claims.delete(id);
 		const { fires } = releaseFire(store, id, token);
 		store.update(id, (job) => {
 			// A claim another process took after our lease lapsed keeps its status and owner.
@@ -996,6 +1099,11 @@ export class SubagentScheduler {
 
 	private emit(event: ScheduleChangeEvent): void {
 		if (this.pi) this.pi.events.emit("subagents:scheduled", event);
+	}
+
+	/** The bound manager; only reached from a started scheduler. */
+	private requireManager(): AgentManager {
+		return this.manager as AgentManager;
 	}
 
 	private requireStore(): ScheduleStore {

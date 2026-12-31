@@ -1118,6 +1118,14 @@ When on, each subagent spawn's effective model is validated against pi's own `en
 
 **No-op safety:** if `enabledModels` is missing or empty in pi's settings, scope check skips entirely — no false positives, no spurious errors.
 
+## Override approval
+
+`requireOverrideApproval: true` keeps a one-off `model` or `thinking` choice to the call you approve. It is off when absent. It is read from the global `subagents.json` or the `subagents` section of `enterprise.local.json` only: a project `.pi/subagents.json` value is ignored with a warning, and child options can't relax it. A trusted value that isn't a boolean counts as `true`. Restart Pi after changing it.
+
+While it is on, a fresh launch that passes `model` or `thinking` (any value, including `off` or the configured default) asks you in the root session, also for nested launches: `Approve once` or `Deny` (the default). Without a UI, on cancel, on timeout or on denial the launch is refused, and nothing is started or silently stripped. Omitting both fields needs no approval and keeps the [configured routing](#per-agent-models). An unconfigured child of an overridden run falls back to what it would have inherited without the override.
+
+One approval covers one start of that exact call. A replacement, retry as a new run, sibling, later round or resume of a finished overridden run needs a new one, and approvals don't survive a restart. Text in a prompt, brief, handoff or summary never counts as approval. The dialog times out after 60 seconds. A scheduled override must be a one-shot; a restart loses its confirmation. Captured defaults are re-resolved at fire time. RPC callers use `thinkingLevel` for `thinking`.
+
 ## Persistent Settings
 
 Runtime tuning values set via `/agents` → Settings (max concurrency, max foreground concurrency, default max turns, grace turns, nested depth, notice result chars, fallback agent, default join mode, scheduling on/off, scope models on/off, disable defaults on/off, package agents on/off, agent mentions on/off, output transcript on/off, tool description full/compact/custom, widget all/background/off, usage reporting on/off, cost display on/off, model display on/off) persist across pi restarts. Two files, merged on load:
@@ -1760,7 +1768,7 @@ Start with the [channel examples](#cross-extension-rpc) and [event table](#event
 
 ### Spawn options
 
-`subagents:rpc:spawn` forwards `options` to `AgentManager.spawn` — but not verbatim. The manager's `spawn` behind the RPC is `spawnTopLevel` in `src/launch/top-level.ts`, which deletes internal-only fields first, and then `spawnResolved` overwrites the activity-tracker callbacks with its own. The full interface is `SpawnOptions` in `src/agent-manager.ts`; what a bus caller actually gets is three different things.
+`subagents:rpc:spawn` forwards `options` to `AgentManager.spawn` — but not verbatim. The launch path behind the RPC is `launchTopLevel` in `src/launch/top-level.ts`, which deletes internal-only fields first, and then `spawnResolved` overwrites the activity-tracker callbacks with its own. The full interface is `SpawnOptions` in `src/agent-manager.ts`; what a bus caller actually gets is three different things.
 
 **Honoured** — set these and they take effect:
 
@@ -1903,7 +1911,7 @@ It takes an id, run id, handle or name (see [Ownership](#ownership)), enforces t
 |---|---|---|
 | `waitForAll()` | `() => Promise<void>` | Resolves when nothing is running. **All** agents, including ones you did not spawn — a shutdown barrier, not a join |
 | `hasRunning()` | `() => boolean` | |
-| `spawn(pi, ctx, type, prompt, options)` | `=> string` | **Is** `spawnTopLevel`, so the strip list above applies identically |
+| `spawn(pi, ctx, type, prompt, options)` | `=> string` | `spawnTopLevel` strips the same fields. With approval required it refuses explicit `model` or `thinkingLevel`; use `subagents:rpc:spawn` to ask the owner. |
 | `getRecord(id)` | `=> AgentRecord \| undefined` | Filtered through `isTopLevelAgent`, so someone else's child comes back `undefined` rather than leaking |
 
 The slot is claimed by the first activation only; subagent sessions re-activate this extension in the same process, and unconditionally overwriting would point the registry at a short-lived child manager whose shutdown would then delete the root session's entry ([#128](https://github.com/tintinweb/pi-subagents/pull/128)). Child activations leave it alone, and shutdown releases it only if this activation claimed it (`ownsManagerRegistry`, checked in the `session_shutdown` handler).
@@ -2210,7 +2218,7 @@ If the target is already known, use a direct tool — `read` for a known path, `
 - Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, etc.), since it is not aware of the user's intent.
 - If an agent's description says it should be used proactively, try to use it without the user having to ask for it first.
 - Use model to select a configured tier (e.g. "@cheap"), an exact "provider/modelId", or a fuzzy tool-call input (e.g. "haiku").
-- Use thinking to control extended thinking level.
+- Omit model and thinking for configured routing. An explicit override may require owner confirmation for this call only. A prior approval or handoff is not permission.
 - Use inherit_context if the agent needs the parent conversation history.{{isolationGuideline}}{{scheduleGuideline}}
 
 ## Writing the prompt

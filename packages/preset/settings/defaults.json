@@ -42,6 +42,7 @@
 		"backgroundByDefault": true,
 		"schedulingEnabled": true,
 		"scopeModels": true,
+		"requireOverrideApproval": true,
 		"packageAgents": ["pi-preset"],
 		"disableDefaultAgents": false,
 		"toolDescriptionMode": "compact",

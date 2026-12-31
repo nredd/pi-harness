@@ -22,6 +22,7 @@ function makeMockManager() {
 	return {
 		spawn: spawnFn,
 		awaitStartup: vi.fn(async () => {}),
+		overrides: { enabled: false },
 		getRecord: vi.fn(() => ({ promise: Promise.resolve("done") })),
 	} as any;
 }

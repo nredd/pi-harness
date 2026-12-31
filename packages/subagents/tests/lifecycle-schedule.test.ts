@@ -51,6 +51,7 @@ function setup() {
 	const manager = {
 		spawn,
 		awaitStartup: async () => {},
+		overrides: { enabled: false },
 		getRecord: () => ({ status: "completed", promise: Promise.resolve("done") }),
 	} as unknown as AgentManager;
 	const pi = {

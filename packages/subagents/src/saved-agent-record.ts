@@ -24,6 +24,18 @@ function isSavedFallback(raw: unknown): raw is ModelFallback {
 	return !!raw && typeof raw === "object" && typeof (raw as Partial<ModelFallback>).input === "string";
 }
 
+/**
+ * The saved override fields. Presence is what matters: a malformed value still
+ * reads as an override, so a damaged row cannot skip the confirmation.
+ */
+function savedOverrideRequest(raw: unknown): EvictedNote["overrideRequest"] {
+	const fields = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+	return {
+		...(typeof fields.model === "string" ? { model: fields.model } : {}),
+		...(typeof fields.thinking === "string" ? { thinking: fields.thinking } : {}),
+	};
+}
+
 /** Validate saved custom-entry data before handing it to the eviction-note index. */
 export function savedAgentNote(data: unknown): SavedAgentNote | undefined {
 	if (!data || typeof data !== "object") return undefined;
@@ -62,6 +74,7 @@ export function savedAgentNote(data: unknown): SavedAgentNote | undefined {
 		...(transcript ? { transcript } : {}),
 		...(typeof row.result === "string" ? { result: capRetained(row.result, transcript) } : {}),
 		...(typeof row.error === "string" ? { error: capRetained(row.error, transcript) } : {}),
+		...(row.overrideRequest !== undefined ? { overrideRequest: savedOverrideRequest(row.overrideRequest) } : {}),
 		// The route the run ended on, so a replayed row and a later lookup disclose it as the live ones did.
 		...(isSavedFallback(row.modelFallback) ? { modelFallback: row.modelFallback } : {}),
 		...(isTierDisclosure(row.modelTier) ? { modelTier: row.modelTier } : {}),

@@ -1,0 +1,143 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentManager } from "../../src/agent-manager.ts";
+import { registerAgents } from "../../src/agent-types.ts";
+import { realClock } from "../../src/clock.ts";
+import { registerRpcHandlers } from "../../src/cross-extension-rpc.ts";
+import { createTopLevelLaunch } from "../../src/launch/top-level.ts";
+
+const model = { provider: "selection-test", id: "explicit", name: "explicit", api: "test" };
+const ctx = {
+	cwd: process.cwd(),
+	model,
+	modelRegistry: {
+		find: (provider: string, id: string) => (provider === model.provider && id === model.id ? model : undefined),
+		getAll: () => [model],
+		getAvailable: () => [model],
+	},
+} as any;
+const pi = {} as any;
+const claim = {} as any;
+
+function setup(enabled = true) {
+	const manager = {
+		spawn: vi.fn().mockReturnValue("agent-1"),
+		awaitStartup: vi.fn().mockResolvedValue(undefined),
+		overrides: { enabled, approve: vi.fn().mockResolvedValue(claim) },
+		warnedScopeMessages: new Set<string>(),
+	};
+	const launch = createTopLevelLaunch({
+		manager,
+		clock: realClock,
+		agentActivity: new Map(),
+		reloadCustomAgents: () => {},
+	} as any);
+	return { manager: manager as typeof manager & AgentManager, ...launch };
+}
+
+const spawned = (manager: { spawn: ReturnType<typeof vi.fn> }) => manager.spawn.mock.calls[0]![4];
+
+beforeEach(() => registerAgents(new Map()));
+afterEach(() => vi.restoreAllMocks());
+
+describe("synchronous top-level spawn", () => {
+	it.each([
+		["model", { model: "selection-test/explicit" }],
+		["thinkingLevel", { thinkingLevel: "off" }],
+		["a forged claim", { model, overrideClaim: claim }],
+	])("refuses %s while approval is required", (_name, options) => {
+		const { manager, spawnTopLevel } = setup();
+		expect(() => spawnTopLevel(pi, ctx, "general-purpose", "x", options)).toThrow(/need the owner's approval/);
+		expect(manager.spawn).not.toHaveBeenCalled();
+	});
+
+	it("starts an unset launch and strips a forged claim", () => {
+		const { manager, spawnTopLevel } = setup();
+		spawnTopLevel(pi, ctx, "general-purpose", "x", { model: " ", thinkingLevel: null, overrideClaim: claim });
+		expect(spawned(manager)).not.toHaveProperty("overrideClaim");
+	});
+
+	it("keeps overrides working when the policy is off", () => {
+		const { manager, spawnTopLevel } = setup(false);
+		spawnTopLevel(pi, ctx, "general-purpose", "x", { thinkingLevel: "high" });
+		expect(spawned(manager).thinkingLevel).toBe("high");
+	});
+});
+
+describe("awaitable top-level launch", () => {
+	it("starts without asking when neither field is passed", async () => {
+		const { manager, launchTopLevel } = setup();
+		await expect(launchTopLevel(pi, ctx, "general-purpose", "x", undefined)).resolves.toBe("agent-1");
+		expect(manager.overrides.approve).not.toHaveBeenCalled();
+		expect(manager.awaitStartup).toHaveBeenCalledWith("agent-1");
+	});
+
+	it.each([
+		["a model reference", { model: "selection-test/explicit" }, { model: "selection-test/explicit" }],
+		["a model object", { model }, { model: "selection-test/explicit" }],
+		["thinking alone", { thinkingLevel: "max" }, { thinking: "max" }],
+	])("asks once for %s and passes the claim on", async (_name, options, params) => {
+		const { manager, launchTopLevel } = setup();
+		const signal = new AbortController().signal;
+		await launchTopLevel(pi, ctx, "general-purpose", "review it", { ...options, signal, overrideClaim: "forged" });
+		expect(manager.overrides.approve).toHaveBeenCalledExactlyOnceWith(
+			"rpc",
+			"general-purpose",
+			"review it",
+			params,
+			expect.objectContaining({ model }),
+			signal,
+		);
+		expect(spawned(manager).overrideClaim).toBe(claim);
+		expect(spawned(manager).modelSelection.model).toBe(model);
+	});
+
+	it("uses the approved values when the caller mutates its options during the question", async () => {
+		const { manager, launchTopLevel } = setup();
+		const options = { thinkingLevel: "low" };
+		manager.overrides.approve.mockImplementation(async () => {
+			options.thinkingLevel = "max";
+			return claim;
+		});
+		await launchTopLevel(pi, ctx, "general-purpose", "x", options, "registry");
+		expect(spawned(manager).thinkingLevel).toBe("low");
+	});
+
+	it.each([
+		["a refusal", { thinkingLevel: "max" }, /denied/],
+		["an unresolved model", { model: "nope/missing" }, /not found/i],
+		["a malformed model", { model: 7 }, /Invalid `model`/],
+		["a malformed thinking level", { thinkingLevel: 7 }, /Invalid `thinkingLevel`/],
+	])("starts nothing on %s", async (_name, options, message) => {
+		const { manager, launchTopLevel } = setup();
+		manager.overrides.approve.mockRejectedValue(new Error("Override denied."));
+		await expect(launchTopLevel(pi, ctx, "general-purpose", "x", options)).rejects.toThrow(message);
+		expect(manager.spawn).not.toHaveBeenCalled();
+	});
+
+	it("reports a refusal to the RPC caller", async () => {
+		const { manager, launchTopLevel } = setup();
+		manager.overrides.approve.mockRejectedValue(new Error("Override denied."));
+		const handlers = new Map<string, (data: unknown) => unknown>();
+		const emit = vi.fn();
+		registerRpcHandlers({
+			events: {
+				on: (event, handler) => {
+					handlers.set(event, handler);
+					return () => {};
+				},
+				emit,
+			},
+			pi,
+			getCtx: () => ctx,
+			manager: { spawn: launchTopLevel as any, awaitStartup: manager.awaitStartup } as any,
+		});
+		await handlers.get("subagents:rpc:spawn")!({
+			requestId: "r",
+			type: "general-purpose",
+			prompt: "x",
+			options: { thinkingLevel: "max" },
+		});
+		expect(emit).toHaveBeenCalledWith("subagents:rpc:spawn:reply:r", { success: false, error: "Override denied." });
+		expect(manager.spawn).not.toHaveBeenCalled();
+	});
+});

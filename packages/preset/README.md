@@ -83,6 +83,10 @@ Model precedence is: explicit dispatch parameter -> `agentModels[type]` -> `agen
 The built-in `Explore` requests `@cheap`, while the packaged `Explore` override stays unpinned in frontmatter.
 The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot override it.
 
+The preset sets `subagents.requireOverrideApproval`, so passing `model` or `thinking` to a launch
+needs your approval for that one call ([override approval](../subagents/README.md#override-approval)).
+On an existing install, [reapply the preset](../../README.md#applying-the-preset) and restart Pi.
+
 ## Footer behavior and configuration
 
 - TUI only, installed on `session_start`; print, JSON and RPC modes never mount it or poll.
@@ -381,7 +385,8 @@ Standalone installations use `subagents.json`. A quota-parked tier waits for its
 `principal-investigator` (a multi-round experimental verifier of findings, not diffs) and `orchestrator` (a delegated fleet driver) are unpinned in frontmatter too; `settings/defaults.json` routes both with
 `"@routed-deep"` alongside `debugger` -> `@routed-deep`, `general-purpose` -> `@routed-default`, `review-standards` -> `@review-standards`, `review-spec` -> `@review-spec`, and `review-coherence` -> `@review-coherence`. Callers can still pass
 `Agent({ model: "@frontier" })` per call for a final acceptance round and `thinking: high` per
-dispatch. The same tier rules apply to their bindings.
+dispatch, each subject to [override approval](../subagents/README.md#override-approval). The same
+tier rules apply to their bindings.
 
 `tests/resources.test.ts` parses `agents/`, `skills/` and `prompts/` (frontmatter, fenced YAML/JSON, `key: value`
 and call arguments, flow lists and maps, `--model` flags and pi's `/model` command, tables with a

@@ -108,6 +108,14 @@ afterEach(() => {
 	setScopeModelsEnabled(false);
 });
 
+it("refuses an unconfigured child without a safe pre-override fallback", async () => {
+	records.set("parent-1", { baselineModel: null });
+	const result = await execute(tools()[0], { subagent_type: "scout", description: "read", prompt: "read" });
+	expect(result.isError).toBe(true);
+	expect(result.content[0].text).toContain("no safe parent fallback");
+	expect(spawnAndWait).not.toHaveBeenCalled();
+});
+
 describe("nested type availability (#331, #333)", () => {
 	const opts = () => ({ configCwd: cwd, projectTrusted: true, homeDir: join(cwd, "home") });
 

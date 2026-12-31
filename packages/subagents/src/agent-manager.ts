@@ -49,11 +49,13 @@ import {
 	describeSelection,
 	type ModelSelection,
 	modelSelectionNote,
+	selectionInputs,
 	selectModel,
 } from "./model-selection.ts";
 import { type TierDisclosure, tierDisclosure } from "./model-tiers.ts";
 import { formatRecord } from "./nested-result.ts";
 import { appendModelFallbackEntry, appendModelTierEntry } from "./output-file.ts";
+import { type OverrideClaim, OverridePolicy } from "./override-policy.ts";
 import { type PlanToolPolicy, queryPlanPolicy } from "./plan-mode-children.ts";
 import {
 	assertWithinBudgetDepth,
@@ -285,6 +287,8 @@ export interface EvictedNote extends RowlessMarker {
 	result?: string;
 	/** A failed run's error, kept like `result`. */
 	error?: string;
+	/** The run's one-off override fields, so reopening it asks the owner again. Never a claim. */
+	overrideRequest?: AgentRecord["overrideRequest"];
 	/** Set when a saved session exists but its name now belongs to another agent, so it was not kept reopenable. */
 	nameTaken?: string;
 	/** The session file of a reopenable conversation whose tombstone the per-session bound dropped. */
@@ -476,6 +480,8 @@ interface SpawnArgs {
 }
 
 interface SpawnOptions {
+	overrideClaim?: OverrideClaim;
+	recheckOverride?: () => void;
 	/** The Agent tool call launching this run, set with the record so a refused launch never names it. */
 	toolCallId?: string;
 	/** Home inherited by nested callers; the manager's home is the default. */
@@ -630,6 +636,16 @@ interface ResumeOptions {
 	maxTurns?: number;
 	/** Tool names the resumed child must have available; refuses before prompting if any is missing. */
 	requiredTools?: string[];
+	/**
+	 * Cancels a pending override confirmation without aborting an admitted run;
+	 * defaults to `signal`.
+	 */
+	approvalSignal?: AbortSignal;
+	/**
+	 * Called synchronously once the resume is allowed to proceed, before it is
+	 * admitted. Callers put side effects here, so a refused confirmation leaves none.
+	 */
+	onAdmitted?: () => void;
 	/** Called on streaming text and model-call changes during this resume. */
 	onTextDelta?: (delta: string, fullText: string) => void;
 	onModelCall?: (event: ModelCallEvent) => void;
@@ -747,6 +763,8 @@ export class AgentManager {
 	private evictedNotes = new Map<string, EvictedNote>();
 	/** Evicted id -> the id its reopened conversation runs under, so the old id keeps resolving (#330). */
 	private successors = new Map<string, string>();
+	/** Ids whose resume is waiting for the owner; a second resume or the sweep must leave them alone. */
+	private awaitingResumeApproval = new Set<string>();
 
 	/**
 	 * Agents waiting to start, tagged with the pool they wait on (none for a
@@ -775,6 +793,7 @@ export class AgentManager {
 
 	private readonly clock: Clock;
 	private readonly homeDir?: string;
+	readonly overrides: OverridePolicy;
 	constructor(
 		onComplete?: OnAgentComplete,
 		maxConcurrent = DEFAULT_MAX_CONCURRENT,
@@ -788,9 +807,11 @@ export class AgentManager {
 		onReaped?: OnAgentReaped,
 		onRunJournal?: (record: AgentRecord) => void,
 		onMessage?: OnAgentMessage,
+		overrides = new OverridePolicy(),
 	) {
 		this.clock = clock;
 		this.homeDir = homeDir;
+		this.overrides = overrides;
 
 		this.onComplete = onComplete;
 		this.onStart = onStart;
@@ -944,7 +965,24 @@ export class AgentManager {
 			});
 		if (typeof selection === "string") throw new Error(selection);
 		if (!options.modelSelection) notifyScopeWarning(ctx, selection.scopeWarning, this.warnedScopeMessages);
-		options = { ...options, model: selection.model, modelSelection: selection };
+		const claim = options.overrideClaim;
+		const inputs = selectionInputs(selection);
+		if (this.overrides.enabled) {
+			if (!inputs || inputs.agentType !== type || (!claim && selection.source === "param")) {
+				throw new Error("Agent model override refused: request confirmation or omit model and thinking.");
+			}
+			if (
+				claim?.request.thinking === undefined &&
+				options.thinkingLevel != null &&
+				(!options.modelSelection || options.thinkingLevel !== getAgentConfig(type)?.thinking)
+			) {
+				throw new Error("Agent thinking override refused: request confirmation or omit model and thinking.");
+			}
+		}
+		const recheckOverride =
+			claim && this.overrides.consume(claim, type, prompt, selection, options.thinkingLevel, options.parentAgentId);
+		const baseline = claim?.request.model ? selectModel({ ...inputs!, paramModel: undefined }) : undefined;
+		options = { ...options, model: selection.model, modelSelection: selection, recheckOverride };
 		pi = this.survivingPi(pi);
 
 		const id = randomUUID().slice(0, 17);
@@ -990,6 +1028,9 @@ export class AgentManager {
 			invocation: options.invocation,
 			modelFallback: selection.fallback,
 			modelSelection: selection,
+			overrideRequest: claim?.request,
+			baselineModel:
+				baseline === undefined ? undefined : typeof baseline === "string" ? null : (baseline.model ?? null),
 			modelTier: selection.tier ? tierDisclosure(selection.tier) : undefined,
 			previousModelTier: options.previousModelTier,
 			previousModelFallback: options.previousModelFallback,
@@ -1294,6 +1335,7 @@ export class AgentManager {
 
 		// Hold the pool slot BEFORE awaiting admission, just as for worktree creation.
 		try {
+			options.recheckOverride?.();
 			if (options.modelSelection?.tierBinding && !options.modelSelection.tierAdmitted) {
 				const block = await admitModelSelection(options.modelSelection, ctx.modelRegistry, pi.events);
 				// Admitting an unadmitted binding always resolves its `tier`.
@@ -1830,6 +1872,25 @@ export class AgentManager {
 		// both paths flip the status synchronously, so a second call made in the
 		// same tick is refused too. The caller decides whether to wait or steer.
 		if (record.status === "running" || record.status === "queued" || record.resultFinalizing) return undefined;
+		// A spent override never carries into another run. Only an overridden record
+		// awaits here, so an ordinary resume still flips its status synchronously.
+		if (record.overrideRequest) {
+			if (this.awaitingResumeApproval.has(id)) return undefined;
+			this.awaitingResumeApproval.add(id);
+			try {
+				await this.overrides.confirmResume(
+					record,
+					prompt,
+					record.parentAgentId ?? "root",
+					options?.approvalSignal ?? signal,
+				);
+			} finally {
+				this.awaitingResumeApproval.delete(id);
+			}
+			// A session switch may have dropped the record while the owner decided.
+			if (this.agents.get(id) !== record) return undefined;
+		}
+		options?.onAdmitted?.();
 		// Decided per run: a resume after the parent left Plan gets its full surface back.
 		// `spawn` sets `planQuery` on every record this manager holds.
 		this.decidePlanGate(record, record.planQuery!);
@@ -2361,6 +2422,7 @@ export class AgentManager {
 			description: record.description,
 			sessionFile: record.sessionFile,
 			completedAt: record.completedAt,
+			...(record.overrideRequest ? { overrideRequest: record.overrideRequest } : {}),
 			...(record.modelTier ? { modelTier: record.modelTier } : {}),
 			...(record.modelFallback ? { modelFallback: record.modelFallback } : {}),
 		};
@@ -2465,6 +2527,7 @@ export class AgentManager {
 			transcript,
 			...(record.result !== undefined ? { result: capRetained(record.result, transcript) } : {}),
 			...(record.error !== undefined ? { error: capRetained(record.error, transcript) } : {}),
+			...(record.overrideRequest ? { overrideRequest: record.overrideRequest } : {}),
 			...(record.modelTier ? { modelTier: record.modelTier } : {}),
 			...(record.modelFallback ? { modelFallback: record.modelFallback } : {}),
 		};
@@ -2519,7 +2582,7 @@ export class AgentManager {
 	private cleanup() {
 		const now = this.clock.now();
 		for (const [id, record] of this.agents) {
-			if (!isSettled(record)) continue;
+			if (!isSettled(record) || this.awaitingResumeApproval.has(id)) continue;
 			const { completedAt } = record;
 			const expired = record.resultConsumed
 				? now - (record.consumedAt ?? completedAt) >= this.consumedTtlMs

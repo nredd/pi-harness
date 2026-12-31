@@ -7,6 +7,8 @@ import type { Clock } from "../clock.ts";
 import { errorMessage } from "../error-message.ts";
 import { SUBAGENT_CREATED_EVENT } from "../events.ts";
 import { resolveTurnCap } from "../invocation-config.ts";
+import { notifyScopeWarning } from "../model-scope.ts";
+import { type ModelSelection, selectModel } from "../model-selection.ts";
 import {
 	appendModelFallbackEntry,
 	appendModelTierEntry,
@@ -51,8 +53,31 @@ export function couldNotResume(target: string, failure: ReopenFailure): string {
 	}
 }
 
+/**
+ * The one-off fields a launch passes, or undefined when it passes neither.
+ * Presence is what counts: a value equal to the configured default is still an
+ * override. A null or blank `model` and a null `thinkingLevel` mean unset.
+ */
+function requestedOverrides(options: { model?: unknown; thinkingLevel?: unknown }) {
+	const { model, thinkingLevel } = options;
+	const params: { model?: string; thinking?: string } = {};
+	if (model != null && !(typeof model === "string" && model.trim() === "")) {
+		const { provider, id } = model as { provider?: unknown; id?: unknown };
+		if (typeof model === "string") params.model = model;
+		else if (typeof provider === "string" && typeof id === "string") params.model = `${provider}/${id}`;
+		else throw new Error("Invalid `model` override: pass a model reference or omit the field.");
+	}
+	if (thinkingLevel != null) {
+		if (typeof thinkingLevel !== "string")
+			throw new Error("Invalid `thinkingLevel` override: pass a thinking level or omit the field.");
+		params.thinking = thinkingLevel;
+	}
+	return params.model === undefined && params.thinking === undefined ? undefined : params;
+}
+
 interface TopLevelLaunchDeps {
 	pi: ExtensionAPI;
+	homeDir?: string;
 	manager: AgentManager;
 	clock: Clock;
 	agentActivity: Map<string, AgentActivity>;
@@ -84,11 +109,8 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 
 	// Process-external callers may supply arbitrary options. Nested ownership and
 	// config-root metadata are internal capabilities issued only by scoped tools.
-	/**
-	 * Resolve the agent type and spawn. Trusts its options — every caller must
-	 * either be in-process or have gone through `spawnTopLevel` first.
-	 */
-	const spawnResolved = (piRef: ExtensionAPI, ctxRef: ExtensionContext, type: string, prompt: string, options: any) => {
+	/** Every refusal that needs no approval, so the owner is never asked about a doomed launch. */
+	const checkDispatch = (type: string, options: any) => {
 		// Cross-extension callers get the same dispatch contract as the LLM (#183).
 		// The RPC layer already throws for an unresolvable model rather than falling
 		// back silently; a bad agent type should not be quieter. Throws become error
@@ -106,6 +128,15 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			requiredTools,
 		});
 		if (toolRefusal !== undefined) throw new Error(toolRefusal);
+		return { dispatch, requiredTools };
+	};
+
+	/**
+	 * Resolve the agent type and spawn. Trusts its options — every caller must
+	 * either be in-process or have been through `sanitize` first.
+	 */
+	const spawnResolved = (piRef: ExtensionAPI, ctxRef: ExtensionContext, type: string, prompt: string, options: any) => {
+		const { dispatch, requiredTools } = checkDispatch(type, options);
 		// Every programmatic spawn lands here — cross-extension RPC, both `@handle`
 		// mention paths, and the `Symbol.for("pi-subagents:manager")` registry — and
 		// none came through the Agent tool, which is where the UI activity tracker is
@@ -140,7 +171,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		return id;
 	};
 
-	const spawnTopLevel = (piRef: ExtensionAPI, ctxRef: ExtensionContext, type: string, prompt: string, options: any) => {
+	const sanitize = (options: any) => {
 		const safeOptions = { ...(options ?? {}) };
 		delete safeOptions.parentAgentId;
 		delete safeOptions.depth;
@@ -172,10 +203,123 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		delete safeOptions.modelFallback;
 		delete safeOptions.modelSelection;
 		delete safeOptions.modelTier;
+		// Approval authority comes only from `manager.overrides`, never from a caller.
+		delete safeOptions.overrideClaim;
+		delete safeOptions.recheckOverride;
 		delete safeOptions.previousModelTier;
 		delete safeOptions.previousModelFallback;
+		return safeOptions;
+	};
+
+	/**
+	 * The synchronous spawn behind the manager registry and `@handle` mentions.
+	 * It returns an id at once, so it can't wait for the owner: while approval is
+	 * required it refuses `model` and `thinkingLevel`.
+	 */
+	const spawnTopLevel = (piRef: ExtensionAPI, ctxRef: ExtensionContext, type: string, prompt: string, options: any) => {
+		const safeOptions = sanitize(options);
+		if (requestedOverrides(safeOptions) && manager.overrides.enabled)
+			throw new Error(
+				"`model` and `thinkingLevel` overrides need the owner's approval, which this synchronous spawn can't ask for. Omit both fields, or spawn over `subagents:rpc:spawn`.",
+			);
 		return spawnResolved(piRef, ctxRef, type, prompt, safeOptions);
 	};
+
+	/**
+	 * `spawnTopLevel` for a caller that can wait: it asks the owner to approve a
+	 * `model` or `thinkingLevel` override before anything is queued or admitted.
+	 * Resolves once the agent has started, and rejects on a refusal or a failed
+	 * start.
+	 */
+	const launchTopLevel = async (
+		piRef: ExtensionAPI,
+		ctxRef: ExtensionContext,
+		type: string,
+		prompt: string,
+		options: any,
+		caller = "rpc",
+	): Promise<string> => {
+		// A copy taken before any await: the caller can't change the approved call.
+		let safeOptions = sanitize(options);
+		const params = requestedOverrides(safeOptions);
+		let resolvedType = type;
+		if (params) {
+			const { dispatch } = checkDispatch(type, safeOptions);
+			resolvedType = dispatch.type;
+			const config = getAgentConfig(resolvedType);
+			const selection = selectModel({
+				homeDir: deps.homeDir,
+				agentType: resolvedType,
+				definitionModel: config?.model,
+				paramModel: manager.overrides.enabled ? params.model : safeOptions.model,
+				parentModel: ctxRef.model,
+				registry: ctxRef.modelRegistry,
+				cwd: ctxRef.cwd,
+				agentLabel: config?.displayName,
+			});
+			if (typeof selection === "string") throw new Error(selection);
+			const overrideClaim = await manager.overrides.approve(
+				caller,
+				resolvedType,
+				prompt,
+				params,
+				selection,
+				safeOptions.signal,
+			);
+			notifyScopeWarning(ctxRef, selection.scopeWarning, manager.warnedScopeMessages);
+			safeOptions = { ...safeOptions, modelSelection: selection, overrideClaim };
+		}
+		const id = spawnResolved(piRef, ctxRef, resolvedType, prompt, safeOptions);
+		// Same tick as the spawn: a failed start takes its startup entry with it.
+		await manager.awaitStartup(id);
+		return id;
+	};
+
+	/** Evicted ids waiting for the owner; nothing links a successor until the answer. */
+	const awaitingReopenApproval = new Set<string>();
+
+	/**
+	 * Ask the owner again before an overridden conversation is reopened. The route
+	 * shown is the one the reopened run takes: its type's configured route, never
+	 * the old override. Returns that route, or why the conversation may not reopen.
+	 */
+	async function confirmReopen(
+		ctx: ExtensionContext,
+		entry: AgentTombstone,
+		type: string,
+		prompt: string,
+		signal?: AbortSignal,
+	): Promise<{ selection: ModelSelection } | { refusal: string }> {
+		if (awaitingReopenApproval.has(entry.id)) return { refusal: "its override confirmation is already pending." };
+		const config = getAgentConfig(type);
+		const selection = selectModel({
+			homeDir: deps.homeDir,
+			agentType: type,
+			definitionModel: config?.model,
+			parentModel: ctx.model,
+			registry: ctx.modelRegistry,
+			cwd: ctx.cwd,
+			agentLabel: config?.displayName,
+		});
+		if (typeof selection === "string") return { refusal: selection };
+		awaitingReopenApproval.add(entry.id);
+		try {
+			await manager.overrides.confirmResume(
+				{ type, overrideRequest: entry.overrideRequest, modelSelection: selection },
+				prompt,
+				"root",
+				signal,
+			);
+		} catch (err) {
+			return { refusal: errorMessage(err) };
+		} finally {
+			awaitingReopenApproval.delete(entry.id);
+		}
+		// A session switch may have dropped the conversation while the owner decided.
+		if (!manager.tombstoneById(entry.id)) return { refusal: "it is no longer reopenable in this session." };
+		notifyScopeWarning(ctx, selection.scopeWarning, manager.warnedScopeMessages);
+		return { selection };
+	}
 
 	/**
 	 * Reopen an evicted agent's conversation from its session file. An ordinary
@@ -185,15 +329,16 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 	 *
 	 * Shared by `@handle message` and the Agent tool's `resume` of an evicted id
 	 * (#330); they differ only in how they report the outcome, see
-	 * `couldNotResume`. The evicted id is linked to the new one before the first
-	 * await, so a second resume of the old id in the same turn finds the live
-	 * record instead of reopening the file twice.
+	 * `couldNotResume`. The evicted id is linked to the new one right after the
+	 * spawn, so a second resume of the old id in the same turn finds the live
+	 * record instead of reopening the file twice. An overridden conversation waits
+	 * for the owner first; a second reopen is refused meanwhile.
 	 */
 	async function reopenEvicted(
 		ctx: ExtensionContext,
 		entry: AgentTombstone,
 		prompt: string,
-		opts: { maxTurns?: number; requiredTools?: string[]; toolCallId?: string } = {},
+		opts: { maxTurns?: number; requiredTools?: string[]; toolCallId?: string; signal?: AbortSignal } = {},
 	): Promise<{ ok: true; id: string } | { ok: false; failure: ReopenFailure }> {
 		const saved = manager.getEvictedNote(entry.id);
 		let verifyResumeFile: (() => string | undefined) | undefined;
@@ -253,6 +398,14 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			return { ok: false, failure: { reason: "type-unavailable", type: entry.type } };
 		}
 
+		const overrideRequest = entry.overrideRequest;
+		let approvedSelection: ModelSelection | undefined;
+		if (overrideRequest) {
+			const confirmed = await confirmReopen(ctx, entry, dispatch.type, prompt, opts.signal);
+			if ("refusal" in confirmed) return { ok: false, failure: { reason: "spawn-failed", message: confirmed.refusal } };
+			approvedSelection = confirmed.selection;
+		}
+
 		let id: string | undefined;
 		try {
 			// spawnResolved, not spawnTopLevel: the latter strips
@@ -264,6 +417,20 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 				requiredTools: opts.requiredTools,
 				reclaim: { handle: entry.handle, alias: entry.alias },
 				previousId: entry.id,
+				// The conversation stays an overridden one: its next round asks again. Set
+				// before the start, so the first journal row already carries it.
+				...(overrideRequest
+					? {
+							modelSelection: approvedSelection,
+							onPrepare: (agentId: string) => {
+								const record = manager.getRecord(agentId)!;
+								record.overrideRequest = overrideRequest;
+								// The first run's fallback without its one-off model is gone with its record,
+								// so an unconfigured descendant is refused rather than handed a guess.
+								if (overrideRequest.model !== undefined) record.baselineModel = null;
+							},
+						}
+					: {}),
 				resumeSessionFile: entry.sessionFile,
 				verifyResumeFile,
 				// Historical disclosures never replace the continuation's current selection.
@@ -308,7 +475,14 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		ctx: ExtensionContext,
 		existing: AgentRecord,
 		prompt: string,
-		opts: { outputTranscript: boolean; maxTurns?: number; toolCallId?: string; requiredTools?: string[] },
+		opts: {
+			outputTranscript: boolean;
+			maxTurns?: number;
+			toolCallId?: string;
+			requiredTools?: string[];
+			signal?: AbortSignal;
+			onAdmitted?: () => void;
+		},
 	): Promise<AgentRecord | undefined> {
 		// Before any record state changes (see the Agent tool and `resumeAgent` for the other two layers).
 		const resumeToolRefusal = validateResumeTools({
@@ -320,34 +494,42 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		});
 		if (resumeToolRefusal !== undefined) throw new Error(resumeToolRefusal);
 		const id = existing.id;
-		const priorSettleSeq = existing.settleSeq;
-		const resumeSeq = manager.nextSequence();
-		// A resume always runs detached, and a detached run joins by the default mode.
-		const joinMode = getDefaultJoinMode();
-		// Assigned unconditionally: the completion notification carries this as
-		// `<tool-use-id>`, so a mention-resume (which passes none) has to CLEAR the
-		// id left by the spawn that created the record. Keeping it would point the
-		// orchestrator's new result at a tool call that was answered runs ago.
-		existing.joinMode = joinMode;
-		// Reuse the agent's transcript rather than starting a fresh one: the
-		// path is deterministic per agent+session, so writing an initial entry
-		// would truncate the previous run's turns (see ensureOutputFile).
-		if (opts.outputTranscript) {
-			// Keep a transcript that still exists where it is: an ENOSPC/EROFS retry (#900) may have
-			// relocated it under the temp root, and a recomputed path would start an empty file elsewhere.
-			if (!existing.outputFile || !existsSync(existing.outputFile)) {
-				existing.outputFile = createOutputFilePath(ctx.cwd, id, ctx.sessionManager.getSessionId());
+		let priorSettleSeq: number | undefined;
+		let resumeSeq = 0;
+		let joinMode: JoinMode = "async";
+		let transcriptAnchor = 0;
+		// Runs only once the resume is allowed, so a refusal touches nothing.
+		const prepare = () => {
+			opts.onAdmitted?.();
+			priorSettleSeq = existing.settleSeq;
+			resumeSeq = manager.nextSequence();
+			// A resume always runs detached, and a detached run joins by the default mode.
+			joinMode = getDefaultJoinMode();
+			// Assigned unconditionally: the completion notification carries this as
+			// `<tool-use-id>`, so a mention-resume (which passes none) has to CLEAR the
+			// id left by the spawn that created the record. Keeping it would point the
+			// orchestrator's new result at a tool call that was answered runs ago.
+			existing.joinMode = joinMode;
+			// Reuse the agent's transcript rather than starting a fresh one: the
+			// path is deterministic per agent+session, so writing an initial entry
+			// would truncate the previous run's turns (see ensureOutputFile).
+			if (opts.outputTranscript) {
+				// Keep a transcript that still exists where it is: an ENOSPC/EROFS retry (#900) may have
+				// relocated it under the temp root, and a recomputed path would start an empty file elsewhere.
+				if (!existing.outputFile || !existsSync(existing.outputFile)) {
+					existing.outputFile = createOutputFilePath(ctx.cwd, id, ctx.sessionManager.getSessionId());
+				}
+				ensureOutputFile(existing.outputFile);
+				// A fresh transcript for a later resume must still say what the agent ran on.
+				if (existing.modelFallback) appendModelFallbackEntry(existing.outputFile, id, existing.modelFallback);
+				if (existing.modelTier) appendModelTierEntry(existing.outputFile, id, existing.modelTier);
 			}
-			ensureOutputFile(existing.outputFile);
-			// A fresh transcript for a later resume must still say what the agent ran on.
-			if (existing.modelFallback) appendModelFallbackEntry(existing.outputFile, id, existing.modelFallback);
-			if (existing.modelTier) appendModelTierEntry(existing.outputFile, id, existing.modelTier);
-		}
-		// Anchor streaming past the turns already on disk, captured BEFORE the
-		// run starts. The resumed prompt lands as an ordinary user message at
-		// this index, so it is written exactly once.
-		// Both callers resume only a record that still holds its session.
-		const transcriptAnchor = existing.session!.messages.length;
+			// Anchor streaming past the turns already on disk, captured BEFORE the
+			// run starts. The resumed prompt lands as an ordinary user message at
+			// this index, so it is written exactly once.
+			// Both callers resume only a record that still holds its session.
+			transcriptAnchor = existing.session!.messages.length;
+		};
 
 		const { state: bgState, callbacks: bgCallbacks } = createActivityTracker(
 			normalizeMaxTurns(opts.maxTurns),
@@ -368,6 +550,8 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			toolCallId: opts.toolCallId ?? null,
 			maxTurns: opts.maxTurns,
 			requiredTools: opts.requiredTools,
+			approvalSignal: opts.signal,
+			onAdmitted: prepare,
 			onTurnEnd: bgCallbacks.onTurnEnd,
 			onTextDelta: bgCallbacks.onTextDelta,
 			onModelCall: bgCallbacks.onModelCall,
@@ -417,5 +601,5 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		return record;
 	}
 
-	return { spawnTopLevel, reopenEvicted, startBackgroundResume };
+	return { spawnTopLevel, launchTopLevel, reopenEvicted, startBackgroundResume };
 }

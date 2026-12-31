@@ -94,6 +94,7 @@ export const NESTED_WORKFLOW_NO_AGENT_ERROR =
 	"Do the work directly.";
 
 interface NestedSpawnOptions {
+	overrideClaim?: import("./override-policy.ts").OverrideClaim;
 	homeDir?: string;
 	description: string;
 	model?: Model<any>;
@@ -121,6 +122,7 @@ interface NestedSpawnOptions {
 }
 
 export interface NestedAgentManager extends RefManager {
+	readonly overrides?: import("./override-policy.ts").OverridePolicy;
 	/** Whether the root host requires tool calls to return their results inline. */
 	readonly inlineOnly?: boolean;
 	/** Optional on hosts without root-scoped discovery; callers fail closed. */
@@ -139,7 +141,13 @@ export interface NestedAgentManager extends RefManager {
 		id: string,
 		prompt: string,
 		signal?: AbortSignal,
-		options?: { maxTurns?: number; requiredTools?: string[]; isBackground?: boolean; onStarted?: () => void },
+		options?: {
+			maxTurns?: number;
+			requiredTools?: string[];
+			isBackground?: boolean;
+			onStarted?: () => void;
+			approvalSignal?: AbortSignal;
+		},
 	): Promise<AgentRecord | undefined>;
 	/** Stop a running or queued agent; false when it was neither. */
 	abort(id: string, by?: AgentRecord["stoppedBy"]): boolean;
@@ -275,7 +283,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			model: Type.Optional(
 				Type.String({
 					description:
-						"Optional configured @tier or provider/model override; explicit values win over agentModels and the definition.",
+						"Omit model and thinking for configured routing. An explicit override may require root confirmation for this call only.",
 				}),
 			),
 			thinking: Type.Optional(Type.String({ description: "Optional thinking level." })),
@@ -293,6 +301,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			...requiredToolsParam,
 		}),
 		execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
+			params = { ...params };
 			const background = params.run_in_background === true && !context.manager.inlineOnly;
 			// Plan keeps delegated work inline; everyone else may detach (#1490).
 			if (background && context.manager.getRecord(context.parentAgentId)?.planGate?.policy) {
@@ -345,6 +354,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 						maxTurns,
 						requiredTools,
 						isBackground: true,
+						approvalSignal: signal,
 						onStarted: () => {
 							existing.outputCleanup = streamResume();
 						},
@@ -353,6 +363,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 						? backgroundResult("resumed", resumed)
 						: textResult(`Failed to resume nested agent "${params.resume}".`, true);
 				}
+				// Subscribing writes nothing, so a refused resume leaves the transcript as it was.
 				const stopStreaming = streamResume();
 				let resumed: AgentRecord | undefined;
 				try {
@@ -421,22 +432,25 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 				requiredTools,
 			});
 			if (staticToolRefusal !== undefined) return textResult(staticToolRefusal, true);
+			const parent = context.manager.getRecord(context.parentAgentId);
+			const baseline = parent?.baselineModel;
 			const selection = selectModel({
 				homeDir: context.homeDir,
 				agentType: resolvedType,
 				definitionModel: config?.model,
 				paramModel: params.model,
-				parentModel: ctx.model,
+				parentModel: baseline === null ? undefined : (baseline ?? ctx.model),
 				registry: ctx.modelRegistry,
 				cwd: context.configCwd,
 				agentLabel: config?.displayName,
 			});
 			if (typeof selection === "string") return textResult(selection, true);
 			const model = selection.model;
+			if (baseline === null && !model)
+				return textResult("Agent model override refused: no safe parent fallback. Configure a default route.", true);
 
 			// The whole branch shares the root session's transcript directory; read it
 			// off the owning parent rather than this child session's own id.
-			const parent = context.manager.getRecord(context.parentAgentId);
 			const rootSessionId = parent?.rootSessionId;
 			const childDepth = context.depth + 1;
 			const options: NestedSpawnOptions = {
@@ -520,6 +534,16 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			// report it as a tool error, like the top-level Agent tool does, instead of
 			// letting it escape into the child's turn.
 			try {
+				if (context.manager.overrides?.enabled) {
+					options.overrideClaim = await context.manager.overrides.approve(
+						context.parentAgentId,
+						resolvedType,
+						params.prompt,
+						params,
+						selection,
+						signal,
+					);
+				}
 				if (background) {
 					// Detached: no signal, so ending this tool call cannot stop the child. It
 					// is stopped with this parent instead, when the parent's run settles.

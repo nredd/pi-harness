@@ -318,6 +318,7 @@ describe("SubagentScheduler — quota-parked jobs", () => {
 		manager = {
 			spawn: vi.fn(() => "agent-1"),
 			awaitStartup: vi.fn(async () => {}),
+			overrides: { enabled: false },
 			getRecord: vi.fn(() => ({ promise: Promise.resolve("done") })),
 		};
 	});
@@ -1274,6 +1275,7 @@ describe("SubagentScheduler — quota-parked jobs", () => {
 			const overlappingManager = {
 				spawn: vi.fn().mockReturnValue("agent-1"),
 				awaitStartup: vi.fn().mockResolvedValue(undefined),
+				overrides: { enabled: false },
 				getRecord: vi.fn().mockReturnValue({ status: "running", promise: neverSettles }),
 			} as never;
 			scheduler.start(pi, c, overlappingManager, store);

@@ -1,0 +1,114 @@
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { deferred } from "@nredd/pi-test-lib/deferred";
+import { afterEach, expect, it, vi } from "vitest";
+import type { ModelSelection } from "../src/model-selection.ts";
+import { OverridePolicy } from "../src/override-policy.ts";
+
+function root(select = async () => "Approve once") {
+	return {
+		hasUI: true,
+		mode: "tui",
+		sessionManager: { getSessionId: () => "session" },
+		ui: { select },
+	} as unknown as ExtensionContext;
+}
+const selected: ModelSelection = {
+	source: "param",
+	requested: "@frontier",
+	model: undefined,
+	outcome: "resolved",
+	tierBinding: { kind: "routed", tier: "frontier", profile: "router/profile" },
+};
+const request = { model: "@frontier", thinking: "off" };
+const call = ["root", "review-coherence", "private assignment", request, selected] as const;
+
+afterEach(() => vi.useRealTimers());
+
+it("treats a design critic like any other call, binds the route and never logs assignments", async () => {
+	const policy = new OverridePolicy(true);
+	const select = vi.fn(async () => "Approve once");
+	const ctx = root(select);
+	policy.bind(ctx);
+	const claim = (await policy.approve(...call))!;
+	expect(select).toHaveBeenCalledWith(
+		expect.stringContaining("private assignment"),
+		["Deny", "Approve once"],
+		expect.anything(),
+	);
+	expect(policy.decisions().join()).not.toContain("private assignment");
+	expect(policy.decisions().join()).toContain("approved once");
+	const validate = (s: ModelSelection) => policy.validate(claim, call[1], call[2], s);
+	expect(() => policy.validate({ ...claim }, call[1], call[2], selected)).toThrow(/missing/);
+	expect(() => policy.validate(claim, "worker", call[2], selected)).toThrow(/stale/);
+	expect(() => policy.validate(claim, call[1], "copy", selected)).toThrow(/stale/);
+	expect(() => validate({ ...selected, requested: "router/profile" })).toThrow(/stale/);
+	expect(() => validate({ ...selected, tierBinding: undefined })).toThrow(/stale/);
+	validate({ ...selected, tierAdmitted: true });
+	const recheck = policy.consume(claim, call[1], call[2], selected, "off");
+	expect(() => validate(selected)).toThrow(/spent/);
+	recheck();
+	ctx.sessionManager.getSessionId = () => "fork";
+	expect(recheck).toThrow(/stale queued/);
+	const second = (await policy.approve(...call))!;
+	expect(second).not.toBe(claim);
+	ctx.sessionManager.getSessionId = () => "new";
+	expect(() => policy.validate(second, call[1], call[2], selected)).toThrow(/stale/);
+});
+
+it("rejects changed effort, changed caller, cancellation and activation switch", async () => {
+	const policy = new OverridePolicy(true);
+	policy.bind(root());
+	const issue = async () => (await policy.approve(...call))!;
+	const first = await issue();
+	expect(() => policy.consume(first, call[1], call[2], selected)).toThrow(/changed/);
+	const other = await issue();
+	expect(() => policy.consume(other, call[1], call[2], selected, "off", "child")).toThrow(/changed/);
+	const controller = new AbortController();
+	const cancelled = (await policy.approve(...call, controller.signal))!;
+	controller.abort();
+	expect(() => policy.validate(cancelled, call[1], call[2], selected)).toThrow(/stale/);
+	await expect(policy.approve(...call, controller.signal)).rejects.toThrow(/cancelled/);
+	const queued = policy.consume(await issue(), call[1], call[2], selected, "off");
+	const pending = await issue();
+	policy.bind();
+	expect(queued).toThrow(/stale/);
+	expect(() => policy.validate(pending, call[1], call[2], selected)).toThrow(/stale/);
+});
+
+it("times out a stalled UI, refuses racing copies, and ignores late answers", async () => {
+	vi.useFakeTimers();
+	const policy = new OverridePolicy(true);
+	const first = deferred<string>();
+	const next = deferred<string>();
+	policy.bind(root(vi.fn().mockReturnValueOnce(first.promise).mockReturnValue(next.promise)));
+	const timeout = expect(policy.approve(...call)).rejects.toThrow(/timed out/);
+	await expect(policy.approve(...call)).rejects.toThrow(/pending/);
+	expect(await policy.approve("root", "worker", "ok", { model: " " }, selected)).toBeUndefined();
+	await vi.advanceTimersByTimeAsync(60_000);
+	await timeout;
+	const second = policy.approve(...call);
+	first.resolve("Approve once");
+	next.resolve("Deny");
+	await expect(second).rejects.toThrow(/denied/);
+	policy.bind(
+		root(async () => {
+			throw new Error("no UI");
+		}),
+	);
+	await expect(policy.approve(...call)).rejects.toThrow(/denied/);
+});
+
+it("bounds headless decisions and never trusts an old receipt for resume", async () => {
+	const policy = new OverridePolicy(true);
+	for (let i = 0; i < 65; i++) await expect(policy.approve(...call)).rejects.toThrow(/no trusted/);
+	expect(policy.decisions()).toHaveLength(64);
+	const record = { type: "worker", overrideRequest: request, modelSelection: selected };
+	await expect(policy.confirmResume({ ...record, modelSelection: undefined }, "resume", "root")).rejects.toThrow(
+		/unavailable/,
+	);
+	await policy.confirmResume({ type: "worker" }, "default", "root");
+	await new OverridePolicy().confirmResume(record, "standalone", "root");
+	policy.bind(root());
+	await policy.confirmResume(record, "resume", "root");
+	await expect(policy.confirmResume({ ...record, overrideRequest: {} }, "blank", "root")).rejects.toThrow(/damaged/);
+});
