@@ -156,15 +156,24 @@ it("allows member failover within both approved and configured tiers", async () 
 	expect((await nested(parentId)).model).toBe("y");
 });
 
-it("refuses a thinking-only child when the root changes during baseline admission", async () => {
-	const { parentId, nested, stack } = await overriddenParent("@pair");
-	const stop = stack.pi.events.on("router:rpc:admit", () => {
-		stack.context.sessionManager.getSessionId = () => "changed";
-	});
-	onTestFinished(stop);
-	expect((await nested(parentId, { thinking: "low" })).text).toMatch(/stale queued dispatch/);
-	expect((await import("../src/agent-runner.ts")).runAgent).toHaveBeenCalledTimes(1);
-});
+it.each(["inherited", "own"].flatMap((tier) => ["root", "binding"].map((change) => ({ tier, change }))))(
+	"probes no further member of the $tier tier once the root changes during baseline admission ($change)",
+	async ({ tier, change }) => {
+		const inherited = tier === "inherited";
+		const { parentId, nested, blocked, admitted, stack } = await overriddenParent(inherited ? "@pair" : "test/session");
+		blocked.add("test/x");
+		onTestFinished(
+			stack.pi.events.on("router:rpc:admit", () => {
+				if (change === "root") stack.context.sessionManager.getSessionId = () => "changed";
+				else setModelTiers({ pair: ["test/x", "test/one-off"] }, {});
+			}),
+		);
+		const params = inherited ? { thinking: "low" } : { model: "@pair" };
+		expect((await nested(parentId, params)).text).toMatch(/stale queued dispatch/);
+		expect(admitted).toEqual(["test/x"]);
+		expect((await import("../src/agent-runner.ts")).runAgent).toHaveBeenCalledTimes(1);
+	},
+);
 
 it.each([
 	{ baselineBlocked: true, extraDepth: false },
@@ -239,7 +248,16 @@ it("checks only baselines it can resolve again, and refuses one that no longer r
 	expect(select(undefined, literal).parentBaseline).toBeUndefined();
 	// A removed tier is an error under the strict policy, at every depth.
 	const inherited = select(undefined, select("@pair"));
-	setModelTiers({}, { onUnmapped: "error" });
+	setModelTiers({ own: ["test/y"] }, { onUnmapped: "error" });
+	// A route of its own does not depend on the ancestor, nor does anything inheriting from it.
+	const reviewer = select("test/y", inherited);
+	expect(reviewer.model?.id).toBe("y");
+	expect(select(undefined, reviewer).parentBaseline).toBeUndefined();
+	// A tier of its own depends on the ancestor only once it has to fall back.
+	expect(await admitModelSelection(select("@own", inherited), registry, stack.pi.events)).toBeUndefined();
+	const stranded = select("@own", inherited);
+	const signedOut = { ...registry, getAvailable: () => [] };
+	await expect(admitModelSelection(stranded, signedOut, stack.pi.events)).rejects.toThrow(/@pair is unmapped/);
 	expect(selectModel({ agentType: WORKER, parentBaseline: inherited, parentModel, registry, cwd })).toMatch(
 		/@pair is unmapped/,
 	);

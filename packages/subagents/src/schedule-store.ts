@@ -12,10 +12,47 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { Type } from "typebox";
+import { Check } from "typebox/value";
+import { THINKING_LEVELS } from "./model-tiers.ts";
 import type { RunOwner, ScheduledSubagent, ScheduleStoreData } from "./types.ts";
 
 const LOCK_RETRY_MS = 50;
 const LOCK_MAX_RETRIES = 100;
+
+const jobSchema = Type.Object({
+	id: Type.String(),
+	name: Type.String(),
+	description: Type.String(),
+	schedule: Type.String(),
+	scheduleType: Type.Union([Type.Literal("cron"), Type.Literal("once"), Type.Literal("interval")]),
+	intervalMs: Type.Optional(Type.Number()),
+	until: Type.Optional(Type.String()),
+	subagent_type: Type.String(),
+	prompt: Type.String(),
+	model: Type.Optional(Type.String()),
+	thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((level) => Type.Literal(level)))),
+	overrideFields: Type.Optional(Type.Array(Type.Union([Type.Literal("model"), Type.Literal("thinking")]))),
+	max_turns: Type.Optional(Type.Number()),
+	isolated: Type.Optional(Type.Boolean()),
+	isolation: Type.Optional(Type.Union([Type.Literal("off"), Type.Literal("worktree")])),
+	enabled: Type.Boolean(),
+	createdAt: Type.String(),
+	lastRun: Type.Optional(Type.String()),
+	lastStatus: Type.Optional(Type.Union([Type.Literal("success"), Type.Literal("error"), Type.Literal("running")])),
+	runOwner: Type.Optional(
+		Type.Object({ pid: Type.Number(), leaseUntil: Type.Number(), claimId: Type.Optional(Type.String()) }),
+	),
+	lastSlot: Type.Optional(Type.Number()),
+	quotaParked: Type.Optional(Type.Boolean()),
+	revision: Type.Optional(Type.Number()),
+	nextRun: Type.Optional(Type.String()),
+	runCount: Type.Number(),
+});
+const storeSchema = Type.Object({
+	version: Type.Optional(Type.Literal(1)),
+	jobs: Type.Optional(Type.Array(jobSchema)),
+});
 
 /** How long a run claim stays valid without renewal. */
 export const LEASE_MS = 120_000;
@@ -142,7 +179,10 @@ export class ScheduleStore {
 	/** Load from disk into the cache. A missing file empties it; a failed read or parse throws and keeps it. */
 	private load(): void {
 		try {
-			const data: ScheduleStoreData = JSON.parse(readFileSync(this.filePath, "utf-8"));
+			const data: unknown = JSON.parse(readFileSync(this.filePath, "utf-8"));
+			// Unlike an initially corrupt JSON file, a valid JSON file with invalid rows must never be overwritten.
+			if (!Check(storeSchema, data))
+				throw Object.assign(new Error("Invalid schedule file"), { code: "INVALID_SCHEDULE" });
 			this.jobs = new Map((data.jobs ?? []).map((job) => [job.id, job]));
 		} catch (e) {
 			if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;

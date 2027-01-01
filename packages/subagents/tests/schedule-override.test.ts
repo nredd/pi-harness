@@ -322,6 +322,19 @@ describe("scheduled override approval", () => {
 		expect(readFileSync(path, "utf8")).toBe("{");
 	});
 
+	it("reports an invalid stored model without probing, spawning or rewriting the file", async () => {
+		const { scheduler, clock, spawn, errors, path } = setup();
+		const { id } = scheduler.addJob(job());
+		const data = JSON.parse(readFileSync(path, "utf8")) as { jobs: ScheduledSubagent[] };
+		const raw = JSON.stringify({ ...data, jobs: [{ ...data.jobs[0], model: 42 }] });
+		writeFileSync(path, raw);
+		await clock.advance(60_000);
+		expect(spawn).not.toHaveBeenCalled();
+		expect(errors()).toEqual([expect.stringContaining("Cannot read schedule file")]);
+		expect(readFileSync(path, "utf8")).toBe(raw);
+		expect(scheduler.list().find((item) => item.id === id)?.model).toBeUndefined();
+	});
+
 	it("does not revive the cached assignment when the store disappears", async () => {
 		const { scheduler, clock, spawn, validate, path } = setup();
 		const { id } = scheduler.addJob(job(explicit), undefined, claim);

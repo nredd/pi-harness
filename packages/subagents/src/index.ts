@@ -3281,7 +3281,7 @@ Terse command-style prompts produce shallow, generic work.
 				}
 			}
 
-			const admit = async (probe: () => Promise<QuotaBlock | undefined>) => {
+			const admit = async (probe: (recheck?: () => void) => Promise<QuotaBlock | undefined>) => {
 				if (!overrideClaim) return probe();
 				const { result, next } = await manager.overrides.admit(
 					overrideClaim,
@@ -3294,7 +3294,9 @@ Terse command-style prompts produce shallow, generic work.
 			let tierBlock: QuotaBlock | undefined;
 			if (selection?.tierBinding && !params.schedule) {
 				try {
-					tierBlock = await admit(() => admitModelSelection(selection, ctx.modelRegistry, pi.events));
+					tierBlock = await admit((recheck) =>
+						admitModelSelection(selection, ctx.modelRegistry, pi.events, {}, recheck),
+					);
 				} catch (err) {
 					return errorResult(errorMessage(err));
 				}

@@ -178,8 +178,12 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		return id;
 	};
 
-	const sanitize = (options: any) => {
-		const safeOptions = { ...(options ?? {}) };
+	const sanitize = (options: unknown) => {
+		if (options != null && (typeof options !== "object" || Array.isArray(options)))
+			throw new Error("Cannot launch agent: options must be an object.");
+		const safeOptions: Record<string, unknown> = { ...options };
+		if (safeOptions.signal != null && !(safeOptions.signal instanceof AbortSignal))
+			throw new Error("Cannot launch agent: signal must be an AbortSignal.");
 		if (typeof safeOptions.thinkingLevel === "string" && !safeOptions.thinkingLevel.trim())
 			delete safeOptions.thinkingLevel;
 		delete safeOptions.parentAgentId;
@@ -228,7 +232,13 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 	 * It returns an id at once, so it can't wait for the owner: while approval is
 	 * required it refuses `model` and `thinkingLevel`.
 	 */
-	const spawnTopLevel = (piRef: ExtensionAPI, ctxRef: ExtensionContext, type: string, prompt: string, options: any) => {
+	const spawnTopLevel = (
+		piRef: ExtensionAPI,
+		ctxRef: ExtensionContext,
+		type: string,
+		prompt: string,
+		options: unknown,
+	) => {
 		const safeOptions = sanitize(options);
 		const params = requestedOverrides(safeOptions);
 		if (params && manager.overrides.enabled)
@@ -251,13 +261,13 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		ctxRef: ExtensionContext,
 		type: string,
 		prompt: string,
-		options: any,
+		options: unknown,
 	): Promise<string> => {
 		// A copy taken before any await: the caller can't change the approved call.
 		let safeOptions = sanitize(options);
 		const params = requestedOverrides(safeOptions);
 		let resolvedType = type;
-		if (params) {
+		if (params && manager.overrides.enabled) {
 			const { dispatch, requiredTools } = checkDispatch(type, safeOptions);
 			safeOptions.requiredTools = requiredTools;
 			resolvedType = dispatch.type;
@@ -266,7 +276,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 				homeDir: deps.homeDir,
 				agentType: resolvedType,
 				...definitionInputs(config),
-				paramModel: manager.overrides.enabled ? params.model : safeOptions.model,
+				paramModel: params.model,
 				parentModel: ctxRef.model,
 				registry: ctxRef.modelRegistry,
 				cwd: ctxRef.cwd,
@@ -289,7 +299,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			const overrideClaim = await manager.overrides.approve(
 				{ caller: rpcCaller, type: resolvedType, prompt, selection },
 				params,
-				safeOptions.signal,
+				safeOptions.signal instanceof AbortSignal ? safeOptions.signal : undefined,
 			);
 			notifyScopeWarning(ctxRef, selection.scopeWarning, manager.warnedScopeMessages);
 			safeOptions = { ...safeOptions, modelSelection: selection, overrideClaim, rpcCaller };

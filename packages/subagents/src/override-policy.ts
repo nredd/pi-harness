@@ -2,6 +2,7 @@
 
 import { createHash } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { AgentRoster } from "./agent-roster.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
 import { type ModelSelection, type ModelSource, selectionInputs, selectModel } from "./model-selection.ts";
@@ -114,6 +115,28 @@ interface Dispatch extends Assignment {
 	/** The live session's effort, as disclosed to the owner. */
 	liveThinking?: string;
 	signal?: AbortSignal;
+}
+
+// Pi's fullscreen selector does not scroll its title. Leave room for the
+// choices and controls in an 80x24 terminal. Only the final page can grant.
+async function askOwner(root: ExtensionContext, title: string, signal: AbortSignal) {
+	const lines = root.mode === "tui" ? wrapTextWithAnsi(title, 72) : [title];
+	const rows = 8;
+	if (lines.length <= rows) return root.ui.select(title, ["Deny", "Approve once"], { signal });
+	// Fill from the end so the route and requested fields stay together.
+	const pages = Math.ceil(lines.length / rows);
+	let page = 1;
+	while (!signal.aborted) {
+		const end = lines.length - (pages - page) * rows;
+		const body = lines.slice(Math.max(0, end - rows), end).join("\n");
+		const choices = ["Deny", page === pages ? "Approve once" : "Next page"];
+		if (page > 1) choices.push("Previous page");
+		const answer = await root.ui.select(`Agent override (${page}/${pages})\n${body}`, choices, { signal });
+		if (answer === "Next page" && page < pages) page++;
+		else if (answer === "Previous page" && page > 1) page--;
+		else return page === pages ? answer : undefined;
+	}
+	return undefined;
 }
 
 /** One instance per manager. Only the activation binds the UI, never an RPC or child context. */
@@ -330,7 +353,7 @@ export class OverridePolicy {
 			const answer = await Promise.race([
 				aborted,
 				Promise.resolve()
-					.then(() => root.ui.select(title, ["Deny", "Approve once"], { signal: controller.signal }))
+					.then(() => askOwner(root, title, controller.signal))
 					.catch(() => undefined),
 			]);
 			if (answer !== "Approve once" || controller.signal.aborted) throw deny("denied, cancelled or timed out");
@@ -372,15 +395,17 @@ export class OverridePolicy {
 	}
 
 	/** Spend before contacting the router. Only a still-matching result can continue this run. */
-	async admit<T>(claim: OverrideClaim, assignment: Assignment, probe: () => Promise<T>) {
+	async admit<T>(claim: OverrideClaim, assignment: Assignment, probe: (recheck: () => void) => Promise<T>) {
 		const dispatch = this.validate(claim, assignment);
 		const claims = this.claims;
 		claims.delete(claim);
-		const result = await probe();
 		const next = Object.freeze({ request: claim.request });
 		// A rebind replaces the map, even if it binds the same root and session again.
 		claims.set(next, { ...dispatch, selection: assignment.selection });
-		this.validate(next, assignment);
+		// The successor stays private until every probe has completed.
+		const recheck = () => this.validate(next, assignment);
+		const result = await probe(recheck);
+		recheck();
 		return { result, next };
 	}
 

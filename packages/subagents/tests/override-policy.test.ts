@@ -6,7 +6,7 @@ import { AgentRoster, AUDIT_LIMIT } from "../src/agent-roster.ts";
 import { type ModelSelection, selectModel } from "../src/model-selection.ts";
 import { OverridePolicy } from "../src/override-policy.ts";
 
-function root(select: (title: string) => Promise<string> = async () => "Approve once") {
+function root(select: (title: string, options: string[]) => Promise<string> = async () => "Approve once") {
 	return {
 		hasUI: true,
 		mode: "tui",
@@ -301,6 +301,15 @@ it("spends the grant before the router runs, including on failure or a rebind", 
 		}),
 	).rejects.toThrow("router failed");
 	expect(() => policy.defer(claim, call[0].prompt, request)).toThrow(/spent/);
+	const probing = (await policy.approve(...call))!;
+	await expect(
+		policy.admit(probing, call[0], async (recheck) => {
+			recheck();
+			policy.bind(ctx);
+			recheck();
+			throw new Error("unexpected second probe");
+		}),
+	).rejects.toThrow(/stale/);
 	const retry = (await policy.approve(...call))!;
 	await expect(policy.admit(retry, call[0], async () => policy.bind(ctx))).rejects.toThrow(/stale/);
 	const last = (await policy.approve(...call))!;
@@ -309,15 +318,41 @@ it("spends the grant before the router runs, including on failure or a rebind", 
 });
 
 it("keeps the route and requested fields next to the choices after a long assignment", async () => {
-	const select = vi.fn(async (_title: string) => "Approve once");
 	const policy = new OverridePolicy(true);
-	policy.bind(root(select));
 	const prompt = "x".repeat(8000);
-	await policy.approve({ ...call[0], prompt }, request);
-	const title = select.mock.calls[0]![0];
-	expect(title).toContain(prompt);
-	const end = title.slice(title.indexOf(prompt) + prompt.length);
-	for (const field of ["route", "caller", "target", "model", "thinking"]) expect(end).toContain(`"${field}":`);
+	const pages: string[] = [];
+	let back = true;
+	policy.bind(
+		root(async (title, options) => {
+			expect(options[0]).toBe("Deny");
+			expect(title.split("\n").length).toBeLessThanOrEqual(9);
+			if (back && options.includes("Previous page")) {
+				back = false;
+				pages.pop();
+				return "Previous page";
+			}
+			pages.push(title.split("\n").slice(1).join(""));
+			return options[1]!;
+		}),
+	);
+	expect(await policy.approve({ ...call[0], prompt }, request)).toBeDefined();
+	expect(pages.join("")).toContain(prompt);
+	for (const field of ["route", "caller", "target", "model", "thinking"]) expect(pages.at(-1)).toContain(`"${field}":`);
+});
+
+it("cannot approve a hidden page or advance after cancellation", async () => {
+	const policy = new OverridePolicy(true);
+	const long = { ...call[0], prompt: "x".repeat(8000) };
+	policy.bind(root());
+	await expect(policy.approve(long, request)).rejects.toThrow(/denied/);
+	const controller = new AbortController();
+	const select = vi.fn(async () => {
+		controller.abort();
+		return "Next page";
+	});
+	policy.bind(root(select));
+	await expect(policy.approve(long, request, controller.signal)).rejects.toThrow(/denied/);
+	expect(select).toHaveBeenCalledOnce();
 });
 
 it("asks through a bound SDK UI even when the host keeps the default print mode", async () => {

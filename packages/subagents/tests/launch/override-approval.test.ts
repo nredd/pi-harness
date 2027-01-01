@@ -1,12 +1,15 @@
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentManager } from "../../src/agent-manager.ts";
+import { AgentManager } from "../../src/agent-manager.ts";
 import { registerAgents } from "../../src/agent-types.ts";
 import { realClock } from "../../src/clock.ts";
 import { registerRpcHandlers } from "../../src/cross-extension-rpc.ts";
 import { createTopLevelLaunch } from "../../src/launch/top-level.ts";
+import { type OverrideClaim, OverridePolicy } from "../../src/override-policy.ts";
+import { bootPi, ctx as context } from "../fixtures/boot-extension.ts";
 
 const model = { provider: "selection-test", id: "explicit", name: "explicit", api: "test" };
-const ctx = {
+const ctx: ExtensionContext = context({
 	cwd: process.cwd(),
 	model,
 	modelRegistry: {
@@ -14,32 +17,36 @@ const ctx = {
 		getAll: () => [model],
 		getAvailable: () => [model],
 	},
-} as any;
-const pi = {} as any;
-const claim = {} as any;
+});
+const pi: ExtensionAPI = bootPi().pi;
+const claim: OverrideClaim = { request: {} };
 
 function setup(enabled = true) {
-	const manager = {
-		spawn: vi.fn().mockReturnValue("agent-1"),
-		awaitStartup: vi.fn().mockResolvedValue(undefined),
-		overrides: {
-			enabled,
-			approve: vi.fn().mockResolvedValue(claim),
-			selectionFailed: vi.fn(),
-			refuse: vi.fn().mockReturnValue(new Error("Override refused.")),
-		},
-		warnedScopeMessages: new Set<string>(),
-	};
+	const manager = new AgentManager();
+	const policy = new OverridePolicy(enabled);
+	vi.spyOn(manager, "overrides", "get").mockReturnValue(policy);
+	vi.spyOn(manager, "spawn").mockReturnValue("agent-1");
+	vi.spyOn(manager, "awaitStartup").mockResolvedValue(undefined);
+	vi.spyOn(policy, "approve").mockResolvedValue(claim);
+	vi.spyOn(policy, "selectionFailed");
+	vi.spyOn(policy, "refuse").mockReturnValue(new Error("Override refused."));
 	const launch = createTopLevelLaunch({
+		pi,
 		manager,
 		clock: realClock,
 		agentActivity: new Map(),
-		reloadCustomAgents: () => {},
-	} as any);
-	return { manager: manager as typeof manager & AgentManager, ...launch };
+		reloadCustomAgents: vi.fn(),
+		savedSessionChecker: vi.fn(),
+		getDefaultJoinMode: vi.fn(),
+		joinTurnGroup: vi.fn(),
+		eventFields: vi.fn(),
+		widget: { markRunning: vi.fn(), ensureTimer: vi.fn(), update: vi.fn() },
+		fleet: { ensureTimer: vi.fn(), update: vi.fn() },
+	});
+	return { manager: vi.mocked(manager, true), ...launch };
 }
 
-const spawned = (manager: { spawn: ReturnType<typeof vi.fn> }) => manager.spawn.mock.calls[0]![4];
+const spawned = (manager: AgentManager) => vi.mocked(manager.spawn).mock.calls[0]![4];
 
 beforeEach(() => registerAgents(new Map()));
 afterEach(() => vi.restoreAllMocks());
@@ -100,7 +107,7 @@ describe("awaitable top-level launch", () => {
 			signal,
 		);
 		expect(spawned(manager).overrideClaim).toBe(claim);
-		expect(spawned(manager).modelSelection.model).toBe(model);
+		expect(spawned(manager).modelSelection?.model).toBe(model);
 	});
 
 	it("binds identical RPC calls separately and ignores forged caller metadata", async () => {
@@ -130,6 +137,8 @@ describe("awaitable top-level launch", () => {
 	it.each([
 		["a refusal", { thinkingLevel: "max" }, /denied/],
 		["an unresolved model", { model: "nope/missing" }, /not found/i],
+		["non-object options", "invalid", /options must be an object/],
+		["an invalid signal", { signal: true }, /signal must be an AbortSignal/],
 		["a malformed model", { model: 7 }, /Cannot launch agent: invalid `model` override of type number/],
 		["a malformed thinking level", { thinkingLevel: 7 }, /invalid `thinkingLevel` override of type number/],
 	])("starts nothing on %s", async (_name, options, message) => {
@@ -161,7 +170,15 @@ describe("awaitable top-level launch", () => {
 			},
 			pi,
 			getCtx: () => ctx,
-			manager: { spawn: launchTopLevel as any, awaitStartup: manager.awaitStartup } as any,
+			manager: {
+				spawn: launchTopLevel,
+				awaitStartup: manager.awaitStartup,
+				resolve: vi.fn(),
+				abort: vi.fn(),
+				steer: vi.fn(),
+				markRead: vi.fn(),
+				hasRecord: vi.fn(),
+			},
 		});
 		await handlers.get("subagents:rpc:spawn")!({
 			requestId: "r",

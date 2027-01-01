@@ -955,11 +955,11 @@ export class SubagentScheduler {
 			},
 			{ once: true },
 		);
-		const probe = () =>
+		const probe = (recheck?: () => void) =>
 			!asks
 				? Promise.resolve(undefined)
 				: selection.tierBinding
-					? admitModelSelection(selection, ctx.modelRegistry, pi.events, options)
+					? admitModelSelection(selection, ctx.modelRegistry, pi.events, options, recheck)
 					: checkAdmission(pi.events, modelRef(admissionModel), options);
 		const held = this.claims.get(id);
 		const admission = held

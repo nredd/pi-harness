@@ -112,6 +112,105 @@ describe("ScheduleStore", () => {
 		expect(data.jobs[0].id).toBe("fresh");
 	});
 
+	it("loads a legacy job without optional provenance or revision", () => {
+		const file = join(tmp, "s.json");
+		const legacy = makeJob();
+		writeFileSync(file, JSON.stringify({ jobs: [legacy] }));
+		expect(new ScheduleStore(file).list()).toEqual([legacy]);
+	});
+
+	it("loads a job with all optional fields", () => {
+		const file = join(tmp, "s.json");
+		const job = makeJob({
+			until: "2030-01-01T00:00:00Z",
+			model: "fixture/model",
+			thinking: "max",
+			overrideFields: ["model", "thinking"],
+			max_turns: 2,
+			isolated: true,
+			isolation: "worktree",
+			lastRun: "2020-01-01T00:00:00Z",
+			lastStatus: "running",
+			runOwner: { pid: 1, leaseUntil: 1, claimId: "claim" },
+			lastSlot: 1,
+			quotaParked: true,
+			revision: 1,
+			nextRun: "2030-01-01T00:00:00Z",
+		});
+		writeFileSync(file, JSON.stringify({ version: 1, jobs: [job] }));
+		expect(new ScheduleStore(file).list()).toEqual([job]);
+	});
+
+	it.each([null, [], { version: 2, jobs: [] }, { version: 1, jobs: {} }, { jobs: [null] }])(
+		"does not overwrite a malformed schedule document: %j",
+		(data) => {
+			const file = join(tmp, "s.json");
+			const raw = JSON.stringify(data);
+			writeFileSync(file, raw);
+			const store = new ScheduleStore(file);
+			expect(store.list()).toEqual([]);
+			expect(() => store.add(makeJob())).toThrow(/Cannot read schedule file/);
+			expect(readFileSync(file, "utf-8")).toBe(raw);
+		},
+	);
+
+	it.each([
+		["id", 1],
+		["name", 1],
+		["description", 1],
+		["schedule", 1],
+		["scheduleType", "bad"],
+		["intervalMs", "bad"],
+		["until", 1],
+		["subagent_type", 1],
+		["prompt", 1],
+		["model", 123],
+		["thinking", "bad"],
+		["overrideFields", ["bad"]],
+		["max_turns", "bad"],
+		["isolated", "bad"],
+		["isolation", "bad"],
+		["enabled", "bad"],
+		["createdAt", 1],
+		["lastRun", 1],
+		["lastStatus", "bad"],
+		["runOwner", { pid: 1, leaseUntil: "bad" }],
+		["runOwner", { pid: "bad", leaseUntil: 1 }],
+		["runOwner", { pid: 1, leaseUntil: 1, claimId: 2 }],
+		["lastSlot", "bad"],
+		["quotaParked", "bad"],
+		["revision", "bad"],
+		["nextRun", 1],
+		["runCount", "bad"],
+	])("rejects malformed `%s` without overwriting the file", (field, value) => {
+		const file = join(tmp, "s.json");
+		const raw = JSON.stringify({ version: 1, jobs: [{ ...makeJob(), [field]: value }] });
+		writeFileSync(file, raw);
+		const store = new ScheduleStore(file);
+		expect(store.list()).toEqual([]);
+		expect(() => store.add(makeJob())).toThrow(/Cannot read schedule file/);
+		expect(readFileSync(file, "utf-8")).toBe(raw);
+	});
+
+	it("keeps cached jobs and reports a malformed row without running the locked operation", () => {
+		const file = join(tmp, "s.json");
+		const store = new ScheduleStore(file);
+		const job = makeJob();
+		store.add(job);
+		const raw = JSON.stringify({ version: 1, jobs: [{ ...job, model: 42 }] });
+		writeFileSync(file, raw);
+		const error = vi.fn();
+		store.onLoadError = error;
+		const check = vi.fn();
+		expect(
+			store.claim(job.id, { pid: process.pid, leaseUntil: 1 }, 0, { at: 0, schedule: "5m" }, false, check),
+		).toBeUndefined();
+		expect(check).not.toHaveBeenCalled();
+		expect(error).toHaveBeenCalledOnce();
+		expect(store.list()).toEqual([job]);
+		expect(readFileSync(file, "utf-8")).toBe(raw);
+	});
+
 	it("recovers from a stale lock left by a dead process", () => {
 		const file = join(tmp, "s.json");
 		const lockFile = `${file}.lock`;
