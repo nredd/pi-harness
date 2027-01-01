@@ -16,8 +16,10 @@ vi.setConfig({ testTimeout: 30_000 });
 interface Script {
 	as: string;
 	calls?: ToolCallSpec["args"][];
+	followUp?: ToolCallSpec["args"][];
 }
 
+const reviewers = ["review-standards", "review-spec", "critic", "review-coherence"];
 const SCRIPT = "SCRIPT:";
 const COPIED = { model: "once/big", thinking: "max" };
 const prompt = (script: Script) => `${SCRIPT}${JSON.stringify(script)}`;
@@ -64,9 +66,8 @@ async function host(
 			join(definitions, `${name}.md`),
 			`---\ndescription: ${name}\ntools: read\nextensions: false\n${frontmatter}---\nFollow the script.\n`,
 		);
-	define("worker", "thinking: low\nallowed_subagents: configured, fallback, review-coherence\n");
-	define("critic", "");
-	define("review-coherence", "");
+	define("worker", `thinking: low\nallowed_subagents: configured, fallback, ${reviewers.join(", ")}\n`);
+	for (const reviewer of reviewers) define(reviewer, "");
 	define("configured", "");
 	define("fallback", "");
 
@@ -89,6 +90,9 @@ async function host(
 			});
 			if (script.calls?.length) return toolCalls(...script.calls.map((args) => ({ name: "Agent", args })));
 		}
+		if (script.followUp && replies.length === script.calls?.length) {
+			return toolCalls(...script.followUp.map((args) => ({ name: "Agent", args })));
+		}
 		results.set(
 			script.as,
 			replies.map((m) => ({ text: text(m), isError: m.isError })),
@@ -96,6 +100,7 @@ async function host(
 		return answer(`done ${script.as}`);
 	};
 	const responses = () => Array<FauxResponseFactory>(60).fill(respond);
+	for (const reviewer of reviewers) s.physical(reviewer, "default", responses(), true);
 	s.physical("kid", "child", responses(), true);
 	s.physical("once", "big", responses(), true);
 	// Registered and authenticated; only `enabledModels` can keep a child off it.
@@ -141,10 +146,19 @@ const refusal = { isError: true, text: expect.stringMatching(/model[\s\S]*thinki
 describe("one-off override approval e2e", () => {
 	it("approves one dispatch and refuses its copies in a sibling, a nested review and a later round", async () => {
 		const prompts: { title: string; options: string[] }[] = [];
-		const { s, h, main, starts, results, ids, admissions } = await host(async (title, options) => {
-			prompts.push({ title, options });
-			return prompts.length === 1 ? "Approve once" : "Deny";
-		});
+		const { s, h, main, starts, results, ids, admissions } = await host(
+			async (title, options) => {
+				prompts.push({ title, options });
+				return prompts.length === 1 ? "Approve once" : "Deny";
+			},
+			{
+				agentModels: {
+					worker: "kid/child",
+					configured: "once/big",
+					...Object.fromEntries(reviewers.map((role) => [role, `${role}/default`])),
+				},
+			},
+		);
 		git(s.cwd, "init", "-q");
 		git(s.cwd, "commit", "-q", "--allow-empty", "-m", "first");
 
@@ -156,7 +170,7 @@ describe("one-off override approval e2e", () => {
 					{
 						as: "A",
 						calls: [
-							agent("fallback", { as: "nested-copy" }, COPIED),
+							agent("review-spec", { as: "nested-copy" }, COPIED),
 							agent("fallback", { as: "nested-fallback" }),
 							agent("configured", { as: "nested-configured" }),
 						],
@@ -188,18 +202,25 @@ describe("one-off override approval e2e", () => {
 		const later = await round(h, results, {
 			as: "root-3",
 			calls: [
-				agent("configured", { as: "later-copy" }, COPIED),
 				agent("configured", { as: "later-configured" }),
 				agent("fallback", { as: "later-fallback" }),
-				agent("worker", { as: "B-again", calls: [agent("fallback", { as: "B-review" })] }, { resume: workerB ?? "" }),
+				agent(
+					"worker",
+					{
+						as: "B-again",
+						calls: [agent("review-spec", { as: "later-copy" }, COPIED)],
+						followUp: [...reviewers.map((role) => agent(role, { as: role })), agent("fallback", { as: "B-review" })],
+					},
+					{ resume: workerB ?? "" },
+				),
 			],
 		});
-		expect(later).toEqual([
+		expect(later.map((reply) => reply.isError)).toEqual([false, false, false]);
+		expect(results.get("B-again")).toEqual([
 			expect.objectContaining(refusal),
-			expect.objectContaining({ isError: false }),
-			expect.objectContaining({ isError: false }),
-			expect.objectContaining({ isError: false }),
+			...Array(5).fill(expect.objectContaining({ isError: false })),
 		]);
+		expect(prompts.map(({ title }) => asked(title).caller)).toEqual(["root", workerA, "root", workerB]);
 
 		expect(prompts).toHaveLength(4);
 		for (const asked of prompts) {
@@ -210,6 +231,7 @@ describe("one-off override approval e2e", () => {
 		// One per root dispatch that started (A, B, later-configured, later-fallback): no refusal asked for admission.
 		expect(admissions).toEqual(["once/big", "kid/child", "once/big", main]);
 		const ran = Object.fromEntries(starts.map((start) => [start.as, start.model]));
+		expect(starts).toHaveLength(Object.keys(ran).length);
 		expect(ran).toEqual({
 			"root-1": main,
 			"root-2": main,
@@ -221,6 +243,10 @@ describe("one-off override approval e2e", () => {
 			B: "kid/child",
 			"B-again": "kid/child",
 			"B-review": "kid/child",
+			"review-standards": "review-standards/default",
+			"review-spec": "review-spec/default",
+			critic: "critic/default",
+			"review-coherence": "review-coherence/default",
 			"later-configured": "once/big",
 			"later-fallback": main,
 		});

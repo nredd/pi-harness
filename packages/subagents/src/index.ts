@@ -213,7 +213,7 @@ import {
 	streamToOutputFile,
 	writeInitialEntry,
 } from "./output-file.ts";
-import { type OverrideClaim, OverridePolicy, overrideFields } from "./override-policy.ts";
+import { type OverrideClaim, overrideFields } from "./override-policy.ts";
 import {
 	getPackageAgentsGate,
 	invalidatePackageCache,
@@ -1592,7 +1592,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				messageRef: message,
 			});
 		},
-		new OverridePolicy(bootSettings.requireOverrideApproval, clock),
+		bootSettings.requireOverrideApproval,
 	);
 
 	// Per-session dedup for `scopeWarning` toasts across top-level Agent calls, manager spawns, and scheduled fires.
@@ -5399,18 +5399,9 @@ Write the file using the write tool. Only write the file, nothing else.`;
 
 	pi.registerCommand("agents", {
 		description:
-			"Manage agents (overrides for decisions, propose-tiers to preview or apply-tiers to confirm and save modelTiers)",
+			"Manage agents (audit for decisions, propose-tiers to preview or apply-tiers to confirm and save modelTiers)",
 		handler: async (args, ctx) => {
 			const action = args.trim();
-			if (action === "overrides") {
-				presentInspection(
-					ctx,
-					manager.overrides.decisions().join("\n") || "No override decisions.",
-					"info",
-					"Agent override decisions",
-				);
-				return;
-			}
 			if (action === "propose-tiers" || action === "apply-tiers") {
 				await presentTierProposal(ctx, action === "apply-tiers");
 				return;
@@ -5426,7 +5417,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 				return;
 			}
 			if ((ctx.mode === "print" || ctx.mode === "json") && !ctx.hasUI) {
-				process.stderr.write("usage: /agents roster|audit|propose-tiers|overrides (the menu needs TUI or RPC mode)\n");
+				process.stderr.write("usage: /agents roster|audit|propose-tiers (the menu needs TUI or RPC mode)\n");
 				return;
 			}
 			await showAgentsMenu(ctx);

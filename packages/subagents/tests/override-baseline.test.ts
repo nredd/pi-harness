@@ -222,6 +222,8 @@ it("admits the baseline tier when an unconfigured child launches", async () => {
 	const record = manager.getRecord(child.id)!;
 	expect(record.modelTier).toBeUndefined();
 	// A later confirmation previews the admitted model, not the pre-admission `x`.
+	// The fixture session has no model until we supply the admitted runner selection.
+	Object.assign(record.session!, { model: child.options!.modelSelection.model });
 	record.overrideRequest = { thinking: "low" };
 	const recheck = await manager.overrides.confirmResume(record, { prompt: "again", caller: parentId });
 	expect(recheck).not.toThrow();

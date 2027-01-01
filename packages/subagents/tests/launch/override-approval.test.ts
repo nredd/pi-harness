@@ -89,12 +89,28 @@ describe("awaitable top-level launch", () => {
 		const signal = new AbortController().signal;
 		await launchTopLevel(pi, ctx, "general-purpose", "review it", { ...options, signal, overrideClaim: "forged" });
 		expect(manager.overrides.approve).toHaveBeenCalledExactlyOnceWith(
-			{ caller: "rpc", type: "general-purpose", prompt: "review it", selection: expect.objectContaining({ model }) },
+			{
+				caller: spawned(manager).rpcCaller,
+				type: "general-purpose",
+				prompt: "review it",
+				selection: expect.objectContaining({ model }),
+			},
 			params,
 			signal,
 		);
 		expect(spawned(manager).overrideClaim).toBe(claim);
 		expect(spawned(manager).modelSelection.model).toBe(model);
+	});
+
+	it("binds identical RPC calls separately and ignores forged caller metadata", async () => {
+		const { manager, launchTopLevel } = setup();
+		const options = { thinkingLevel: "low", rpcCaller: "root" };
+		await launchTopLevel(pi, ctx, "general-purpose", "x", options);
+		await launchTopLevel(pi, ctx, "general-purpose", "x", options);
+		const callers = manager.overrides.approve.mock.calls.map(([call]) => call.caller);
+		expect(new Set(callers).size).toBe(2);
+		for (const caller of callers) expect(caller).toMatch(/^rpc\/anonymous\//);
+		expect(manager.spawn.mock.calls.map((args) => args[4].rpcCaller)).toEqual(callers);
 	});
 
 	it("uses the approved values when the caller mutates its options during the question", async () => {

@@ -1,8 +1,11 @@
 /** One root UI decision per explicit dispatch. Never persist the capability or forward it to a child. */
 
+import { createHash } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { AgentRoster } from "./agent-roster.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
-import { type ModelSelection, safeRef, selectionInputs, selectModel } from "./model-selection.ts";
+import { type ModelSelection, selectionInputs, selectModel } from "./model-selection.ts";
+import { THINKING_LEVELS } from "./model-tiers.ts";
 import type { AgentRecord } from "./types.ts";
 
 /** Original input, not the effective configuration or evidence of authorization. */
@@ -28,9 +31,21 @@ export function overrideFields(params: OverrideRequest) {
 	return (["model", "thinking"] as const).filter((field) => params[field]?.trim());
 }
 
-function routeUnchanged(selection: ModelSelection, expected: string): boolean {
+type ResumeRecord = Pick<AgentRecord, "type" | "overrideRequest" | "modelSelection" | "session">;
+
+function routeUnchanged(selection: ModelSelection, { route: expected, live }: Dispatch): boolean {
 	const inputs = selectionInputs(selection);
 	if (!inputs) return false;
+	// A live conversation runs on its existing session, not today's configured default.
+	if (live) {
+		const model = live.session?.model;
+		return (
+			live.modelSelection === selection &&
+			route(selection) === expected &&
+			model?.provider === selection.model?.provider &&
+			model?.id === selection.model?.id
+		);
+	}
 	const fresh = selectModel(inputs);
 	return typeof fresh !== "string" && route(fresh) === expected && route(selection) === expected;
 }
@@ -41,7 +56,41 @@ interface Assignment {
 	selection: ModelSelection;
 }
 
+// Even syntactically valid model IDs, agent names and caller IDs can be bearer tokens.
+function fingerprint(value: string): string {
+	return createHash("sha256").update(value).digest("hex").slice(0, 16);
+}
+
+function auditThinking(value?: string): string | undefined {
+	return value === undefined ? undefined : (THINKING_LEVELS.find((level) => level === value) ?? "[redacted]");
+}
+
+const outcomes = new Set([
+	"approved once",
+	"started",
+	"missing, changed or spent confirmation",
+	"no trusted root UI",
+	"cancelled",
+	"cancelled while waiting",
+	"denied, cancelled or timed out",
+	"missing, spent or stale confirmation",
+	"unverified selection",
+	"unverified effort",
+	"changed dispatch",
+	"stale queued dispatch",
+	"saved route unavailable",
+	"damaged saved request",
+	"no safe parent fallback",
+	"recurring schedule requires configured routing",
+	"a recurring schedule cannot carry a one-off override",
+	"no approval for this scheduled call",
+	"no configured model to replace its override",
+	"scheduled approval spent, changed or lost on restart; recreate older jobs with saved model or thinking values",
+	"this synchronous spawn can't ask for the owner's approval; spawn over `subagents:rpc:spawn` instead",
+]);
+
 interface DecisionTarget {
+	session?: string;
 	caller: string;
 	type: string;
 	selection?: ModelSelection;
@@ -52,6 +101,7 @@ interface Dispatch extends Assignment {
 	session: string;
 	caller: string;
 	route: string;
+	live?: ResumeRecord;
 	signal?: AbortSignal;
 }
 
@@ -62,10 +112,11 @@ export class OverridePolicy {
 	private dialogs = Promise.resolve();
 	private readonly clock: Clock;
 	private claims = new WeakMap<OverrideClaim, Dispatch>();
-	private readonly history: string[] = [];
+	private readonly roster?: AgentRoster;
 
 	readonly enabled: boolean;
-	constructor(enabled = false, clock = realClock) {
+	constructor(enabled = false, clock = realClock, roster?: AgentRoster) {
+		this.roster = roster;
 		this.clock = clock;
 		this.enabled = enabled;
 	}
@@ -73,19 +124,13 @@ export class OverridePolicy {
 	/** A session change invalidates outstanding prompts and delayed claims. */
 	bind(ctx?: ExtensionContext): void {
 		for (const controller of this.pending) controller.abort();
-		this.history.length = 0;
 		this.claims = new WeakMap();
 		this.root = ctx;
 	}
 
-	/** Bounded local audit, without assignments, grants or model objects. */
-	decisions(): readonly string[] {
-		return this.history.slice();
-	}
-
 	/** Record what the session reports after tier admission and effort normalization. */
 	started(
-		record: Pick<AgentRecord, "overrideRequest" | "parentAgentId" | "type" | "modelSelection">,
+		record: Pick<AgentRecord, "overrideRequest" | "parentAgentId" | "type" | "modelSelection" | "rosterRootId">,
 		model: ModelSelection["model"],
 		thinking: string,
 	): void {
@@ -93,7 +138,12 @@ export class OverridePolicy {
 			this.record(
 				record.overrideRequest,
 				"started",
-				{ caller: record.parentAgentId ?? "root", type: record.type, selection: record.modelSelection },
+				{
+					caller: record.parentAgentId ?? "root",
+					type: record.type,
+					selection: record.modelSelection,
+					session: record.rosterRootId,
+				},
 				model,
 				thinking,
 			);
@@ -102,28 +152,33 @@ export class OverridePolicy {
 	private record(
 		request: OverrideRequest,
 		outcome: string,
-		{ caller, type, selection }: DecisionTarget,
+		{ caller, type, selection, session = this.root?.sessionManager?.getSessionId?.() }: DecisionTarget,
 		selected = selection?.model,
 		thinking?: string,
 	) {
-		this.history.push(
-			JSON.stringify({
-				caller: safeRef(caller),
-				target: safeRef(type),
-				source: selection?.source,
-				model: request.model && safeRef(request.model),
-				thinking: request.thinking && safeRef(request.thinking),
-				effective: safeRef(selected && `${selected.provider}/${selected.id}`),
-				effectiveThinking: thinking && safeRef(thinking),
-				outcome,
-			}),
-		);
-		if (this.history.length > 64) this.history.shift();
+		if (!this.roster) return;
+		const identity = ["root", "registry", "schedule", "unknown"].includes(caller)
+			? caller
+			: `${caller.startsWith("rpc/") ? "rpc" : "agent"}/${fingerprint(caller)}`;
+		const run = this.roster.runOf(caller);
+		const source = selection?.source;
+		this.roster.overrideDecision(session, identity, run ? fingerprint(run) : identity, {
+			target: fingerprint(type),
+			source:
+				source && ["param", "agentModels:type", "agentModels:*", "definition", "parent"].includes(source)
+					? source
+					: undefined,
+			model: request.model === undefined ? undefined : fingerprint(request.model),
+			thinking: auditThinking(request.thinking),
+			effective: selected ? fingerprint(`${selected.provider}/${selected.id}`) : "session default",
+			effectiveThinking: auditThinking(thinking),
+			outcome: outcomes.has(outcome) ? outcome : "[redacted]",
+		});
 	}
 
 	/** Record fixed refusal reasons only, never an assignment, arbitrary exception or credential. */
-	refuse(request: OverrideRequest, reason: string, { caller, type, selection }: DecisionTarget): Error {
-		this.record(request, reason, { caller, type, selection });
+	refuse(request: OverrideRequest, reason: string, target: DecisionTarget): Error {
+		this.record(request, reason, target);
 		const fields = overrideFields(request).join(" and ") || "model or thinking";
 		return new Error(
 			`Agent ${fields} override refused: ${reason}. Request fresh owner confirmation or start a new agent without model or thinking if normal routing is allowed. Otherwise keep the slot PENDING.`,
@@ -154,6 +209,7 @@ export class OverridePolicy {
 		params: OverrideRequest,
 		signal?: AbortSignal,
 		action: "launch" | "resume" | "reopen" = "launch",
+		live?: ResumeRecord,
 	): Promise<OverrideClaim | undefined> {
 		const fields = overrideFields(params);
 		if (!this.enabled || !fields.length) return undefined;
@@ -162,7 +218,8 @@ export class OverridePolicy {
 			thinking: fields.includes("thinking") ? params.thinking : undefined,
 		});
 		const root = this.root;
-		const deny = (reason: string) => this.refuse(request, reason, { caller, type, selection });
+		const session = root?.sessionManager?.getSessionId?.();
+		const deny = (reason: string) => this.refuse(request, reason, { caller, type, selection, session });
 		if (!root?.hasUI) throw deny("no trusted root UI");
 		if (signal?.aborted) throw deny("cancelled");
 		const dispatch = {
@@ -173,6 +230,7 @@ export class OverridePolicy {
 			prompt,
 			selection,
 			route: route(selection),
+			live,
 			signal,
 		};
 		const controller = new AbortController();
@@ -220,7 +278,7 @@ export class OverridePolicy {
 			const claim = Object.freeze({ request });
 			this.claims.set(claim, dispatch);
 			this.validate(claim, { type, prompt, selection });
-			this.record(request, "approved once", { caller, type, selection });
+			this.record(request, "approved once", { caller, type, selection, session: dispatch.session });
 			return claim;
 		} finally {
 			timer?.cancel();
@@ -240,10 +298,11 @@ export class OverridePolicy {
 			dispatch.signal?.aborted ||
 			dispatch.type !== type ||
 			dispatch.prompt !== prompt ||
-			!routeUnchanged(selection, dispatch.route)
+			!routeUnchanged(selection, dispatch)
 		) {
 			throw this.refuse(claim.request, "missing, spent or stale confirmation", {
 				caller: dispatch?.caller ?? "unknown",
+				session: dispatch?.session ?? "",
 				type,
 				selection,
 			});
@@ -298,16 +357,21 @@ export class OverridePolicy {
 		this.claims.delete(claim);
 		if (
 			(claim.request.thinking !== undefined && claim.request.thinking !== thinking) ||
-			(parent ?? "root") !== (dispatch.caller === "rpc" ? "root" : dispatch.caller)
+			(parent ?? "root") !== dispatch.caller
 		)
 			throw this.refuse(claim.request, "changed dispatch", { caller: dispatch.caller, type, selection });
 		return () => {
 			if (
 				dispatch.root !== this.root ||
 				dispatch.session !== dispatch.root.sessionManager.getSessionId() ||
-				!routeUnchanged(selection, dispatch.route)
+				!routeUnchanged(selection, dispatch)
 			)
-				throw this.refuse(claim.request, "stale queued dispatch", { caller: dispatch.caller, type, selection });
+				throw this.refuse(claim.request, "stale queued dispatch", {
+					caller: dispatch.caller,
+					type,
+					selection,
+					session: dispatch.session,
+				});
 		};
 	}
 
@@ -316,7 +380,7 @@ export class OverridePolicy {
 	 * and returns the recheck a delayed start must run first.
 	 */
 	async confirmResume(
-		record: Pick<AgentRecord, "type" | "overrideRequest" | "modelSelection">,
+		record: ResumeRecord,
 		{ prompt, caller }: { prompt: string; caller: string },
 		signal?: AbortSignal,
 		action: "resume" | "reopen" = "resume",
@@ -329,6 +393,7 @@ export class OverridePolicy {
 			record.overrideRequest,
 			signal,
 			action,
+			action === "resume" && record.session ? record : undefined,
 		);
 		if (!claim) throw this.refuse(record.overrideRequest, "damaged saved request", { caller, type: record.type });
 		return this.consume(claim, {

@@ -707,10 +707,10 @@ export class SubagentScheduler {
 		const manager = this.manager;
 		const scheduled = this.scheduled.get(id);
 		if (!store || !pi || !ctx || !manager || !scheduled) return false;
-		const job = store.get(id);
-		if (!job?.enabled) return false;
-		if (this.pastDeadline(job)) {
-			this.expireJob(job);
+		const cached = store.get(id);
+		if (!cached?.enabled) return false;
+		if (this.pastDeadline(cached)) {
+			this.expireJob(cached);
 			return false;
 		}
 
@@ -720,68 +720,61 @@ export class SubagentScheduler {
 		const now = this.clock.now();
 		const claimId = liveRuns().get(runKey(store, id))?.claimId ?? nanoid();
 		const recoverPark = revalidate !== undefined && !this.hasLiveRun(store, id);
-		const claim = store.claim(id, { pid: process.pid, leaseUntil: now + LEASE_MS, claimId }, now, slot, recoverPark);
+		const owner = { pid: process.pid, leaseUntil: now + LEASE_MS, claimId };
+		let selection: ModelSelection | undefined;
+		let error = "";
+		const claim = store.claim(id, owner, now, slot, recoverPark, (job) => {
+			try {
+				selection = this.selectForFire(ctx, job);
+				return true;
+			} catch (err) {
+				error = err instanceof Error ? err.message : String(err);
+				return false;
+			}
+		});
 		if (!claim) return false;
-		const token = holdFire(store, this.clock, id, claimId);
 
 		// A fire that overlaps a pending admission inherits its prior status.
 		const previous = this.pendingRuns.get(id);
 		const prior = previous ? previous.prior : claim.prior;
 		this.pendingRuns.delete(id);
 
-		// Anything that throws while resolving the request must free the claim, or the
-		// job stays "running" with a lease renewed forever. Only this pre-handoff part is
-		// covered: once admission or a spawn is under way they settle the claim themselves.
-		let selection: ModelSelection | undefined;
-		try {
-			selection = this.selectForFire(store, ctx, job, token);
-		} catch (err) {
-			this.endFire(store, id, token, { lastRun: new Date(this.clock.now()).toISOString(), lastStatus: "error" });
-			this.emit({ type: "error", jobId: id, error: err instanceof Error ? err.message : String(err) });
+		if (!selection) {
+			this.parkBudgets.delete(id);
+			this.claims.delete(id);
+			this.emit({ type: "error", jobId: id, error });
 			return true;
 		}
-		if (!selection) return true;
+		const token = holdFire(store, this.clock, id, claimId);
 		this.dispatchFire(
 			{ store, pi, ctx, manager },
-			{ id, job, scheduled, token, claimId, prior, selection, revalidate },
+			{ id, job: claim.job, scheduled, token, claimId, prior, selection, revalidate },
 		);
 		return true;
 	}
 
 	/**
-	 * Resolve the original request at fire time, using the same type and model
-	 * policy as a manual dispatch. Never drop a failed explicit override. Returns
-	 * undefined (after persisting the error) when it cannot be resolved.
+	 * Resolve and validate the locked assignment before recording a running claim.
+	 * Throws on an invalid route or stale approval.
 	 */
-	private selectForFire(
-		store: ScheduleStore,
-		ctx: ExtensionContext,
-		job: ScheduledSubagent,
-		token: string,
-	): ModelSelection | undefined {
+	private selectForFire(ctx: ExtensionContext, job: ScheduledSubagent): ModelSelection {
 		const dispatch = resolveSpawnType(job.subagent_type);
-		const config = dispatch.ok ? getAgentConfig(dispatch.type) : undefined;
+		if (!dispatch.ok) throw new Error(dispatch.message);
+		const config = getAgentConfig(dispatch.type);
 		const inputs = this.launchInputs(job);
-		const selection = dispatch.ok
-			? selectModel({
-					homeDir: this.options.homeDir,
-					agentType: dispatch.type,
-					...definitionInputs(config),
-					paramModel: inputs.model,
-					parentModel: ctx.model,
-					registry: ctx.modelRegistry,
-					cwd: ctx.cwd,
-				})
-			: dispatch.message;
-		if (typeof selection === "string") {
-			this.endFire(store, job.id, token, { lastRun: new Date(this.clock.now()).toISOString(), lastStatus: "error" });
-			this.emit({ type: "error", jobId: job.id, error: selection });
-			return undefined;
-		}
-		// `dispatch.ok` held, or `selection` would be its message. Throws on a stale approval, before admission.
+		const selection = selectModel({
+			homeDir: this.options.homeDir,
+			agentType: dispatch.type,
+			...definitionInputs(config),
+			paramModel: inputs.model,
+			parentModel: ctx.model,
+			registry: ctx.modelRegistry,
+			cwd: ctx.cwd,
+		});
+		if (typeof selection === "string") throw new Error(selection);
 		if (inputs.claim)
 			this.requireManager().overrides.validate(inputs.claim, {
-				type: (dispatch as { type: string }).type,
+				type: dispatch.type,
 				prompt: job.prompt,
 				selection,
 			});

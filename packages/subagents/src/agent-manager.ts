@@ -482,6 +482,8 @@ interface SpawnArgs {
 
 interface SpawnOptions {
 	overrideClaim?: OverrideClaim;
+	/** Per-invocation identity assigned at the RPC boundary. Never supplied by the client. */
+	rpcCaller?: string;
 	recheckOverride?: () => void;
 	/** The Agent tool call launching this run, set with the record so a refused launch never names it. */
 	toolCallId?: string;
@@ -810,11 +812,11 @@ export class AgentManager {
 		onReaped?: OnAgentReaped,
 		onRunJournal?: (record: AgentRecord) => void,
 		onMessage?: OnAgentMessage,
-		overrides = new OverridePolicy(),
+		requireOverrideApproval = false,
 	) {
 		this.clock = clock;
 		this.homeDir = homeDir;
-		this.overrides = overrides;
+		this.overrides = new OverridePolicy(requireOverrideApproval, clock, this.roster);
 
 		this.onComplete = onComplete;
 		this.onStart = onStart;
@@ -973,7 +975,7 @@ export class AgentManager {
 			prompt,
 			selection,
 			thinking: options.thinkingLevel,
-			parent: options.parentAgentId,
+			parent: options.parentAgentId ?? options.rpcCaller,
 		});
 		// Reopens have already spent their confirmation.
 		const recheckOverride = recheck ?? options.recheckOverride;

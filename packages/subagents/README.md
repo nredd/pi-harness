@@ -611,7 +611,13 @@ adding another model tool schema. `/agents audit` inspects the retained audit su
 Interactive inspection opens in the transient inspector when available and otherwise opens in Pi's editor. Headless inspection writes no session entry and reaches no model context: print and JSON modes write the plain report text to stderr, and RPC mode sends a `notify` request.
 
 Each successful roster read appends `{version, sequence, kind, caller, run, time, data: {count}}`
-to a manager-owned, root-keyed in-memory log (`kind: "roster.read"`, `version: 1`). Only the
+to a manager-owned, root-keyed in-memory log (`kind: "roster.read"`, `version: 1`).
+Override approvals, starts and refusals share that sequence as `override.decision`.
+They record the selection source, requested and effective effort and model when known,
+and the outcome or refusal reason. Model references, targets and dynamic caller/run IDs
+are short fingerprints for comparison, not raw inputs. Unknown effort values are redacted.
+No assignments or grants are saved. Missing root identity or exhausted root capacity
+skips the decision record without affecting authorization. Only the
 latest 128 immutable-by-copy events per root are retained; old entries are evicted, never edited.
 The store accepts at most 32 roots, then refuses new roots explicitly; existing roots remain
 readable. Reading the audit store neither appends audit entries nor emits events. The log has no timers,
@@ -805,7 +811,7 @@ Stop a running or queued background agent, like Claude Code's `TaskStop` (render
 | Command | Description |
 |---------|-------------|
 | `/agents` | Interactive agent management menu — agent types, running agents, scheduled jobs, settings |
-| `/agents overrides` | Inspect recent override decisions in this activation |
+| `/agents audit` | Inspect recent roster reads and override decisions for this root |
 | `/agents propose-tiers` | Preview exact [model tier](#model-tiers) bindings from registered router profiles; never writes settings |
 | `/agents apply-tiers` | Review and confirm saving proposed [model tier](#model-tiers) bindings to global settings |
 
@@ -1121,7 +1127,7 @@ When on, each subagent spawn's effective model is validated against pi's own `en
 
 ## Override approval
 
-`/agents overrides` shows the last 64 decisions in this activation, including refusals. It does not save prompts or approvals. Parallel overrides get separate dialogs, one at a time. Ordinary launches do not wait for a dialog.
+See [roster and audit delivery](#roster-and-audit-delivery) for `/agents audit`. Parallel overrides get separate dialogs, one at a time. Ordinary launches do not wait for a dialog.
 
 `requireOverrideApproval: true` keeps a one-off `model` or `thinking` choice to the call you approve. It is off when absent. It is read from the global `subagents.json` or the `subagents` section of `enterprise.local.json` only: a project `.pi/subagents.json` value is ignored with a warning, and child options can't relax it. A trusted value that isn't a boolean counts as `true`. Restart Pi after changing it.
 
@@ -1315,6 +1321,8 @@ pi.events.emit("subagents:rpc:spawn", {
 ```
 
 `options` is the manager's spawn-option object, not the `Agent` tool's parameter schema — the background flag is `isBackground`, and the tool's snake_case `run_in_background` is forwarded verbatim and ignored. Every RPC spawn returns its id immediately and runs detached either way; `isBackground: true` is what makes the agent occupy one of the `maxConcurrent` slots (and queue behind them when they are full). It does not affect `subagents:created`, which is never emitted for an RPC spawn at all — the first event you see for one is normally `subagents:started`; an agent stopped while still queued emits only `subagents:failed` (see [here](#driving-subagents-from-another-extension)). Leaving it unset starts the agent immediately regardless of that limit, though not of the [process budget](#process-budget) when it is on. `maxConcurrentForeground` never applies here whatever `isBackground` says: it bounds only spawns a caller is blocking on inline, and every RPC spawn is detached. A top-level RPC spawn renders in the widget and FleetView while it runs, with the same live tool activity and turn counter an `Agent`-tool spawn gets — only an explicit `isBackground: false` is dropped by the widget's default `background` mode, the way a foreground `Agent` call is. Nested spawns stay hidden from both.
+
+The event bus does not authenticate the sending extension. The confirmation labels each RPC invocation `rpc/anonymous/<id>`. This distinguishes calls, not extensions. Caller-supplied names and request IDs cannot establish identity or reuse an approval. Deny any call you cannot identify.
 
 `options.model` accepts either a `Model` object (e.g. `ctx.model`) or a `"provider/modelId"` string — strings are validated against `ctx.modelRegistry` at the RPC boundary and selected by the shared spawn path, which records the original input and source. Cross-extension callers can forward serializable values without losing auth context. Resolution is fuzzy, so a bare `"sonnet"` can land on a provider you never named: with [Model Scope](#model-scope) on, an override that resolves outside `enabledModels` is refused with an error envelope listing the allowed models, exactly as a caller-supplied `Agent({ model })` is. `null` means unset — the agent inherits, same as omitting the field.
 
@@ -1806,7 +1814,7 @@ Start with the [channel examples](#cross-extension-rpc) and [event table](#event
 | `reclaim` | Bypasses handle allocation, so a forged value would duplicate a live agent's name and make `@handle` ambiguous |
 | `previousId` | Names the evicted agent a reopen continues, so a forged value would make lifecycle events claim another agent's id |
 | `blocking` | Every spawn through here is detached. A forged `blocking` would charge it to the foreground pool and defer it behind a queue whose gate nobody is holding |
-| `overrideClaim`, `recheckOverride`, `restoreConfiguredRoute` | Internal approval, revalidation and saved-session effort controls |
+| `overrideClaim`, `recheckOverride`, `rpcCaller`, `restoreConfiguredRoute` | Internal approval, revalidation, RPC identity and saved-session routing controls |
 | `modelSelection`, `modelFallback`, `modelTier`, `previousModelTier` | Internal resolution outcomes. A caller cannot forge a different selection, bypass scope validation, or invent a fallback disclosure |
 
 **Silently overwritten** — `onToolActivity`, `onTextDelta`, `onTurnEnd`, `onSessionCreated` and `onAssistantUsage` are replaced by the activity tracker's own (`spawnResolved`, `src/launch/top-level.ts`). Every programmatic spawn passes through one funnel so none can supply half-wired callbacks; a half-wired tracker renders worse than none, which is the bug behind a row that reads `thinking…` for an agent's whole life ([#181](https://github.com/tintinweb/pi-subagents/pull/181)).

@@ -219,6 +219,17 @@ describe("run claims", () => {
 		expect(store.claim("j", owner, until - 1, { at: until, schedule: "1m" })?.job.lastStatus).toBe("running");
 	});
 
+	it("records a refused slot without replacing an overlapping run's lease", () => {
+		const dir = makeTestTempDir("claim-", onTestFinished);
+		const store = new ScheduleStore(join(dir, "s.json"));
+		const live = { pid: process.pid, leaseUntil: 100, claimId: "same-run" };
+		store.add({ ...base, lastStatus: "running", runOwner: live });
+		const slot = { at: 2, schedule: "1m" };
+		store.claim("j", { ...live, leaseUntil: 200 }, 2, slot, false, () => false);
+		expect(store.get("j")).toMatchObject({ lastStatus: "error", lastSlot: 2, runOwner: live });
+		expect(store.claim("j", live, 2, slot)).toBeUndefined();
+	});
+
 	it("renews only the caller's own lease and matching claimId", () => {
 		const dir = makeTestTempDir("claim-", onTestFinished);
 		const store = new ScheduleStore(join(dir, "s.json"));

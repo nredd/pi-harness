@@ -39,7 +39,7 @@ function setup(enabled = true, file = "schedules.json", clock = new FakeClock())
 	const validate = vi.fn();
 	const defer = vi.fn((value: OverrideClaim) => value);
 	const refuse = vi.fn((_params: unknown, reason: string) => new Error(`override refused: ${reason}`));
-	const overrides = { enabled, validate, defer, refuse };
+	const overrides = { enabled, validate, defer, refuse, admit: vi.fn().mockResolvedValue({ next: claim }) };
 	const manager = {
 		spawn,
 		overrides,
@@ -174,13 +174,57 @@ describe("scheduled override approval", () => {
 		expect(second.spawn).toHaveBeenCalledOnce();
 	});
 
-	it("reports a stale approval from the policy without starting", async () => {
-		const { scheduler, clock, spawn, validate, errors } = setup();
+	it("refuses an on-disk reassignment before probing admission for a parked override", async () => {
+		const { scheduler, clock, spawn, validate, errors, path, overrides } = setup();
+		const { id } = scheduler.addJob(job({ ...explicit, quotaParked: true }), undefined, claim);
+		new ScheduleStore(path).update(id, { prompt: "other work" });
+		await clock.advance(60_000);
+		expect(overrides.admit).not.toHaveBeenCalled();
+		expect(validate).not.toHaveBeenCalled();
+		expect(spawn).not.toHaveBeenCalled();
+		expect(errors()).toEqual([expect.stringContaining("override refused")]);
+	});
+
+	it("does not revive the cached assignment when the store disappears", async () => {
+		const { scheduler, clock, spawn, validate, path } = setup();
+		const { id } = scheduler.addJob(job(explicit), undefined, claim);
+		const writer = new ScheduleStore(path);
+		writer.remove(id);
+		writer.deleteFileIfEmpty();
+		await clock.advance(60_000);
+		expect(validate).not.toHaveBeenCalled();
+		expect(spawn).not.toHaveBeenCalled();
+	});
+
+	it("dispatches the fresh assignment for an ordinary job edited on disk", async () => {
+		const { scheduler, clock, spawn, path } = setup();
+		const { id } = scheduler.addJob(job());
+		new ScheduleStore(path).update(id, { prompt: "other work" });
+		await clock.advance(60_000);
+		expect(spawn.mock.calls[0]?.[3]).toBe("other work");
+	});
+
+	it("records a missing route as an error instead of starting on a fallback", async () => {
+		const { scheduler, clock, spawn, errors, stored } = setup(false);
+		const { id } = scheduler.addJob(job({ model: "absent/missing" }));
+		await clock.advance(60_000);
+		expect(spawn).not.toHaveBeenCalled();
+		expect(errors()).toEqual([expect.stringContaining("absent/missing")]);
+		expect(stored(id)).toMatchObject({ enabled: false, lastStatus: "error" });
+	});
+
+	it("reports a stale approval without ever persisting a running claim", async () => {
+		const { scheduler, clock, spawn, validate, errors, stored } = setup();
+		const { id } = scheduler.addJob(job(explicit), undefined, claim);
+		const before = stored(id);
+		let during: ScheduledSubagent | undefined;
 		validate.mockImplementation(() => {
+			during = stored(id);
 			throw new Error("stale approval");
 		});
-		scheduler.addJob(job(explicit), undefined, claim);
 		await clock.advance(60_000);
+		expect(during).toEqual(before);
+		expect(stored(id)).toMatchObject({ enabled: false, lastStatus: "error" });
 		expect(spawn).not.toHaveBeenCalled();
 		expect(errors()).toEqual(["stale approval"]);
 	});

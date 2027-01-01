@@ -91,7 +91,9 @@ describe("scheduled override at the launch seam", () => {
 		const result = await stack.schedule({ thinking: "max", schedule: "5m" });
 		expect(result.content[0].text).toMatch(/override refused.*recurring/s);
 		expect(stack.scheduler.list()).toEqual([]);
-		expect(stack.manager.overrides.decisions().at(-1)).toContain("recurring");
+		expect(stack.manager.roster.audit(stack.context.sessionManager.getSessionId()).at(-1)?.data).toMatchObject({
+			outcome: expect.stringContaining("recurring"),
+		});
 	});
 
 	it.each(["cleared", "lost"])("refuses a %s approval at fire and records it", async (kind) => {
@@ -112,7 +114,9 @@ describe("scheduled override at the launch seam", () => {
 		stack.clock.advance(1000);
 		await vi.waitFor(() => expect(stack.scheduleErrors()).toHaveLength(1));
 		expect(stack.scheduleErrors()[0]).toContain("override refused");
-		expect(stack.manager.overrides.decisions().at(-1)).toContain("lost on restart");
+		expect(stack.manager.roster.audit(stack.context.sessionManager.getSessionId()).at(-1)?.data).toMatchObject({
+			outcome: expect.stringContaining("lost on restart"),
+		});
 		expect(stack.launched()).toEqual([]);
 	});
 });

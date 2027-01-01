@@ -132,10 +132,11 @@ export class ScheduleStore {
 
 	/** Load from disk into the in-memory cache. Silent on parse errors. */
 	private load(): void {
+		// A removed or unreadable file must not leave a cached assignment eligible to fire.
+		this.jobs.clear();
 		if (!existsSync(this.filePath)) return;
 		try {
 			const data: ScheduleStoreData = JSON.parse(readFileSync(this.filePath, "utf-8"));
-			this.jobs.clear();
 			for (const j of data.jobs ?? []) this.jobs.set(j.id, j);
 		} catch {
 			/* corrupt — start fresh, next save rewrites */
@@ -210,7 +211,8 @@ export class ScheduleStore {
 	 * later than the last claimed one (or reclaiming the same slot of a quota-parked
 	 * job left `"running"` by a dead/lapsed owner when `recoverPark` is true), and not
 	 * held by another live process, then write `lastStatus: "running"`, the owner and
-	 * `lastSlot` in the same write.
+	 * `lastSlot` in the same write. A synchronous `check` sees the locked job before
+	 * that write. On refusal, record the failed slot directly, never a running lease.
 	 * Returns the job (with the status it replaced as `prior`), or undefined when the fire is lost.
 	 */
 	claim(
@@ -219,6 +221,7 @@ export class ScheduleStore {
 		now: number,
 		slot: FireSlot,
 		recoverPark = false,
+		check?: (job: ScheduledSubagent) => boolean,
 	): { job: ScheduledSubagent; prior: ScheduledSubagent["lastStatus"] } | undefined {
 		return this.withLock(() => {
 			const job = this.jobs.get(id);
@@ -236,7 +239,16 @@ export class ScheduleStore {
 				if (!recovered) return undefined;
 			}
 			if (job.lastStatus === "running" && foreignOwnerLive(job.runOwner, now)) return undefined;
-			const claimed: ScheduledSubagent = { ...job, lastStatus: "running", runOwner: owner, lastSlot: slot.at };
+			const claimed: ScheduledSubagent =
+				check && !check(job)
+					? {
+							...job,
+							lastStatus: "error",
+							lastRun: new Date(now).toISOString(),
+							lastSlot: slot.at,
+							runOwner: job.runOwner?.claimId === owner.claimId ? job.runOwner : undefined,
+						}
+					: { ...job, lastStatus: "running", runOwner: owner, lastSlot: slot.at };
 			this.jobs.set(id, claimed);
 			return { job: claimed, prior: recovered ? undefined : job.lastStatus };
 		});

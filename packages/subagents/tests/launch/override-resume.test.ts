@@ -1,6 +1,7 @@
 /** A completed overridden run never resumes, reopens or restarts on its spent confirmation (#2120). */
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { setAgentModels } from "../../src/model-resolver.ts";
 import * as modelSelection from "../../src/model-selection.ts";
 import { bootLaunchStack, expectHeld, heldTool, warmLaunchStack } from "../fixtures/launch-stack.ts";
 
@@ -54,6 +55,42 @@ describe("live resume", () => {
 		gate.release();
 		expect((await resumed).isError).not.toBe(true);
 		expect(stack.select).toHaveBeenCalledOnce();
+	});
+
+	it("keeps the live model after a default change but refuses a retargeted session", async () => {
+		const stack = await finished();
+		const { record } = stack;
+		const original = { provider: "test", id: "original", name: "original" };
+		const replacement = { provider: "test", id: "replacement", name: "replacement" };
+		setAgentModels({ [record.type]: "test/original" });
+		try {
+			const selection = modelSelection.selectModel({
+				agentType: record.type,
+				cwd: stack.context.cwd,
+				parentModel: undefined,
+				registry: {
+					find: (_provider: string, id: string) => (id === "original" ? original : replacement),
+					getAll: () => [original, replacement],
+				},
+			});
+			if (typeof selection === "string") throw new Error(selection);
+			record.modelSelection = selection;
+			Object.assign(record.session!, { model: original });
+			setAgentModels({ [record.type]: "test/replacement" });
+			stack.answer("Approve once");
+			const gate = stack.holdAt(heldTool);
+			await resume(stack, true);
+			expect(await expectHeld(gate)).toBe(stack.id);
+			expect(stack.select.mock.calls[0]![0]).toContain("test/original");
+			gate.release();
+			await record.promise;
+
+			Object.assign(record.session!, { model: replacement });
+			await expect(resume(stack, true)).rejects.toThrow(/override refused/);
+			expect(stack.starts()).toBe(2);
+		} finally {
+			setAgentModels(undefined);
+		}
 	});
 
 	it("asks again when steer_subagent or a mention continues it", async () => {
@@ -146,7 +183,9 @@ describe("evicted reopen", () => {
 		stack.record.overrideRequest = { model: "test/one-off" };
 		stack.evict();
 		expect((await resume(stack, true)).content[0].text).toContain("no configured model");
-		expect(stack.manager.overrides.decisions().at(-1)).toContain("no configured model");
+		expect(stack.manager.roster.audit(stack.context.sessionManager.getSessionId()).at(-1)?.data).toMatchObject({
+			outcome: expect.stringContaining("no configured model"),
+		});
 		expect(stack.select).not.toHaveBeenCalled();
 		expect(stack.starts()).toBe(1);
 	});

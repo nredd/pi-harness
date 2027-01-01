@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { nanoid } from "nanoid";
 import type { AgentManager, EvictedNote } from "../agent-manager.ts";
 import { normalizeMaxTurns, resolveEffectiveMaxTurns, resolveRunTurnCap } from "../agent-runner.ts";
 import { getAgentConfig, getConfig, resolveSpawnType } from "../agent-types.ts";
@@ -213,6 +214,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		delete safeOptions.modelTier;
 		// Approval authority comes only from `manager.overrides`, never from a caller.
 		delete safeOptions.overrideClaim;
+		delete safeOptions.rpcCaller;
 		delete safeOptions.recheckOverride;
 		// Only a confirmed reopen may replace the effort its session file records.
 		delete safeOptions.restoreConfiguredRoute;
@@ -269,13 +271,16 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 				cwd: ctxRef.cwd,
 			});
 			if (typeof selection === "string") throw new Error(selection);
+			// The event bus supplies data, not an authenticated extension identity. Bind
+			// this invocation, never a caller-supplied name or reusable requestId.
+			const rpcCaller = `rpc/anonymous/${nanoid()}`;
 			const overrideClaim = await manager.overrides.approve(
-				{ caller: "rpc", type: resolvedType, prompt, selection },
+				{ caller: rpcCaller, type: resolvedType, prompt, selection },
 				params,
 				safeOptions.signal,
 			);
 			notifyScopeWarning(ctxRef, selection.scopeWarning, manager.warnedScopeMessages);
-			safeOptions = { ...safeOptions, modelSelection: selection, overrideClaim };
+			safeOptions = { ...safeOptions, modelSelection: selection, overrideClaim, rpcCaller };
 		}
 		const id = spawnResolved(piRef, ctxRef, resolvedType, prompt, safeOptions);
 		// Same tick as the spawn: a failed start takes its startup entry with it.

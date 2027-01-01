@@ -78,10 +78,10 @@ it.each([
 
 it("shows local decisions without the assignment and refuses recurring overrides before prompting", async () => {
 	const stack = await protectedStack();
-	const inspect = () => stack.commands.get("agents").handler("overrides", stack.context);
+	const inspect = () => stack.commands.get("agents").handler("audit", stack.context);
 	const editor = vi.mocked(stack.context.ui.editor);
 	await inspect();
-	expect(editor.mock.calls.at(-1)?.[1]).toContain("No override decisions");
+	expect(editor.mock.calls.at(-1)?.[1]).toContain('"events":[]');
 	const result = await stack.agent({ schedule: "5m", thinking: "max", prompt: "secret assignment" });
 	expect(result.content[0].text).toContain("recurring schedule");
 	expect(stack.select).not.toHaveBeenCalled();
@@ -156,7 +156,7 @@ it.each([undefined, "@unmapped"])(
 		if (typeof selection === "string") throw new Error(selection);
 		select.mockResolvedValue("Approve once");
 		const overrideClaim = await manager.overrides.approve(
-			{ caller: "rpc", type, prompt: "go", selection },
+			{ caller: "root", type, prompt: "go", selection },
 			{ model: "test/one" },
 		);
 		const id = manager.spawn(pi, context, type, "go", {

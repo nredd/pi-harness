@@ -2,6 +2,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { expect, it, vi } from "vitest";
+import { AgentRoster, AUDIT_LIMIT } from "../src/agent-roster.ts";
 import { type ModelSelection, selectModel } from "../src/model-selection.ts";
 import { OverridePolicy } from "../src/override-policy.ts";
 
@@ -29,7 +30,8 @@ const call = [
 ] as const;
 
 it("treats a design critic like any other call, binds the route and never logs assignments", async () => {
-	const policy = new OverridePolicy(true);
+	const roster = new AgentRoster(() => []);
+	const policy = new OverridePolicy(true, undefined, roster);
 	const select = vi.fn(async () => "Approve once");
 	const ctx = root(select);
 	policy.bind(ctx);
@@ -39,10 +41,10 @@ it("treats a design critic like any other call, binds the route and never logs a
 		["Deny", "Approve once"],
 		expect.anything(),
 	);
-	expect(policy.decisions().join()).not.toContain("private assignment");
-	expect(policy.decisions().join()).toContain("approved once");
+	expect(JSON.stringify(roster.audit("session"))).not.toContain("private assignment");
+	expect(roster.audit("session")[0]?.data).toMatchObject({ outcome: "approved once" });
 	policy.started({ type: call[0].type, overrideRequest: request, modelSelection: selected }, undefined, "low");
-	expect(JSON.parse(policy.decisions().at(-1)!)).toMatchObject({
+	expect(roster.audit("session").at(-1)?.data).toMatchObject({
 		thinking: "off",
 		effectiveThinking: "low",
 		outcome: "started",
@@ -67,35 +69,85 @@ it("treats a design critic like any other call, binds the route and never logs a
 	expect(() => policy.validate(second, call[0])).toThrow(/stale/);
 });
 
-it("logs only requested and known override fields", async () => {
-	const policy = new OverridePolicy(true);
-	policy.bind(root());
+it("shares the roster sequence, isolates roots and fingerprints requested and effective references", async () => {
+	const roster = new AgentRoster(() => []);
+	const policy = new OverridePolicy(true, undefined, roster);
+	const ctx = root();
+	policy.bind(ctx);
+	roster.parent("session");
 	await policy.approve(call[0], { thinking: "off" });
-	expect(JSON.parse(policy.decisions().at(-1)!)).toEqual({
+	const first = roster.audit("session").at(-1)!;
+	expect(first).toMatchObject({
+		kind: "override.decision",
+		sequence: 2,
 		caller: "root",
-		target: "review-coherence",
-		source: selected.source,
-		thinking: "off",
-		effective: "test/explicit",
-		outcome: "approved once",
+		run: "root",
+		data: {
+			source: selected.source,
+			thinking: "off",
+			effective: expect.stringMatching(/^[a-f0-9]{16}$/),
+			outcome: "approved once",
+		},
 	});
+	expect(first.data).not.toHaveProperty("model", expect.any(String));
 	await policy.approve(call[0], { model: request.model });
-	expect(JSON.parse(policy.decisions().at(-1)!)).toEqual({
-		caller: "root",
-		target: "review-coherence",
-		source: selected.source,
-		model: "test/explicit",
-		effective: "test/explicit",
-		outcome: "approved once",
-	});
+	const second = roster.audit("session").at(-1)!;
+	expect(second.data).toMatchObject({ model: expect.any(String), thinking: undefined });
+	if (first.kind !== "override.decision") throw new Error("missing decision");
+	expect(second.data).toMatchObject({ model: first.data.effective });
 	policy.started({ type: call[0].type, overrideRequest: request, modelSelection: undefined }, undefined, "low");
-	expect(JSON.parse(policy.decisions().at(-1)!)).toMatchObject({
-		model: "test/explicit",
+	expect(roster.audit("session").at(-1)?.data).toMatchObject({
 		thinking: "off",
 		effective: "session default",
 		effectiveThinking: "low",
 		outcome: "started",
 	});
+	ctx.sessionManager.getSessionId = () => "fork";
+	policy.bind(ctx);
+	expect(roster.audit("fork")).toEqual([]);
+	expect(roster.audit("session")).toHaveLength(4);
+});
+
+it("keeps cancelled dialogs in their original root and skips unavailable audit roots", async () => {
+	const roster = new AgentRoster(() => []);
+	const policy = new OverridePolicy(true, undefined, roster);
+	const ctx = root();
+	policy.bind(ctx);
+	const waiting = policy.approve(...call);
+	ctx.sessionManager.getSessionId = () => "replacement";
+	policy.bind(ctx);
+	await expect(waiting).rejects.toThrow(/cancelled/);
+	expect(roster.audit("replacement")).toEqual([]);
+	expect(roster.audit("session")[0]?.data).toMatchObject({ outcome: "cancelled while waiting" });
+	for (let i = 0; i < 31; i++) roster.parent(`occupied-${i}`);
+	for (const session of ["replacement", "x".repeat(129), ""]) {
+		ctx.sessionManager.getSessionId = () => session;
+		expect(await policy.approve(...call)).toBeDefined();
+		expect(roster.audit(session)).toEqual([]);
+	}
+});
+
+it("never stores arbitrary tokens, even valid-looking identifiers or forged fields", () => {
+	const secret = "syntheticToken123";
+	const roster = new AgentRoster(() => [{ id: secret, runId: secret } as import("../src/types.ts").AgentRecord]);
+	const policy = new OverridePolicy(true, undefined, roster);
+	policy.bind(root());
+	const overrideRequest = { model: secret, thinking: secret };
+	const selection = { source: secret, model: { provider: secret, id: secret } } as unknown as ModelSelection;
+	for (const caller of [secret, `rpc/${secret}`, "rpc/second"]) {
+		policy.refuse(overrideRequest, secret, { caller, type: secret, selection });
+	}
+	policy.started(
+		{ type: secret, parentAgentId: secret, overrideRequest, modelSelection: selection },
+		selection.model,
+		secret,
+	);
+	const events = roster.audit("session");
+	expect(JSON.stringify(events)).not.toContain(secret);
+	expect(events[0]?.data).toMatchObject({ outcome: "[redacted]", thinking: "[redacted]" });
+	expect(events[1]?.caller).toMatch(/^rpc\//);
+	expect(events[2]?.caller).not.toBe(events[1]?.caller);
+	expect(events.at(-1)?.data).toMatchObject({ effectiveThinking: "[redacted]" });
 });
 
 it("rejects changed effort, changed caller, cancellation and activation switch", async () => {
@@ -213,9 +265,13 @@ it("asks through a bound SDK UI even when the host keeps the default print mode"
 });
 
 it("bounds headless decisions and never trusts an old receipt for resume", async () => {
-	const policy = new OverridePolicy(true);
-	for (let i = 0; i < 65; i++) await expect(policy.approve(...call)).rejects.toThrow(/no trusted/);
-	expect(policy.decisions()).toHaveLength(64);
+	const roster = new AgentRoster(() => []);
+	const policy = new OverridePolicy(true, undefined, roster);
+	await expect(policy.approve(...call)).rejects.toThrow(/no trusted/);
+	policy.bind({ ...root(), hasUI: false });
+	for (let i = 0; i <= AUDIT_LIMIT; i++) await expect(policy.approve(...call)).rejects.toThrow(/no trusted/);
+	expect(roster.audit("session")).toHaveLength(AUDIT_LIMIT);
+	expect(roster.audit("session")[0]?.sequence).toBe(2);
 	const record = { type: "worker", overrideRequest: request, modelSelection: selected };
 	await expect(
 		policy.confirmResume({ ...record, modelSelection: undefined }, { prompt: "resume", caller: "root" }),

@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { AgentRoster } from "../src/agent-roster.ts";
 import { getAvailableTypes, registerAgents, setDefaultsDisabled, setFallbackSubagent } from "../src/agent-types.ts";
 import { loadCustomAgents } from "../src/custom-agents.ts";
 import { setScopeModelsEnabled } from "../src/model-scope.ts";
@@ -112,13 +113,15 @@ afterEach(() => {
 it.each([false, true])(
 	"refuses an unconfigured child without a safe pre-override fallback (audit: %s)",
 	async (audit) => {
-		const overrides = new OverridePolicy(true);
+		const roster = new AgentRoster(() => []);
+		const overrides = new OverridePolicy(true, undefined, roster);
+		overrides.bind({ ...ctx(), sessionManager: { getSessionId: () => "root" } });
 		if (audit) manager = { ...manager, overrides };
 		records.set("parent-1", { baselineModel: null });
 		const result = await execute(tools()[0], { subagent_type: "scout", description: "read", prompt: "read" });
 		expect(result.isError).toBe(true);
 		expect(result.content[0].text).toContain("no safe parent fallback");
-		if (audit) expect(overrides.decisions().at(-1)).toContain("no safe parent fallback");
+		if (audit) expect(roster.audit("root").at(-1)?.data).toMatchObject({ outcome: "no safe parent fallback" });
 		expect(spawnAndWait).not.toHaveBeenCalled();
 	},
 );
