@@ -739,10 +739,10 @@ export class SubagentScheduler {
 				return true;
 			} catch (err) {
 				error = err instanceof Error ? err.message : String(err);
-				// Another process on this session may hold the approval: refuse here without consuming its slot.
+				// Another process may hold a one-shot approval; recurring overrides can never have one.
 				const { enabled } = manager.overrides;
 				const unheld = enabled && !this.claims.has(id) && (job.overrideFields ?? overrideFields(job)).length > 0;
-				return unheld ? undefined : false;
+				return unheld ? (job.scheduleType === "once" ? undefined : "disable") : false;
 			}
 		});
 		if (!claim) {
@@ -756,6 +756,10 @@ export class SubagentScheduler {
 		this.pendingRuns.delete(id);
 
 		if (!selection) {
+			if (!claim.job.enabled) {
+				this.unscheduleJob(id);
+				this.emit({ type: "updated", job: claim.job });
+			}
 			this.parkBudgets.delete(id);
 			this.claims.delete(id);
 			this.emit({ type: "error", jobId: id, error });

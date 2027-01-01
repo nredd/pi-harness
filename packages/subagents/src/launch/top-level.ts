@@ -258,7 +258,8 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		const params = requestedOverrides(safeOptions);
 		let resolvedType = type;
 		if (params) {
-			const { dispatch } = checkDispatch(type, safeOptions);
+			const { dispatch, requiredTools } = checkDispatch(type, safeOptions);
+			safeOptions.requiredTools = requiredTools;
 			resolvedType = dispatch.type;
 			const config = getAgentConfig(resolvedType);
 			const selection = selectModel({

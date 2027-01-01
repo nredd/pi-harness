@@ -168,9 +168,18 @@ export function definitionInputs(config: AgentConfig | undefined) {
 	return { definitionModel: config?.model, definitionThinking: config?.thinking, agentLabel: config?.displayName };
 }
 
+/** A route already chosen, which a later configuration read resolves again but does not replace. */
+type PinnedInput = Pick<ModelSelection, "requested" | "source">;
+
 /** Shared resolution before scope checking; structural validation must not populate live scope caches. */
-function prepareModelSelection(request: ModelSelectionRequest, allowed?: ReadonlySet<string>): ModelSelection | string {
-	const input = modelInputs(request.agentType, request.definitionModel, request.paramModel)[0]!;
+function prepareModelSelection(
+	request: ModelSelectionRequest,
+	allowed?: ReadonlySet<string>,
+	pinned?: PinnedInput,
+): ModelSelection | string {
+	const { requested, source } =
+		pinned ?? modelInputs(request.agentType, request.definitionModel, request.paramModel)[0]!;
+	const input = { requested, source };
 	let selection: ModelSelection = { ...input, model: request.parentModel, outcome: "inherited" };
 	if (input.requested) {
 		const requested = input.requested.trim();
@@ -251,13 +260,43 @@ export function selectionInputs(selection: ModelSelection) {
 }
 
 /**
+ * A stored baseline previews the tier binding it was selected under. Keep it, with its admission,
+ * while that binding is unchanged at every depth; otherwise resolve its route again.
+ */
+function currentBaseline(baseline: ModelSelection): ModelSelection | string {
+	const inputs = inputsBySelection.get(baseline);
+	if (!inputs) return baseline;
+	if (baseline.tierBinding) {
+		const binding = modelInputBinding(baseline, inputs.agentType);
+		return JSON.stringify(binding) === JSON.stringify(baseline.tierBinding)
+			? baseline
+			: resolveSelection(inputs, baseline);
+	}
+	if (!inputs.parentBaseline) return baseline;
+	const parent = currentBaseline(inputs.parentBaseline);
+	if (typeof parent === "string") return parent;
+	return parent === inputs.parentBaseline
+		? baseline
+		: resolveSelection({ ...inputs, parentBaseline: parent }, baseline);
+}
+
+/**
  * Choose an exact configured input or tier binding before record creation, then enforce scope.
  * Only explicit non-tier inputs retain fuzzy matching. Admission completes asynchronously
  * through admitModelSelection; an already-open resume keeps its existing selection.
  */
 export function selectModel(request: ModelSelectionRequest): ModelSelection | string {
+	return resolveSelection(request);
+}
+
+function resolveSelection(request: ModelSelectionRequest, pinned?: PinnedInput): ModelSelection | string {
+	const parentBaseline = request.parentBaseline && currentBaseline(request.parentBaseline);
+	if (typeof parentBaseline === "string") return parentBaseline;
+	// A re-resolved baseline also replaces the model it previewed.
+	const parentModel = parentBaseline === request.parentBaseline ? request.parentModel : parentBaseline!.model;
+	const inputs = { ...request, parentBaseline, parentModel };
 	const allowed = activeModelScope(request.cwd, request.registry, request.homeDir);
-	const selection = prepareModelSelection(request, allowed);
+	const selection = prepareModelSelection(inputs, allowed, pinned);
 	if (typeof selection === "string") return selection;
 	if (allowed && selection.tierBinding) selection.tierScope = allowed;
 	const scope = checkModelScope({
@@ -273,7 +312,7 @@ export function selectModel(request: ModelSelectionRequest): ModelSelection | st
 	});
 	if (scope.kind === "error") return scope.message;
 	if (scope.kind === "warn") selection.scopeWarning = scope.message;
-	inputsBySelection.set(selection, { ...request });
+	inputsBySelection.set(selection, inputs);
 	return selection;
 }
 
@@ -360,6 +399,9 @@ async function admitParentBaseline(
 	recheckOverride?: () => void,
 ) {
 	const parent = { ...selection.parentBaseline! };
+	// The copy keeps its selector, so later launches can still check its binding.
+	const parentInputs = inputsBySelection.get(selection.parentBaseline!);
+	if (parentInputs) inputsBySelection.set(parent, parentInputs);
 	const recheckParent = recheckOverride
 		? () => {
 				// Invalidate the approved inherited route at every level before probing a fallback.

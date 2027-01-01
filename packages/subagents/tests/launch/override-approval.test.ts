@@ -116,13 +116,15 @@ describe("awaitable top-level launch", () => {
 
 	it("uses the approved values when the caller mutates its options during the question", async () => {
 		const { manager, launchTopLevel } = setup();
-		const options = { thinkingLevel: "low" };
+		const options = { thinkingLevel: "low", requiredTools: ["read"] };
 		manager.overrides.approve.mockImplementation(async () => {
 			options.thinkingLevel = "max";
+			options.requiredTools[0] = "write";
 			return claim;
 		});
 		await launchTopLevel(pi, ctx, "general-purpose", "x", options);
 		expect(spawned(manager).thinkingLevel).toBe("low");
+		expect(spawned(manager).requiredTools).toEqual(["read"]);
 	});
 
 	it.each([

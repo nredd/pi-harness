@@ -121,6 +121,7 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
 			const ctx = getCtx();
 			if (!ctx) throw new Error("No active session");
 
+			if (typeof prompt !== "string") throw new Error("prompt must be a string");
 			const normalizedOptions = options ?? {};
 			const maxTurns = normalizedOptions.maxTurns;
 			// `!= null` like `model` below: a JSON-forwarding caller may send null for unset.
@@ -138,16 +139,12 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
 				// Names the override the same way in both messages below; an object
 				// override would otherwise interpolate as "[object Object]".
 				const label = typeof override === "string" ? override : `${override.provider}/${override.id}`;
+				const request = {
+					model: label,
+					thinking: typeof normalizedOptions.thinkingLevel === "string" ? normalizedOptions.thinkingLevel : undefined,
+				};
 				if (!modelRegistry) {
-					deps.selectionFailed?.(
-						{
-							model: label,
-							thinking:
-								typeof normalizedOptions.thinkingLevel === "string" ? normalizedOptions.thinkingLevel : undefined,
-						},
-						type,
-						"registry unavailable",
-					);
+					deps.selectionFailed?.(request, type, "registry unavailable");
 					throw new Error(`Model override "${label}" provided but ctx.modelRegistry is unavailable`);
 				}
 				const selection = selectModel({
@@ -159,15 +156,7 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
 					cwd: cwd ?? process.cwd(),
 				});
 				if (typeof selection === "string") {
-					deps.selectionFailed?.(
-						{
-							model: label,
-							thinking:
-								typeof normalizedOptions.thinkingLevel === "string" ? normalizedOptions.thinkingLevel : undefined,
-						},
-						type,
-						selection,
-					);
+					deps.selectionFailed?.(request, type, selection);
 					throw new Error(selection);
 				}
 			}

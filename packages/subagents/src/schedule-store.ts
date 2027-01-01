@@ -239,7 +239,8 @@ export class ScheduleStore {
 	 * held by another live process, then write `lastStatus: "running"`, the owner and
 	 * `lastSlot` in the same write. A synchronous `check` sees the locked job before
 	 * that write. On `false`, record the failed slot without creating a running lease,
-	 * preserving an overlapping run's existing claim; on `undefined`, leave the slot for another process.
+	 * preserving an overlapping run's existing claim; `disable` also disables the job atomically.
+	 * On `undefined`, leave the slot for another process.
 	 * Returns the job (with the status it replaced as `prior`), or undefined when the fire is lost.
 	 */
 	claim(
@@ -248,7 +249,7 @@ export class ScheduleStore {
 		now: number,
 		slot: FireSlot,
 		recoverPark = false,
-		check?: (job: ScheduledSubagent) => boolean | undefined,
+		check?: (job: ScheduledSubagent) => boolean | "disable" | undefined,
 	): { job: ScheduledSubagent; prior: ScheduledSubagent["lastStatus"] } | undefined {
 		return this.withLock(id, () => {
 			const job = this.jobs.get(id);
@@ -273,15 +274,17 @@ export class ScheduleStore {
 				job.runOwner?.pid === owner.pid &&
 				owner.claimId !== undefined &&
 				job.runOwner.claimId === owner.claimId;
-			const claimed: ScheduledSubagent = !verdict
-				? {
-						...job,
-						lastStatus: overlapping ? "running" : "error",
-						lastRun: new Date(now).toISOString(),
-						lastSlot: slot.at,
-						runOwner: overlapping ? job.runOwner : undefined,
-					}
-				: { ...job, lastStatus: "running", runOwner: owner, lastSlot: slot.at };
+			const claimed: ScheduledSubagent =
+				verdict !== true
+					? {
+							...job,
+							...(verdict === "disable" ? { enabled: false, nextRun: undefined } : {}),
+							lastStatus: overlapping ? "running" : "error",
+							lastRun: new Date(now).toISOString(),
+							lastSlot: slot.at,
+							runOwner: overlapping ? job.runOwner : undefined,
+						}
+					: { ...job, lastStatus: "running", runOwner: owner, lastSlot: slot.at };
 			this.jobs.set(id, claimed);
 			return { job: claimed, prior: recovered ? undefined : job.lastStatus };
 		});

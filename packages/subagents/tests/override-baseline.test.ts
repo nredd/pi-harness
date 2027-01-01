@@ -189,6 +189,62 @@ it.each([
 	},
 );
 
+it.each(["confirmation", "admission"].flatMap((during) => [0, 1, 2].map((depth) => ({ during, depth }))))(
+	"refuses an inherited tier retargeted during $during (depth: $depth)",
+	async ({ during, depth }) => {
+		const { parentId, nested, admitted, stack } = await overriddenParent("@pair");
+		let parent = parentId;
+		for (let level = 0; level < depth; level++) parent = (await nested(parent, { model: "test/one-off" })).id;
+		const retarget = () => setModelTiers({ pair: ["test/y"] }, {});
+		if (during === "confirmation") {
+			stack.select.mockImplementationOnce(async () => {
+				retarget();
+				return "Approve once";
+			});
+		} else onTestFinished(stack.pi.events.on("router:rpc:admit", retarget));
+		expect((await nested(parent, { thinking: "low" })).text).toMatch(/override refused|stale queued dispatch/);
+		// Confirmation leaves nothing to probe; a probe already sent is not repeated.
+		expect(admitted).toEqual(during === "confirmation" ? [] : ["test/x"]);
+	},
+);
+
+it.each([0, 1])("admits only the current members of a retargeted inherited tier (depth: %s)", async (depth) => {
+	const { parentId, nested, admitted } = await overriddenParent("@pair");
+	let parent = parentId;
+	for (let level = 0; level < depth; level++) parent = (await nested(parent, { model: "test/one-off" })).id;
+	setModelTiers({ pair: ["test/y"] }, {});
+	expect((await nested(parent, { thinking: "low" })).model).toBe("y");
+	expect(admitted).toEqual(["test/y"]);
+});
+
+it("checks only baselines it can resolve again, and refuses one that no longer resolves", async () => {
+	const { stack } = await overriddenParent("@pair");
+	const { modelRegistry: registry, cwd, model: parentModel } = stack.context;
+	const select = (definitionModel?: string, parentBaseline?: ModelSelection) => {
+		const selection = selectModel({ agentType: WORKER, definitionModel, parentBaseline, parentModel, registry, cwd });
+		if (typeof selection === "string") throw new Error(selection);
+		return selection;
+	};
+	// Without a stored selector there is nothing to resolve again.
+	const bare: ModelSelection = {
+		source: "definition",
+		model: parentModel,
+		outcome: "resolved",
+		tierBinding: { kind: "static", tier: "pair", members: ["test/x"] },
+	};
+	const child = select(undefined, bare);
+	expect(await admitModelSelection(child, registry, stack.pi.events)).toBeUndefined();
+	expect(child.model?.id).toBe("x");
+	const literal = select("test/y");
+	expect(select(undefined, literal).parentBaseline).toBeUndefined();
+	// A removed tier is an error under the strict policy, at every depth.
+	const inherited = select(undefined, select("@pair"));
+	setModelTiers({}, { onUnmapped: "error" });
+	expect(selectModel({ agentType: WORKER, parentBaseline: inherited, parentModel, registry, cwd })).toMatch(
+		/@pair is unmapped/,
+	);
+});
+
 it("allows baseline failover for a thinking-only override", async () => {
 	const { parentId, nested, blocked, stack } = await overriddenParent("@pair");
 	blocked.add("test/x");

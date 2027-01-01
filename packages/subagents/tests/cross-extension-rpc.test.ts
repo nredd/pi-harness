@@ -147,6 +147,20 @@ describe("cross-extension RPC", () => {
 			});
 		});
 
+		it("rejects a mutable prompt before selection or approval", async () => {
+			registerRpcHandlers(deps);
+			const reply = vi.fn();
+			events.on("subagents:rpc:spawn:reply:req-prompt", reply);
+			events.emit("subagents:rpc:spawn", {
+				requestId: "req-prompt",
+				type: "general-purpose",
+				prompt: ["x"],
+				options: { model: "missing/model" },
+			});
+			await vi.waitFor(() => expect(reply).toHaveBeenCalledWith({ success: false, error: "prompt must be a string" }));
+			expect(manager.spawn).not.toHaveBeenCalled();
+		});
+
 		it.each(["3", Number.NaN, Infinity])("rejects an invalid maxTurns of %s before spawning", async (maxTurns) => {
 			registerRpcHandlers(deps);
 			const reply = vi.fn();

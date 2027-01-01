@@ -452,15 +452,35 @@ describe("scheduled override approval", () => {
 
 	it("keeps the stored values and behaviour when approval is off, and refuses them once it is on", async () => {
 		const off = setup(false);
-		off.scheduler.addJob(job({ ...explicit, schedule: "5m" }));
+		const { id } = off.scheduler.addJob(job({ ...explicit, schedule: "5m" }));
 		await off.clock.advance(300_000);
 		expect(off.spawn.mock.calls[0]?.[4]).toMatchObject({
 			thinkingLevel: "max",
 			modelSelection: { source: "param" },
 		});
+		await new Promise((resolve) => setImmediate(resolve));
 		off.overrides.enabled = true;
 		await off.clock.advance(300_000);
 		expect(off.spawn).toHaveBeenCalledOnce();
 		expect(off.errors()).toEqual([expect.stringContaining("override refused")]);
+		expect(off.stored(id)).toMatchObject({ enabled: false, lastStatus: "error" });
+		await off.clock.advance(900_000);
+		expect(off.errors()).toHaveLength(1);
+		expect(off.notify).toHaveBeenCalledOnce();
+		expect(off.spawn).toHaveBeenCalledOnce();
+	});
+
+	it("disables an unapproved persisted cron override after one refusal", async () => {
+		const first = setup(false);
+		const { id } = first.scheduler.addJob(job({ thinking: "max", schedule: "0 * * * * *" }));
+		first.scheduler.stop();
+		const next = setup(true, "schedules.json", first.clock);
+		await next.clock.advance(60_000);
+		expect(next.stored(id)).toMatchObject({ enabled: false, lastStatus: "error" });
+		expect(next.errors()).toEqual([expect.stringContaining("override refused")]);
+		await next.clock.advance(180_000);
+		expect(next.errors()).toHaveLength(1);
+		expect(next.notify).toHaveBeenCalledOnce();
+		expect(next.spawn).not.toHaveBeenCalled();
 	});
 });
