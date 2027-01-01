@@ -288,7 +288,7 @@ export interface EvictedNote extends RowlessMarker {
 	result?: string;
 	/** A failed run's error, kept like `result`. */
 	error?: string;
-	/** The run's one-off override fields, so reopening it asks the owner again. Never a claim. */
+	/** The run's one-off override fields, so it can't be continued. Never a claim. */
 	overrideRequest?: AgentRecord["overrideRequest"];
 	/** Set when a saved session exists but its name now belongs to another agent, so it was not kept reopenable. */
 	nameTaken?: string;
@@ -505,8 +505,6 @@ interface SpawnOptions {
 	resumeSessionFile?: string;
 	/** Internal, like `resumeSessionFile`: rechecks it under its writer claim before the open. */
 	verifyResumeFile?: () => string | undefined;
-	/** Internal, like `resumeSessionFile`: see `RunOptions.restoreConfiguredRoute`. */
-	restoreConfiguredRoute?: boolean;
 	/**
 	 * Take an evicted agent's names back verbatim instead of allocating fresh
 	 * ones, so a resumed conversation keeps the handle the user just typed —
@@ -641,16 +639,6 @@ interface ResumeOptions {
 	maxTurns?: number;
 	/** Tool names the resumed child must have available; refuses before prompting if any is missing. */
 	requiredTools?: string[];
-	/**
-	 * Cancels a pending override confirmation without aborting an admitted run;
-	 * defaults to `signal`.
-	 */
-	approvalSignal?: AbortSignal;
-	/**
-	 * Called synchronously once the resume is allowed to proceed, before it is
-	 * admitted. Callers put side effects here, so a refused confirmation leaves none.
-	 */
-	onAdmitted?: () => void;
 	/** Called on streaming text and model-call changes during this resume. */
 	onTextDelta?: (delta: string, fullText: string) => void;
 	onModelCall?: (event: ModelCallEvent) => void;
@@ -768,8 +756,6 @@ export class AgentManager {
 	private evictedNotes = new Map<string, EvictedNote>();
 	/** Evicted id -> the id its reopened conversation runs under, so the old id keeps resolving (#330). */
 	private successors = new Map<string, string>();
-	/** Ids whose resume is waiting for the owner; a second resume or the sweep must leave them alone. */
-	private awaitingResumeApproval = new Set<string>();
 
 	/**
 	 * Agents waiting to start, tagged with the pool they wait on (none for a
@@ -981,9 +967,7 @@ export class AgentManager {
 			thinking: options.thinkingLevel,
 			parent: options.parentAgentId ?? options.rpcCaller,
 		});
-		// Reopens have already spent their confirmation.
-		const recheckOverride = recheck ?? options.recheckOverride;
-		options = { ...options, model: selection.model, modelSelection: selection, recheckOverride };
+		options = { ...options, model: selection.model, modelSelection: selection, recheckOverride: recheck };
 		pi = this.survivingPi(pi);
 
 		const id = randomUUID().slice(0, 17);
@@ -1480,7 +1464,6 @@ export class AgentManager {
 			backgroundWake: this.backgroundWakeFor(id),
 			resumeSessionFile: options.resumeSessionFile,
 			verifyResumeFile: options.verifyResumeFile,
-			restoreConfiguredRoute: options.restoreConfiguredRoute,
 			recheckOverride: options.recheckOverride,
 			nested: options.parentAgentId !== undefined,
 			// Worktree wins for the working dir (the agent must run in the copy —
@@ -1880,26 +1863,8 @@ export class AgentManager {
 		// both paths flip the status synchronously, so a second call made in the
 		// same tick is refused too. The caller decides whether to wait or steer.
 		if (record.status === "running" || record.status === "queued" || record.resultFinalizing) return undefined;
-		// A spent override never carries into another run. Only an overridden record
-		// awaits here, so an ordinary resume still flips its status synchronously.
-		// A start that then waits rechecks the confirmed session and route, like a queued spawn.
-		let recheckOverride: (() => void) | undefined;
-		if (record.overrideRequest) {
-			if (this.awaitingResumeApproval.has(id)) return undefined;
-			this.awaitingResumeApproval.add(id);
-			try {
-				recheckOverride = await this.overrides.confirmResume(
-					record,
-					{ prompt, caller: record.parentAgentId ?? "root" },
-					options?.approvalSignal ?? signal,
-				);
-			} finally {
-				this.awaitingResumeApproval.delete(id);
-			}
-			// A session switch may have dropped the record while the owner decided.
-			if (this.agents.get(id) !== record) return undefined;
-		}
-		options?.onAdmitted?.();
+		const refusal = this.overrides.continuationRefusal(record);
+		if (refusal !== undefined) throw new Error(refusal);
 		// Decided per run: a resume after the parent left Plan gets its full surface back.
 		// `spawn` sets `planQuery` on every record this manager holds.
 		this.decidePlanGate(record, record.planQuery!);
@@ -1955,16 +1920,6 @@ export class AgentManager {
 					record,
 					pool,
 					async () => {
-						try {
-							recheckOverride?.();
-						} catch (err) {
-							// Refused before `startResume` charged the pool: only the lease is held.
-							this.failResume(record, err);
-							this.releaseLease(record);
-							this.onComplete?.(record);
-							this.drainQueue();
-							return;
-						}
 						try {
 							start();
 						} catch {
@@ -2047,8 +2002,6 @@ export class AgentManager {
 		record.resultFinalizing = true;
 		record.inlineResume = true;
 		try {
-			// Only a run that waited for its lease; a refusal settles like any failed resume.
-			if (lease === undefined) recheckOverride?.();
 			// Positive evidence for the reap notice: only a live signal means the prompt runs.
 			record.ranThisRun = record.status === "running";
 			if (record.ranThisRun) this.onRunJournal?.(record);
@@ -2603,7 +2556,7 @@ export class AgentManager {
 	private cleanup() {
 		const now = this.clock.now();
 		for (const [id, record] of this.agents) {
-			if (!isSettled(record) || this.awaitingResumeApproval.has(id)) continue;
+			if (!isSettled(record)) continue;
 			const { completedAt } = record;
 			const expired = record.resultConsumed
 				? now - (record.consumedAt ?? completedAt) >= this.consumedTtlMs

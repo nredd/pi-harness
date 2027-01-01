@@ -142,13 +142,7 @@ export interface NestedAgentManager extends RefManager {
 		id: string,
 		prompt: string,
 		signal?: AbortSignal,
-		options?: {
-			maxTurns?: number;
-			requiredTools?: string[];
-			isBackground?: boolean;
-			onStarted?: () => void;
-			approvalSignal?: AbortSignal;
-		},
+		options?: { maxTurns?: number; requiredTools?: string[]; isBackground?: boolean; onStarted?: () => void },
 	): Promise<AgentRecord | undefined>;
 	/** Stop a running or queued agent; false when it was neither. */
 	abort(id: string, by?: AgentRecord["stoppedBy"]): boolean;
@@ -355,7 +349,6 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 						maxTurns,
 						requiredTools,
 						isBackground: true,
-						approvalSignal: signal,
 						onStarted: () => {
 							existing.outputCleanup = streamResume();
 						},
@@ -364,7 +357,6 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 						? backgroundResult("resumed", resumed)
 						: textResult(`Failed to resume nested agent "${params.resume}".`, true);
 				}
-				// Subscribing writes nothing, so a refused resume leaves the transcript as it was.
 				const stopStreaming = streamResume();
 				let resumed: AgentRecord | undefined;
 				try {

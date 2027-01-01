@@ -172,13 +172,6 @@ describe("the registry spawn strips internal capabilities", () => {
 		await root.lifecycle.get("session_shutdown")?.();
 	});
 
-	it("refuses a forged effort reset, which only a confirmed reopen may ask for", async () => {
-		const { root, runOpts } = forge({ restoreConfiguredRoute: true });
-
-		expect(runOpts().restoreConfiguredRoute).toBeUndefined();
-		await root.lifecycle.get("session_shutdown")?.();
-	});
-
 	it("refuses a forged parent prompt, which would rewrite what the agent inherits", async () => {
 		const { root, runOpts } = forge({ parentPrompt: { sent: "rules", inherit: "" } });
 

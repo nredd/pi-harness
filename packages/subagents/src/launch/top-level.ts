@@ -222,8 +222,6 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		delete safeOptions.overrideClaim;
 		delete safeOptions.rpcCaller;
 		delete safeOptions.recheckOverride;
-		// Only a confirmed reopen may replace the effort its session file records.
-		delete safeOptions.restoreConfiguredRoute;
 		delete safeOptions.previousModelTier;
 		delete safeOptions.previousModelFallback;
 		return {
@@ -312,67 +310,6 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		return id;
 	};
 
-	/** Evicted ids waiting for the owner; nothing links a successor until the answer. */
-	const awaitingReopenApproval = new Set<string>();
-
-	/**
-	 * Ask the owner again before an overridden conversation is reopened. The route
-	 * shown is the one the reopened run takes: its type's configured route, never
-	 * the old override. Returns that route, or why the conversation may not reopen.
-	 */
-	async function confirmReopen(
-		ctx: ExtensionContext,
-		entry: AgentTombstone,
-		type: string,
-		prompt: string,
-		signal?: AbortSignal,
-	): Promise<{ selection: ModelSelection; recheckOverride?: () => void } | { refusal: string }> {
-		if (awaitingReopenApproval.has(entry.id)) return { refusal: "its override confirmation is already pending." };
-		const config = getAgentConfig(type);
-		const selection = selectModel({
-			homeDir: deps.homeDir,
-			agentType: type,
-			...definitionInputs(config),
-			parentModel: ctx.model,
-			registry: ctx.modelRegistry,
-			cwd: ctx.cwd,
-		});
-		if (typeof selection === "string") return { refusal: selection };
-		// Without a configured model the session file would restore the one-off.
-		if (entry.overrideRequest!.model && !selection.model)
-			return {
-				refusal: manager.overrides.refuse(entry.overrideRequest!, "no configured model to replace its override", {
-					caller: "root",
-					type,
-					selection,
-				}).message,
-			};
-		awaitingReopenApproval.add(entry.id);
-		let recheckOverride: (() => void) | undefined;
-		try {
-			recheckOverride = await manager.overrides.confirmResume(
-				{
-					id: entry.id,
-					handle: entry.handle,
-					type,
-					overrideRequest: entry.overrideRequest,
-					modelSelection: selection,
-				},
-				{ prompt, caller: "root" },
-				signal,
-				"reopen",
-			);
-		} catch (err) {
-			return { refusal: errorMessage(err) };
-		} finally {
-			awaitingReopenApproval.delete(entry.id);
-		}
-		// A session switch may have dropped the conversation while the owner decided.
-		if (!manager.tombstoneById(entry.id)) return { refusal: "it is no longer reopenable in this session." };
-		notifyScopeWarning(ctx, selection.scopeWarning, manager.warnedScopeMessages);
-		return { selection, recheckOverride };
-	}
-
 	/**
 	 * Reopen an evicted agent's conversation from its session file. An ordinary
 	 * spawn carrying that file, so the new record picks up the widget, fleet row,
@@ -381,17 +318,18 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 	 *
 	 * Shared by `@handle message` and the Agent tool's `resume` of an evicted id
 	 * (#330); they differ only in how they report the outcome, see
-	 * `couldNotResume`. The evicted id is linked to the new one right after the
-	 * spawn, so a second resume of the old id in the same turn finds the live
-	 * record instead of reopening the file twice. An overridden conversation waits
-	 * for the owner first; a second reopen is refused meanwhile.
+	 * `couldNotResume`. The evicted id is linked to the new one before the first
+	 * await, so a second resume of the old id in the same turn finds the live
+	 * record instead of reopening the file twice.
 	 */
 	async function reopenEvicted(
 		ctx: ExtensionContext,
 		entry: AgentTombstone,
 		prompt: string,
-		opts: { maxTurns?: number; requiredTools?: string[]; toolCallId?: string; signal?: AbortSignal } = {},
+		opts: { maxTurns?: number; requiredTools?: string[]; toolCallId?: string } = {},
 	): Promise<{ ok: true; id: string } | { ok: false; failure: ReopenFailure }> {
+		const refusal = manager.overrides.continuationRefusal(entry);
+		if (refusal !== undefined) return { ok: false, failure: { reason: "spawn-failed", message: refusal } };
 		const saved = manager.getEvictedNote(entry.id);
 		let verifyResumeFile: (() => string | undefined) | undefined;
 		if (saved?.fromSavedSession) {
@@ -450,23 +388,6 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			return { ok: false, failure: { reason: "type-unavailable", type: entry.type } };
 		}
 
-		let approvedSelection: ModelSelection | undefined;
-		let recheckOverride: (() => void) | undefined;
-		if (entry.overrideRequest && manager.overrides.enabled) {
-			const confirmed = await confirmReopen(ctx, entry, dispatch.type, prompt, opts.signal);
-			if ("refusal" in confirmed) return { ok: false, failure: { reason: "spawn-failed", message: confirmed.refusal } };
-			approvedSelection = confirmed.selection;
-			// A queued reopen fails after it was announced: the old id must stay reopenable.
-			recheckOverride = () => {
-				try {
-					confirmed.recheckOverride?.();
-				} catch (err) {
-					manager.unlinkSuccessor(entry.id);
-					throw err;
-				}
-			};
-		}
-
 		let id: string | undefined;
 		try {
 			// spawnResolved, not spawnTopLevel: the latter strips
@@ -478,11 +399,6 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 				requiredTools: opts.requiredTools,
 				reclaim: { handle: entry.handle, alias: entry.alias },
 				previousId: entry.id,
-				// The approved reopen runs the configured route and effort, so the new record
-				// carries no override: nothing of the one-off is left to confirm later.
-				...(approvedSelection
-					? { modelSelection: approvedSelection, restoreConfiguredRoute: true, recheckOverride }
-					: {}),
 				resumeSessionFile: entry.sessionFile,
 				verifyResumeFile,
 				// Historical disclosures never replace the continuation's current selection.
@@ -527,14 +443,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		ctx: ExtensionContext,
 		existing: AgentRecord,
 		prompt: string,
-		opts: {
-			outputTranscript: boolean;
-			maxTurns?: number;
-			toolCallId?: string;
-			requiredTools?: string[];
-			signal?: AbortSignal;
-			onAdmitted?: () => void;
-		},
+		opts: { outputTranscript: boolean; maxTurns?: number; toolCallId?: string; requiredTools?: string[] },
 	): Promise<AgentRecord | undefined> {
 		// Before any record state changes (see the Agent tool and `resumeAgent` for the other two layers).
 		const resumeToolRefusal = validateResumeTools({
@@ -545,43 +454,38 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			planPolicy: manager.resumePlanPolicy(existing),
 		});
 		if (resumeToolRefusal !== undefined) throw new Error(resumeToolRefusal);
+		// Also before any state changes: `@handle` reaches here without the `Agent` tool's check.
+		const refusal = manager.overrides.continuationRefusal(existing);
+		if (refusal !== undefined) throw new Error(refusal);
 		const id = existing.id;
-		let priorSettleSeq: number | undefined;
-		let resumeSeq = 0;
-		let joinMode: JoinMode = "async";
-		let transcriptAnchor = 0;
-		// Runs only once the resume is allowed, so a refusal touches nothing.
-		const prepare = () => {
-			opts.onAdmitted?.();
-			priorSettleSeq = existing.settleSeq;
-			resumeSeq = manager.nextSequence();
-			// A resume always runs detached, and a detached run joins by the default mode.
-			joinMode = getDefaultJoinMode();
-			// Assigned unconditionally: the completion notification carries this as
-			// `<tool-use-id>`, so a mention-resume (which passes none) has to CLEAR the
-			// id left by the spawn that created the record. Keeping it would point the
-			// orchestrator's new result at a tool call that was answered runs ago.
-			existing.joinMode = joinMode;
-			// Reuse the agent's transcript rather than starting a fresh one: the
-			// path is deterministic per agent+session, so writing an initial entry
-			// would truncate the previous run's turns (see ensureOutputFile).
-			if (opts.outputTranscript) {
-				// Keep a transcript that still exists where it is: an ENOSPC/EROFS retry (#900) may have
-				// relocated it under the temp root, and a recomputed path would start an empty file elsewhere.
-				if (!existing.outputFile || !existsSync(existing.outputFile)) {
-					existing.outputFile = createOutputFilePath(ctx.cwd, id, ctx.sessionManager.getSessionId());
-				}
-				ensureOutputFile(existing.outputFile);
-				// A fresh transcript for a later resume must still say what the agent ran on.
-				if (existing.modelFallback) appendModelFallbackEntry(existing.outputFile, id, existing.modelFallback);
-				if (existing.modelTier) appendModelTierEntry(existing.outputFile, id, existing.modelTier);
+		const priorSettleSeq = existing.settleSeq;
+		const resumeSeq = manager.nextSequence();
+		// A resume always runs detached, and a detached run joins by the default mode.
+		const joinMode = getDefaultJoinMode();
+		// Assigned unconditionally: the completion notification carries this as
+		// `<tool-use-id>`, so a mention-resume (which passes none) has to CLEAR the
+		// id left by the spawn that created the record. Keeping it would point the
+		// orchestrator's new result at a tool call that was answered runs ago.
+		existing.joinMode = joinMode;
+		// Reuse the agent's transcript rather than starting a fresh one: the
+		// path is deterministic per agent+session, so writing an initial entry
+		// would truncate the previous run's turns (see ensureOutputFile).
+		if (opts.outputTranscript) {
+			// Keep a transcript that still exists where it is: an ENOSPC/EROFS retry (#900) may have
+			// relocated it under the temp root, and a recomputed path would start an empty file elsewhere.
+			if (!existing.outputFile || !existsSync(existing.outputFile)) {
+				existing.outputFile = createOutputFilePath(ctx.cwd, id, ctx.sessionManager.getSessionId());
 			}
-			// Anchor streaming past the turns already on disk, captured BEFORE the
-			// run starts. The resumed prompt lands as an ordinary user message at
-			// this index, so it is written exactly once.
-			// Both callers resume only a record that still holds its session.
-			transcriptAnchor = existing.session!.messages.length;
-		};
+			ensureOutputFile(existing.outputFile);
+			// A fresh transcript for a later resume must still say what the agent ran on.
+			if (existing.modelFallback) appendModelFallbackEntry(existing.outputFile, id, existing.modelFallback);
+			if (existing.modelTier) appendModelTierEntry(existing.outputFile, id, existing.modelTier);
+		}
+		// Anchor streaming past the turns already on disk, captured BEFORE the
+		// run starts. The resumed prompt lands as an ordinary user message at
+		// this index, so it is written exactly once.
+		// Both callers resume only a record that still holds its session.
+		const transcriptAnchor = existing.session!.messages.length;
 
 		const { state: bgState, callbacks: bgCallbacks } = createActivityTracker(
 			normalizeMaxTurns(opts.maxTurns),
@@ -602,8 +506,6 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			toolCallId: opts.toolCallId ?? null,
 			maxTurns: opts.maxTurns,
 			requiredTools: opts.requiredTools,
-			approvalSignal: opts.signal,
-			onAdmitted: prepare,
 			onTurnEnd: bgCallbacks.onTurnEnd,
 			onTextDelta: bgCallbacks.onTextDelta,
 			onModelCall: bgCallbacks.onModelCall,

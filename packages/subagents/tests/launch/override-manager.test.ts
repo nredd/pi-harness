@@ -64,53 +64,6 @@ it("rejects forged selection metadata and direct overrides before creating a rec
 	expect([...manager.records()]).toHaveLength(0);
 });
 
-it.each([
-	["background", true, false],
-	["background", true, true],
-	["foreground", false, false],
-	["foreground", false, true],
-] as const)("rechecks a delayed approved %s resume (%s, session switched: %s)", async (_name, background, switched) => {
-	const stack = await protectedStack();
-	const { manager, context, select } = stack;
-	const { resumeAgent } = await import("../../src/agent-runner.ts");
-	const done = stack.holdAt(heldTool);
-	await stack.agent({ run_in_background: true });
-	const id = await expectHeld(done);
-	const record = manager.getRecord(id)!;
-	done.release();
-	await record.promise;
-	record.overrideRequest = { thinking: "max" };
-	select.mockResolvedValue("Approve once");
-
-	// Another run holds the only slot, so the approved resume has to wait.
-	onTestFinished(() => resetBudgetForTests());
-	if (background) manager.setMaxConcurrent(1);
-	else setBudgetPolicy({ maxActive: 1, nestedReserve: 0, maxDepth: 1 });
-	const busy = stack.holdAt(heldTool);
-	await stack.agent({ run_in_background: true });
-	await expectHeld(busy);
-	const next = stack.holdAt(heldTool);
-	const resumed = stack.agent({ resume: id, prompt: "next round", run_in_background: background });
-	await flush();
-	expect(record.status).toBe("queued");
-	if (switched) context.sessionManager.getSessionId = () => "another";
-	busy.release();
-
-	if (switched) {
-		await resumed;
-		await vi.waitFor(() => expect(record.status).toBe("error"));
-		expect(record.error).toMatch(/thinking override refused: stale queued dispatch/);
-		expect(record.budgetLease).toBeUndefined();
-		expect(resumeAgent).not.toHaveBeenCalled();
-	} else {
-		expect(await expectHeld(next)).toBe(id);
-		next.release();
-		await resumed;
-		await record.promise;
-		expect(record.status).toBe("completed");
-	}
-});
-
 it("shows local decisions without the assignment and refuses recurring overrides before prompting", async () => {
 	const stack = await protectedStack();
 	const inspect = () => stack.commands.get("agents").handler("audit", stack.context);

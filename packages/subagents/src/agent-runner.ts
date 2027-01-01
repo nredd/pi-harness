@@ -101,7 +101,7 @@ import {
 	type TranscriptClaim,
 	verifySessionWatermark,
 } from "./transcript-claim.ts";
-import type { EffectiveThinkingLevel, SubagentType, ThinkingLevel } from "./types.ts";
+import type { SubagentType, ThinkingLevel } from "./types.ts";
 import type { LifetimeUsage } from "./usage.ts";
 
 /**
@@ -615,7 +615,7 @@ export interface RunOptions {
 	/** Tool names the child must have available; refuses before prompting if any is missing. */
 	requiredTools?: string[];
 	inheritContext?: boolean;
-	thinkingLevel?: EffectiveThinkingLevel;
+	thinkingLevel?: ThinkingLevel;
 	/**
 	 * Reopen this pi session file rather than starting an empty conversation.
 	 * `createAgentSession` seeds itself from whatever its SessionManager holds,
@@ -630,11 +630,6 @@ export interface RunOptions {
 	 * a returned string refuses the run with it. Internal, like `resumeSessionFile`.
 	 */
 	verifyResumeFile?: () => string | undefined;
-	/**
-	 * Record the resolved model and configured or default effort in `resumeSessionFile`
-	 * so a later reopen cannot restore a spent override. Internal.
-	 */
-	restoreConfiguredRoute?: boolean;
 	/** Throws once this run's override approval is stale; asked after setup, before the first prompt. Internal. */
 	recheckOverride?: () => void;
 	/**
@@ -1535,15 +1530,8 @@ async function runClaimedAgent(
 	const childModel = await childModelFor(ctx.modelRegistry, services.modelRuntime, model);
 	if (options.modelSelection.fallback) options.onModelFallback?.(options.modelSelection.fallback);
 
-	let thinkingLevel =
+	const thinkingLevel =
 		options.thinkingLevel ?? tierThinking(options.modelSelection.tierBinding, childModel) ?? agentConfig?.thinking;
-	if (options.restoreConfiguredRoute) {
-		// What a fresh session would get. Pi does not export its own last resort, "medium".
-		thinkingLevel ??=
-			(childModel && sessionSettingsManager.getModelThinkingLevel(childModel.provider, childModel.id)) ??
-			sessionSettingsManager.getDefaultThinkingLevel() ??
-			"medium";
-	}
 
 	const disallowedSet = agentConfig?.disallowedTools ? new Set(agentConfig.disallowedTools) : undefined;
 
@@ -1720,10 +1708,7 @@ async function runClaimedAgent(
 	attachChildMonitors(session, childMonitors);
 
 	const baseSessionName = agentConfig?.name ?? type;
-	const nameSession = () =>
-		session.setSessionName(options.agentId ? `${baseSessionName}#${options.agentId.slice(0, 8)}` : baseSessionName);
-	// The name is saved in the conversation, so a run that can still be refused is named after its recheck.
-	if (!options.recheckOverride) nameSession();
+	session.setSessionName(options.agentId ? `${baseSessionName}#${options.agentId.slice(0, 8)}` : baseSessionName);
 
 	// Bind extensions so that session_start fires and extensions can initialize
 	// (e.g. loading credentials, setting up state). Tool gating already happened
@@ -1836,14 +1821,6 @@ async function runClaimedAgent(
 		await shutdownChildSession(session);
 		throw error;
 	}
-	if (options.recheckOverride) nameSession();
-	// Only now, so a refused reopen leaves its saved route alone. Pi skips these entries on
-	// reopen, and a saved virtual model outlasts even a new physical reply.
-	if (options.restoreConfiguredRoute) {
-		sessionManager.appendModelChange(childModel.provider, childModel.id);
-		sessionManager.appendThinkingLevelChange(session.thinkingLevel);
-	}
-
 	options.onSessionCreated?.(session);
 
 	const run = observeRun(session, {

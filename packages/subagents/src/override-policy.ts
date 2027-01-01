@@ -39,25 +39,9 @@ export function overrideFields(params: OverrideRequest) {
 	return (["model", "thinking"] as const).filter((field) => params[field]?.trim());
 }
 
-type ResumeRecord = Pick<
-	AgentRecord,
-	"id" | "handle" | "rosterRootId" | "type" | "overrideRequest" | "modelSelection" | "session"
->;
-
-function routeUnchanged(selection: ModelSelection, { route: expected, live, liveThinking }: Dispatch): boolean {
+function routeUnchanged(selection: ModelSelection, { route: expected }: Dispatch): boolean {
 	const inputs = selectionInputs(selection);
 	if (!inputs) return false;
-	// A live conversation runs on its existing session, not today's configured default.
-	if (live) {
-		const model = live.session?.model;
-		return (
-			live.modelSelection === selection &&
-			route(selection) === expected &&
-			model?.provider === selection.model?.provider &&
-			model?.id === selection.model?.id &&
-			live.session?.thinkingLevel === liveThinking
-		);
-	}
 	const fresh = selectModel(inputs);
 	return typeof fresh !== "string" && route(fresh) === expected && route(selection) === expected;
 }
@@ -88,18 +72,16 @@ const outcomes = new Set([
 	"cancelled while waiting",
 	"denied, cancelled or timed out",
 	"missing, spent or stale confirmation",
+	"an overridden run can't be continued",
 	"scheduled job changed during quota admission",
 	"unverified selection",
 	"unverified effort",
 	"changed dispatch",
 	"stale queued dispatch",
-	"saved route unavailable",
-	"damaged saved request",
 	"no safe parent fallback",
 	"recurring schedule requires configured routing",
 	"a recurring schedule cannot carry a one-off override",
 	"no approval for this scheduled call",
-	"no configured model to replace its override",
 	"scheduled approval spent, changed or lost on restart; recreate older jobs with saved model or thinking values",
 	"this synchronous spawn can't ask for the owner's approval; spawn over `subagents:rpc:spawn` instead",
 ]);
@@ -118,9 +100,6 @@ interface Dispatch extends Assignment {
 	session: string;
 	caller: string;
 	route: string;
-	live?: ResumeRecord;
-	/** The live session's effort, as disclosed to the owner. */
-	liveThinking?: string;
 	signal?: AbortSignal;
 }
 
@@ -257,7 +236,7 @@ export class OverridePolicy {
 		this.record(request, reason, target);
 		const fields = overrideFields(request).join(" and ") || "model or thinking";
 		return new Error(
-			`Agent ${fields} override refused: ${reason}. Request fresh owner confirmation or start a new agent without model or thinking if normal routing is allowed. Otherwise keep the slot PENDING.`,
+			`Agent ${fields} override refused: ${reason}. Start a new agent, without model or thinking if normal routing is allowed. Otherwise keep the slot PENDING.`,
 		);
 	}
 
@@ -287,19 +266,15 @@ export class OverridePolicy {
 			type,
 			prompt,
 			selection,
-			conversation,
 			callerRoot,
 			scheduledFor,
 		}: Assignment & {
 			scheduledFor?: string;
 			caller: string;
 			callerRoot?: string;
-			conversation?: Pick<AgentRecord, "id" | "handle">;
 		},
 		params: OverrideRequest,
 		signal?: AbortSignal,
-		action: "launch" | "resume" | "reopen" = "launch",
-		live?: ResumeRecord,
 	): Promise<OverrideClaim | undefined> {
 		const fields = overrideFields(params);
 		if (!this.enabled || !fields.length) return undefined;
@@ -321,9 +296,7 @@ export class OverridePolicy {
 			prompt,
 			selection,
 			route: route(selection),
-			live,
 			scheduledFor,
-			liveThinking: live?.session?.thinkingLevel,
 			signal,
 		};
 		const controller = new AbortController();
@@ -348,7 +321,7 @@ export class OverridePolicy {
 			timer = this.clock.setTimeout(cancel, 60_000);
 			const selected = selection.model;
 			// Keep the decision fields beside the choices even when the assignment fills the viewport.
-			const title = `Agent override (one ${action})\n${JSON.stringify({
+			const title = `Agent override (one launch)\n${JSON.stringify({
 				assignment: prompt,
 				route:
 					selection.tierBinding ??
@@ -358,12 +331,8 @@ export class OverridePolicy {
 				caller,
 				target: type,
 				scheduledFor,
-				// Two conversations of one type and route differ only by these.
-				conversation: conversation && { handle: conversation.handle, id: conversation.id },
-				...(action === "reopen"
-					? { previousOverride: request, reopen: "configured route, not the previous override" }
-					: { model: request.model ?? null, thinking: request.thinking ?? null }),
-				effectiveThinking: dispatch.liveThinking,
+				model: request.model ?? null,
+				thinking: request.thinking ?? null,
 			})}`;
 			const answer = await Promise.race([
 				aborted,
@@ -376,8 +345,7 @@ export class OverridePolicy {
 			this.claims.set(claim, dispatch);
 			this.validate(claim, { type, prompt, selection });
 			const target = { caller, type, selection, session: dispatch.session };
-			// A live resume opens no session, so `started` never reports its effort.
-			this.record(request, "approved once", target, undefined, dispatch.liveThinking);
+			this.record(request, "approved once", target);
 			return claim;
 		} finally {
 			timer?.cancel();
@@ -478,40 +446,14 @@ export class OverridePolicy {
 		};
 	}
 
-	/**
-	 * Completed sessions keep their route but never the previous confirmation. Spends the new one
-	 * and returns the recheck a delayed start must run first.
-	 */
-	async confirmResume(
-		record: ResumeRecord,
-		{ prompt, caller }: { prompt: string; caller: string },
-		signal?: AbortSignal,
-		action: "resume" | "reopen" = "resume",
-	): Promise<(() => void) | undefined> {
-		if (!this.enabled || !record.overrideRequest) return;
-		if (!record.modelSelection)
-			throw this.refuse(record.overrideRequest, "saved route unavailable", { caller, type: record.type });
-		const claim = await this.approve(
-			{
-				caller,
-				callerRoot: record.rosterRootId,
-				type: record.type,
-				prompt,
-				selection: record.modelSelection,
-				conversation: record,
-			},
-			record.overrideRequest,
-			signal,
-			action,
-			action === "resume" && record.session ? record : undefined,
-		);
-		if (!claim) throw this.refuse(record.overrideRequest, "damaged saved request", { caller, type: record.type });
-		return this.consume(claim, {
-			type: record.type,
-			prompt,
-			selection: record.modelSelection,
-			thinking: claim.request.thinking,
-			parent: caller,
-		});
+	/** A one-off override is spent with its run, so the finished conversation can't be continued. */
+	continuationRefusal({
+		overrideRequest,
+		type,
+		parentAgentId,
+	}: Pick<AgentRecord, "overrideRequest" | "type" | "parentAgentId">): string | undefined {
+		if (!this.enabled || !overrideRequest) return undefined;
+		const target = { caller: parentAgentId ?? "root", type };
+		return this.refuse(overrideRequest, "an overridden run can't be continued", target).message;
 	}
 }

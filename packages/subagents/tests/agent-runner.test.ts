@@ -1,8 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -1480,112 +1479,6 @@ describe("agent-runner session persistence", () => {
 		expect(session.prompt).not.toHaveBeenCalled();
 		expect(onSessionCreated).not.toHaveBeenCalled();
 		expect(dispose).toHaveBeenCalledOnce();
-	});
-
-	it("replaces a saved virtual override before the reopened child answers", async () => {
-		const { SessionManager } = await vi.importActual<typeof import("@earendil-works/pi-coding-agent")>(
-			"@earendil-works/pi-coding-agent",
-		);
-		const dir = realpathSync(makeTestTempDir("runner-model-", onTestFinished));
-		const saved = SessionManager.create(ctx.cwd, dir);
-		saved.appendMessage(fauxAssistantMessage("previous answer"));
-		saved.appendModelChange("router", "frontier");
-		const file = saved.getSessionFile()!;
-		sessionManagerOpen.mockImplementationOnce(() => Object.assign(SessionManager.open(file), { kind: "reopened" }));
-		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
-		const { session } = createSession("OK");
-		session.model = { provider: "kid", id: "child" };
-		createAgentSession.mockResolvedValue({ session: Object.assign(session, { thinkingLevel: "medium" }) });
-		const recheckOverride = vi.fn();
-		let savedModel: unknown;
-		session.prompt.mockImplementationOnce(async () => {
-			savedModel = SessionManager.open(file).buildSessionContext().model;
-			expect(recheckOverride).toHaveBeenCalledOnce();
-			expect(session.setSessionName).toHaveBeenCalledOnce();
-		});
-
-		await runAgent(ctx, "Explore", "carry on", {
-			pi,
-			model: session.model as never,
-			thinkingLevel: "medium",
-			resumeSessionFile: file,
-			restoreConfiguredRoute: true,
-			recheckOverride,
-		});
-		expect(savedModel).toEqual({ provider: "kid", modelId: "child" });
-	});
-
-	it("leaves a saved conversation untouched when its approval goes stale during setup", async () => {
-		const { SessionManager } = await vi.importActual<typeof import("@earendil-works/pi-coding-agent")>(
-			"@earendil-works/pi-coding-agent",
-		);
-		const dir = realpathSync(makeTestTempDir("runner-stale-", onTestFinished));
-		const saved = SessionManager.create(ctx.cwd, dir);
-		saved.appendMessage(fauxAssistantMessage("previous answer"));
-		saved.appendModelChange("router", "frontier");
-		saved.appendThinkingLevelChange("high");
-		const file = saved.getSessionFile()!;
-		const before = readFileSync(file, "utf8");
-		const opened = SessionManager.open(file);
-		sessionManagerOpen.mockImplementationOnce(() => Object.assign(opened, { kind: "reopened" }));
-		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
-		const { session } = createSession("OK");
-		session.model = { provider: "kid", id: "child" };
-		session.setSessionName.mockImplementation((name: string) => opened.appendSessionInfo(name));
-		createAgentSession.mockResolvedValue({ session: Object.assign(session, { thinkingLevel: "medium" }) });
-		let stale = false;
-		session.bindExtensions.mockImplementationOnce(async () => {
-			stale = true;
-		});
-
-		await expect(
-			runAgent(ctx, "Explore", "carry on", {
-				pi,
-				model: session.model as never,
-				thinkingLevel: "medium",
-				resumeSessionFile: file,
-				restoreConfiguredRoute: true,
-				recheckOverride: () => {
-					if (stale) throw new Error("stale approval");
-				},
-			}),
-		).rejects.toThrow("stale approval");
-		expect(readFileSync(file, "utf8")).toBe(before);
-		expect(session.prompt).not.toHaveBeenCalled();
-	});
-
-	it.each([
-		["the model's default", "high", "low", "high"],
-		["the global default", undefined, "low", "low"],
-		["Pi's own default", undefined, undefined, "medium"],
-	])("records %s effort on a reopen that must not restore the file's", async (_name, perModel, global, expected) => {
-		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
-		const settings = settingsManagerCreate();
-		settingsManagerCreate.mockReturnValueOnce({
-			...settings,
-			getModelThinkingLevel: () => perModel,
-			getDefaultThinkingLevel: () => global,
-		} as typeof settings);
-		const { session } = createSession("OK");
-		createAgentSession.mockResolvedValue({ session: Object.assign(session, { thinkingLevel: expected }) });
-		const file = join(realpathSync(makeTestTempDir("runner-effort-", onTestFinished)), "explore.jsonl");
-		writeFileSync(file, "{}\n");
-		const appendThinkingLevelChange = vi.fn();
-		sessionManagerOpen.mockImplementationOnce(() => ({
-			kind: "reopened",
-			appendModelChange: vi.fn(),
-			appendThinkingLevelChange,
-		}));
-
-		await runAgent(ctx, "Explore", "carry on", {
-			pi,
-			model: { provider: "fixture", id: "model" } as never,
-			resumeSessionFile: file,
-			restoreConfiguredRoute: true,
-		});
-
-		expect(createAgentSession.mock.calls.at(-1)![0].thinkingLevel).toBe(expected);
-		expect(appendThinkingLevelChange).toHaveBeenCalledExactlyOnceWith(expected);
 	});
 
 	it("refuses a reopen another writer holds, or its recheck refuses, without opening it", async () => {

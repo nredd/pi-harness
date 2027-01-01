@@ -3569,7 +3569,6 @@ Terse command-style prompts produce shallow, generic work.
 					}
 					const reopened = await reopenEvicted(ctx, entry, params.prompt, {
 						toolCallId,
-						signal,
 						maxTurns: resolveTurnCap(params.max_turns, getAgentConfig(entry.type)?.maxTurns),
 						requiredTools,
 					});
@@ -3632,6 +3631,10 @@ Terse command-style prompts produce shallow, generic work.
 					planPolicy: manager.resumePlanPolicy(existing),
 				});
 				if (resumeToolRefusal !== undefined) return errorResult(`${continued}${resumeToolRefusal}`);
+				const continuationRefusal = manager.overrides.continuationRefusal(existing);
+				if (continuationRefusal !== undefined) return errorResult(`${continued}${continuationRefusal}`);
+				releaseTurnGroupSpawn(existing);
+
 				if (runInBackground) {
 					const id = existing.id;
 
@@ -3640,8 +3643,6 @@ Terse command-style prompts produce shallow, generic work.
 						maxTurns: resumeMaxTurns,
 						toolCallId,
 						requiredTools,
-						signal,
-						onAdmitted: () => releaseTurnGroupSpawn(existing),
 					});
 					if (!record) {
 						return errorResult(`Failed to resume agent "${params.resume}".`);
@@ -3676,23 +3677,17 @@ Terse command-style prompts produce shallow, generic work.
 					clock,
 				);
 				resumeState.session = existing.session;
-				let admitted = false;
-				const showResume = () => {
-					admitted = true;
-					releaseTurnGroupSpawn(existing);
-					agentActivity.set(existing.id, resumeState);
-					widget.markRunning(existing.id);
-					widget.ensureTimer();
-					fleet.ensureTimer();
-					fleet.update();
-				};
+				agentActivity.set(existing.id, resumeState);
+				widget.markRunning(existing.id);
+				widget.ensureTimer();
+				fleet.ensureTimer();
+				fleet.update();
 				let record: AgentRecord | undefined;
 				try {
 					record = await manager.resume(existing.id, params.prompt, signal, {
 						toolCallId,
 						maxTurns: resumeMaxTurns,
 						requiredTools,
-						onAdmitted: showResume,
 						onTurnEnd: resumeCallbacks.onTurnEnd,
 						onTextDelta: resumeCallbacks.onTextDelta,
 						onModelCall: resumeCallbacks.onModelCall,
@@ -3700,11 +3695,9 @@ Terse command-style prompts produce shallow, generic work.
 						onAssistantUsage: resumeCallbacks.onAssistantUsage,
 					});
 				} finally {
-					if (admitted) {
-						agentActivity.delete(existing.id);
-						widget.markFinished(existing.id);
-						fleet.onAgentFinished(existing.id);
-					}
+					agentActivity.delete(existing.id);
+					widget.markFinished(existing.id);
+					fleet.onAgentFinished(existing.id);
 				}
 				if (!record) {
 					return errorResult(`Failed to resume agent "${params.resume}".`);

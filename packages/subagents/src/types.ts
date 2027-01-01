@@ -144,7 +144,7 @@ export interface AgentTombstone {
 	description: string;
 	/** Always set — a record with no session file is never tombstoned. */
 	sessionFile: string;
-	/** The run's one-off override fields; reopening it needs a fresh confirmation. */
+	/** The run's one-off override fields; such a run can't be continued while approval is on. */
 	overrideRequest?: AgentRecord["overrideRequest"];
 	/** The evicted run's tier and fallback, handed back when `@handle` reopens it. */
 	modelTier?: TierDisclosure;
