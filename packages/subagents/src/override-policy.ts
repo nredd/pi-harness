@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentRoster } from "./agent-roster.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
-import { type ModelSelection, selectionInputs, selectModel } from "./model-selection.ts";
+import { type ModelSelection, type ModelSource, selectionInputs, selectModel } from "./model-selection.ts";
 import { THINKING_LEVELS } from "./model-tiers.ts";
 import type { AgentRecord } from "./types.ts";
 
@@ -22,7 +22,7 @@ function route(selection: ModelSelection): string {
 	return JSON.stringify([
 		selection.source,
 		selection.requested,
-		selection.tierBinding ?? (model && [model.provider, model.id]),
+		selection.tierBinding ?? selection.inheritedBinding ?? (model && [model.provider, model.id]),
 	]);
 }
 
@@ -33,7 +33,7 @@ export function overrideFields(params: OverrideRequest) {
 
 type ResumeRecord = Pick<AgentRecord, "type" | "overrideRequest" | "modelSelection" | "session">;
 
-function routeUnchanged(selection: ModelSelection, { route: expected, live }: Dispatch): boolean {
+function routeUnchanged(selection: ModelSelection, { route: expected, live, liveThinking }: Dispatch): boolean {
 	const inputs = selectionInputs(selection);
 	if (!inputs) return false;
 	// A live conversation runs on its existing session, not today's configured default.
@@ -43,7 +43,8 @@ function routeUnchanged(selection: ModelSelection, { route: expected, live }: Di
 			live.modelSelection === selection &&
 			route(selection) === expected &&
 			model?.provider === selection.model?.provider &&
-			model?.id === selection.model?.id
+			model?.id === selection.model?.id &&
+			live.session?.thinkingLevel === liveThinking
 		);
 	}
 	const fresh = selectModel(inputs);
@@ -66,6 +67,7 @@ function auditThinking(value?: string): string | undefined {
 }
 
 const outcomes = new Set([
+	"selection failed",
 	"approved once",
 	"started",
 	"missing, changed or spent confirmation",
@@ -94,6 +96,7 @@ interface DecisionTarget {
 	caller: string;
 	type: string;
 	selection?: ModelSelection;
+	source?: ModelSource;
 }
 
 interface Dispatch extends Assignment {
@@ -102,6 +105,8 @@ interface Dispatch extends Assignment {
 	caller: string;
 	route: string;
 	live?: ResumeRecord;
+	/** The live session's effort, as disclosed to the owner. */
+	liveThinking?: string;
 	signal?: AbortSignal;
 }
 
@@ -133,13 +138,14 @@ export class OverridePolicy {
 		record: Pick<AgentRecord, "overrideRequest" | "parentAgentId" | "type" | "modelSelection" | "rosterRootId">,
 		model: ModelSelection["model"],
 		thinking: string,
+		rpcCaller?: string,
 	): void {
 		if (record.overrideRequest)
 			this.record(
 				record.overrideRequest,
 				"started",
 				{
-					caller: record.parentAgentId ?? "root",
+					caller: record.parentAgentId ?? rpcCaller ?? "root",
 					type: record.type,
 					selection: record.modelSelection,
 					session: record.rosterRootId,
@@ -152,16 +158,22 @@ export class OverridePolicy {
 	private record(
 		request: OverrideRequest,
 		outcome: string,
-		{ caller, type, selection, session = this.root?.sessionManager?.getSessionId?.() }: DecisionTarget,
+		{
+			caller,
+			type,
+			selection,
+			source = selection?.source,
+			session = this.root?.sessionManager?.getSessionId?.(),
+		}: DecisionTarget,
 		selected = selection?.model,
 		thinking?: string,
+		reason?: string,
 	) {
 		if (!this.roster) return;
 		const identity = ["root", "registry", "schedule", "unknown"].includes(caller)
 			? caller
 			: `${caller.startsWith("rpc/") ? "rpc" : "agent"}/${fingerprint(caller)}`;
 		const run = this.roster.runOf(caller);
-		const source = selection?.source;
 		this.roster.overrideDecision(session, identity, run ? fingerprint(run) : identity, {
 			target: fingerprint(type),
 			source:
@@ -170,10 +182,30 @@ export class OverridePolicy {
 					: undefined,
 			model: request.model === undefined ? undefined : fingerprint(request.model),
 			thinking: auditThinking(request.thinking),
-			effective: selected ? fingerprint(`${selected.provider}/${selected.id}`) : "session default",
+			effective: selected
+				? fingerprint(`${selected.provider}/${selected.id}`)
+				: outcome === "selection failed"
+					? "unknown"
+					: "session default",
 			effectiveThinking: auditThinking(thinking),
 			outcome: outcomes.has(outcome) ? outcome : "[redacted]",
+			reason,
 		});
+	}
+
+	/** Record a failed launch selection without retaining its untrusted diagnostic. */
+	selectionFailed(request: OverrideRequest, target: DecisionTarget, error: string): void {
+		if (!overrideFields(request).length) return;
+		const reason = error.startsWith("Model not in scope:")
+			? "model not in scope"
+			: error.startsWith("Model not found:")
+				? "model not found"
+				: error.startsWith("Model tier @")
+					? "tier unavailable"
+					: error === "registry unavailable"
+						? "registry unavailable"
+						: "selection error";
+		this.record(request, "selection failed", target, undefined, undefined, reason);
 	}
 
 	/** Record fixed refusal reasons only, never an assignment, arbitrary exception or credential. */
@@ -231,6 +263,7 @@ export class OverridePolicy {
 			selection,
 			route: route(selection),
 			live,
+			liveThinking: live?.session?.thinkingLevel,
 			signal,
 		};
 		const controller = new AbortController();
@@ -259,7 +292,7 @@ export class OverridePolicy {
 				assignment: prompt,
 				route:
 					selection.tierBinding ??
-					selection.parentBaseline?.tierBinding ??
+					selection.inheritedBinding ??
 					(selected && `${selected.provider}/${selected.id}`) ??
 					"session default",
 				caller,
@@ -267,6 +300,7 @@ export class OverridePolicy {
 				...(action === "reopen"
 					? { previousOverride: request, reopen: "configured route, not the previous override" }
 					: { model: request.model ?? null, thinking: request.thinking ?? null }),
+				effectiveThinking: dispatch.liveThinking,
 			})}`;
 			const answer = await Promise.race([
 				aborted,

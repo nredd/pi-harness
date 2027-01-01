@@ -27,7 +27,7 @@ import {
 	resolveAgentInvocationConfig,
 	resolveTurnCap,
 } from "./invocation-config.ts";
-import { definitionInputs, type ModelSelection, selectModel } from "./model-selection.ts";
+import { definitionInputs, type ModelSelection, modelInputs, selectModel } from "./model-selection.ts";
 import { backgroundMetadata, formatRecord } from "./nested-result.ts";
 import {
 	createOutputFilePath,
@@ -445,7 +445,18 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 				registry: ctx.modelRegistry,
 				cwd: context.configCwd,
 			});
-			if (typeof selection === "string") return textResult(selection, true);
+			if (typeof selection === "string") {
+				context.manager.overrides?.selectionFailed(
+					params,
+					{
+						caller: context.parentAgentId,
+						type: resolvedType,
+						source: modelInputs(resolvedType, config?.model, params.model)[0]!.source,
+					},
+					selection,
+				);
+				return textResult(selection, true);
+			}
 			const model = selection.model;
 			if (baseline === null && !model)
 				return textResult(

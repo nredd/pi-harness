@@ -1,4 +1,7 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
+import { setScopeModelsEnabled } from "../../src/model-scope.ts";
 import { selectModel } from "../../src/model-selection.ts";
 import { setModelTiers } from "../../src/model-tiers.ts";
 import { resetBudgetForTests, setBudgetPolicy } from "../../src/process-budget.ts";
@@ -89,6 +92,115 @@ it("shows local decisions without the assignment and refuses recurring overrides
 	const audit = editor.mock.calls.at(-1)?.[1];
 	expect(audit).toContain("recurring schedule");
 	expect(audit).not.toContain("secret assignment");
+});
+
+it("audits explicit root and RPC selection failures without leaking their diagnostics", async () => {
+	const stack = await protectedStack();
+	const request = { model: "synthetic/missing", thinking: "max" };
+	const root = await stack.agent(request);
+	expect(root.isError).toBe(true);
+	await stack.busHandlers.get("subagents:rpc:spawn")!({
+		requestId: "missing",
+		type: "general-purpose",
+		prompt: "private assignment",
+		options: { model: request.model, thinkingLevel: request.thinking },
+	});
+	const events = stack.manager.roster.audit(stack.context.sessionManager.getSessionId());
+	expect(events).toHaveLength(2);
+	expect(events.map((event) => event.caller)).toEqual(["root", expect.stringMatching(/^rpc\//)]);
+	for (const event of events)
+		expect(event.data).toMatchObject({
+			source: "param",
+			thinking: "max",
+			effective: "unknown",
+			outcome: "selection failed",
+			reason: "model not found",
+		});
+	expect(JSON.stringify(events)).not.toContain("synthetic/missing");
+	expect(stack.select).not.toHaveBeenCalled();
+	expect([...stack.manager.records()]).toHaveLength(0);
+});
+
+it("sanitizes an invalid RPC target when the registry is unavailable", async () => {
+	const stack = await protectedStack();
+	const registry = stack.context.modelRegistry;
+	stack.context.modelRegistry = undefined;
+	try {
+		await stack.busHandlers.get("subagents:rpc:spawn")!({
+			requestId: "invalid",
+			type: 3,
+			prompt: "private",
+			options: { model: "synthetic/model" },
+		});
+		expect(stack.manager.roster.audit(stack.context.sessionManager.getSessionId()).at(-1)?.data).toMatchObject({
+			reason: "registry unavailable",
+			outcome: "selection failed",
+			source: "param",
+		});
+	} finally {
+		stack.context.modelRegistry = registry;
+	}
+});
+
+it("records a scope refusal before root or RPC admission", async () => {
+	const stack = await protectedStack();
+	onTestFinished(() => setScopeModelsEnabled(false));
+	const models = [
+		{ provider: "synthetic", id: "blocked", name: "blocked" },
+		{ provider: "synthetic", id: "allowed", name: "allowed" },
+	];
+	stack.context.modelRegistry.find = (provider: string, id: string) =>
+		models.find((model) => provider === model.provider && id === model.id);
+	stack.context.modelRegistry.getAll = () => models;
+	stack.context.modelRegistry.getAvailable = () => models;
+	mkdirSync(join(stack.context.cwd, ".pi"), { recursive: true });
+	writeFileSync(
+		join(stack.context.cwd, ".pi", "settings.json"),
+		JSON.stringify({ enabledModels: ["synthetic/allowed"] }),
+	);
+	setScopeModelsEnabled(true);
+	const result = await stack.agent({ model: "synthetic/blocked" });
+	expect(result.isError).toBe(true);
+	await stack.busHandlers.get("subagents:rpc:spawn")!({
+		requestId: "blocked",
+		type: "general-purpose",
+		prompt: "do work",
+		options: { model: "synthetic/blocked" },
+	});
+	const events = stack.manager.roster.audit(stack.context.sessionManager.getSessionId());
+	expect(events.map((event) => event.caller)).toEqual(["root", expect.stringMatching(/^rpc\//)]);
+	for (const event of events)
+		expect(event.data).toMatchObject({
+			reason: "model not in scope",
+			outcome: "selection failed",
+			effective: "unknown",
+			source: "param",
+		});
+	expect(stack.select).not.toHaveBeenCalled();
+	expect([...stack.manager.records()]).toHaveLength(0);
+});
+
+it("keeps each RPC start attributed to its approved invocation", async () => {
+	const stack = await protectedStack();
+	stack.select.mockResolvedValue("Approve once");
+	const callers: string[] = [];
+	for (const requestId of ["first", "second"]) {
+		const gate = stack.holdAt(heldTool);
+		stack.bus.emit("subagents:rpc:spawn", {
+			requestId,
+			type: "general-purpose",
+			prompt: "rpc",
+			options: { thinkingLevel: "max" },
+		});
+		await expectHeld(gate);
+		const events = stack.manager.roster.audit(stack.context.sessionManager.getSessionId()).slice(-2);
+		expect(events.map((event) => event.data)).toMatchObject([{ outcome: "approved once" }, { outcome: "started" }]);
+		expect(events[0]?.caller).toMatch(/^rpc\//);
+		expect(events[1]?.caller).toBe(events[0]?.caller);
+		callers.push(events[0]!.caller);
+		gate.release();
+	}
+	expect(new Set(callers).size).toBe(2);
 });
 
 it("accepts a branch definition's own default effort without consulting the global definition", async () => {

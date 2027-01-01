@@ -185,6 +185,63 @@ describe("scheduled override approval", () => {
 		expect(errors()).toEqual([expect.stringContaining("override refused")]);
 	});
 
+	const parked = { ...explicit, quotaParked: true };
+	const refusal = (now: number) => ({ result: { model: "fixture/model", resetAt: now + 3 * DAY }, next: claim });
+	const edits: Record<string, Partial<ScheduledSubagent>> = {
+		quotaParked: { quotaParked: false },
+		until: { until: "2099-01-01T00:00:00.000Z" },
+	};
+
+	it.each(Object.keys(edits))("refuses an on-disk `%s` edit without probing", async (field) => {
+		const { scheduler, clock, spawn, errors, path, overrides } = setup();
+		const { id } = scheduler.addJob(job(parked), undefined, claim);
+		new ScheduleStore(path).update(id, edits[field] as Partial<ScheduledSubagent>);
+		await clock.advance(DAY);
+		expect(overrides.admit).not.toHaveBeenCalled();
+		expect(spawn).not.toHaveBeenCalled();
+		expect(errors()).toEqual([expect.stringContaining("override refused")]);
+	});
+
+	it("keeps the approval across its own re-park and starts once", async () => {
+		const { scheduler, clock, spawn, errors, overrides } = setup();
+		overrides.admit.mockResolvedValueOnce(refusal(clock.now()));
+		scheduler.addJob(job(parked), undefined, claim);
+		await clock.advance(60_000);
+		// Let the admission settle at the time of the fire.
+		await new Promise((resolve) => setImmediate(resolve));
+		await clock.advance(10 * DAY);
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(errors()).toEqual([]);
+		expect(overrides.admit).toHaveBeenCalledTimes(2);
+		expect(spawn).toHaveBeenCalledOnce();
+	});
+
+	it.each(Object.keys(edits))("never reauthorizes an on-disk `%s` edit by re-parking", async (field) => {
+		const { scheduler, clock, spawn, errors, path, overrides } = setup();
+		const { id } = scheduler.addJob(job(parked), undefined, claim);
+		overrides.admit.mockImplementationOnce(async () => {
+			new ScheduleStore(path).update(id, edits[field] as Partial<ScheduledSubagent>);
+			return refusal(clock.now());
+		});
+		await clock.advance(60_000);
+		// Let the admission settle at the time of the fire.
+		await new Promise((resolve) => setImmediate(resolve));
+		await clock.advance(10 * DAY);
+		expect(overrides.admit).toHaveBeenCalledOnce();
+		expect(spawn).not.toHaveBeenCalled();
+		expect(errors()).toEqual([expect.stringContaining("override refused")]);
+	});
+
+	it("reports an unreadable schedule file at fire time and leaves it alone", async () => {
+		const { scheduler, clock, spawn, errors, path } = setup();
+		scheduler.addJob(job());
+		writeFileSync(path, "{");
+		await clock.advance(60_000);
+		expect(spawn).not.toHaveBeenCalled();
+		expect(errors()).toEqual([expect.stringContaining("Cannot read schedule file")]);
+		expect(readFileSync(path, "utf8")).toBe("{");
+	});
+
 	it("does not revive the cached assignment when the store disappears", async () => {
 		const { scheduler, clock, spawn, validate, path } = setup();
 		const { id } = scheduler.addJob(job(explicit), undefined, claim);

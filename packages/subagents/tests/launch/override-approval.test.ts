@@ -25,6 +25,7 @@ function setup(enabled = true) {
 		overrides: {
 			enabled,
 			approve: vi.fn().mockResolvedValue(claim),
+			selectionFailed: vi.fn(),
 			refuse: vi.fn().mockReturnValue(new Error("Override refused.")),
 		},
 		warnedScopeMessages: new Set<string>(),
@@ -134,6 +135,13 @@ describe("awaitable top-level launch", () => {
 		manager.overrides.approve.mockRejectedValue(new Error("Override denied."));
 		await expect(launchTopLevel(pi, ctx, "general-purpose", "x", options)).rejects.toThrow(message);
 		expect(manager.spawn).not.toHaveBeenCalled();
+		if (_name === "an unresolved model") {
+			expect(manager.overrides.selectionFailed).toHaveBeenCalledWith(
+				{ model: "nope/missing" },
+				{ caller: expect.stringMatching(/^rpc\/anonymous\//), type: "general-purpose", source: "param" },
+				expect.stringContaining("Model not found"),
+			);
+		}
 	});
 
 	it("reports a refusal to the RPC caller", async () => {

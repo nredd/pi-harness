@@ -668,6 +668,8 @@ describe("cross-extension RPC", () => {
 
 		it("errors when ctx has no modelRegistry but a string model is given", async () => {
 			ctx = { session: true }; // no modelRegistry
+			const selectionFailed = vi.fn();
+			deps.selectionFailed = selectionFailed;
 			registerRpcHandlers(deps);
 			const reply = vi.fn();
 			events.on("subagents:rpc:spawn:reply:req-m4", reply);
@@ -675,13 +677,18 @@ describe("cross-extension RPC", () => {
 				requestId: "req-m4",
 				type: "general-purpose",
 				prompt: "x",
-				options: { model: "openai-codex/gpt-5.5" },
+				options: { model: "openai-codex/gpt-5.5", thinkingLevel: "max" },
 			});
 
 			await vi.waitFor(() => expect(reply).toHaveBeenCalled());
 			const call = (reply as ReturnType<typeof vi.fn>).mock.calls[0]![0];
 			expect(call.success).toBe(false);
 			expect(call.error).toMatch(/modelRegistry is unavailable/);
+			expect(selectionFailed).toHaveBeenCalledWith(
+				{ model: "openai-codex/gpt-5.5", thinking: "max" },
+				"general-purpose",
+				"registry unavailable",
+			);
 			expect(manager.spawn).not.toHaveBeenCalled();
 		});
 	});
@@ -746,11 +753,18 @@ describe("cross-extension RPC", () => {
 		it("refuses an out-of-scope string override, listing what is allowed", async () => {
 			// The reported case: a bare "sonnet" fuzzy-resolves across providers, so
 			// only the RESOLVED model can be compared against enabledModels.
+			const selectionFailed = vi.fn();
+			deps.selectionFailed = selectionFailed;
 			const call = await spawn("req-sc1", "sonnet");
 			expect(call.success).toBe(false);
 			expect(call.error).toMatch(/Model not in scope/);
 			expect(call.error).toContain('"sonnet"');
 			expect(call.error).toContain("  openai-codex/gpt-5.5");
+			expect(selectionFailed).toHaveBeenCalledWith(
+				{ model: "sonnet", thinking: undefined },
+				"general-purpose",
+				expect.stringMatching(/^Model not in scope:/),
+			);
 			expect(manager.spawn).not.toHaveBeenCalled();
 		});
 

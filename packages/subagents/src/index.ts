@@ -178,6 +178,7 @@ import {
 	definitionInputs,
 	describeSelection,
 	modelIdentityNote,
+	modelInputs,
 	modelSelectionNote,
 	modelShadowNote,
 	proposeModelTiers,
@@ -1919,6 +1920,16 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		if (!rpcHandle) {
 			rpcHandle = registerRpcHandlers({
 				homeDir: options.homeDir,
+				selectionFailed: (request, type, error) =>
+					manager.overrides.selectionFailed(
+						request,
+						{
+							caller: `rpc/anonymous/${nanoid()}`,
+							type: typeof type === "string" ? type : "unknown",
+							source: "param",
+						},
+						error,
+					),
 				events: pi.events,
 				pi,
 				getCtx: () => currentCtx,
@@ -3235,7 +3246,18 @@ Terse command-style prompts produce shallow, generic work.
 						registry: ctx.modelRegistry,
 						cwd: ctx.cwd,
 					});
-			if (typeof selection === "string") return { ...textResult(selection), isError: true };
+			if (typeof selection === "string") {
+				manager.overrides.selectionFailed(
+					params,
+					{
+						caller: "root",
+						type: subagentType,
+						source: modelInputs(subagentType, customConfig?.model, params.model)[0]!.source,
+					},
+					selection,
+				);
+				return { ...textResult(selection), isError: true };
+			}
 			let overrideClaim: OverrideClaim | undefined;
 			const explicit = overrideFields(params);
 			if (selection && manager.overrides.enabled && !params.schedule && explicit.length) {
@@ -5328,12 +5350,8 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	}
 
 	/** Explicit inspection output only: headless hosts have no notification UI. */
-	function presentInspection(
-		ctx: ExtensionCommandContext,
-		content: string,
-		level: "info" | "error",
-		title = "Agent roster",
-	) {
+	function presentInspection(ctx: ExtensionCommandContext, content: string, level: "info" | "error") {
+		const title = "Agent roster";
 		if (ctx.hasUI) {
 			if (openInspector(pi, ctx, { title, body: content, copyText: content })) return;
 			if (ctx.mode === "tui" && (level === "info" || content.includes("\n")))

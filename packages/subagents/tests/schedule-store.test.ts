@@ -5,10 +5,10 @@
  * load/save, parse-error self-heal, stale-lock recovery.
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { isProcessRunning, resolveStorePath, ScheduleStore } from "../src/schedule-store.ts";
 import type { ScheduledSubagent } from "../src/types.ts";
 
@@ -228,6 +228,47 @@ describe("run claims", () => {
 		store.claim("j", { ...live, leaseUntil: 200 }, 2, slot, false, () => false);
 		expect(store.get("j")).toMatchObject({ lastStatus: "error", lastSlot: 2, runOwner: live });
 		expect(store.claim("j", live, 2, slot)).toBeUndefined();
+	});
+
+	it.each([
+		["half-written file", (file: string) => writeFileSync(file, "{")],
+		[
+			"unreadable path",
+			(file: string) => {
+				rmSync(file);
+				mkdirSync(file);
+			},
+		],
+	])("aborts every locked operation on a %s without writing or dropping the cache", (_kind, damage) => {
+		const dir = makeTestTempDir("claim-", onTestFinished);
+		const file = join(dir, "s.json");
+		const store = new ScheduleStore(file);
+		store.add({ ...base });
+		damage(file);
+		const slot = { at: 1, schedule: "1m" };
+		expect(() => store.claim("j", owner, 1, slot)).toThrow(/Cannot read schedule file/);
+		const onLoadError = vi.fn();
+		store.onLoadError = onLoadError;
+		expect(store.claim("j", owner, 1, slot)).toBeUndefined();
+		expect(store.update("j", { enabled: false })).toBeUndefined();
+		expect(store.commitClaim("j", "tok", "1m", { enabled: false })).toBeUndefined();
+		store.renewLease("j", owner);
+		expect(store.remove("j")).toBe(false);
+		expect(() => store.add({ ...base, id: "k" })).toThrow(/was not saved/);
+		expect(onLoadError.mock.calls.map(([id]) => id)).toEqual(["j", "j", "j", "j", "j", "k"]);
+		store.reload();
+		expect(store.get("j")).toEqual(base);
+		if (_kind === "half-written file") expect(readFileSync(file, "utf-8")).toBe("{");
+		expect(existsSync(`${file}.lock`)).toBe(false);
+	});
+
+	it("does not overwrite a file that was missing at first and is corrupt later", () => {
+		const dir = makeTestTempDir("claim-", onTestFinished);
+		const file = join(dir, "s.json");
+		const store = new ScheduleStore(file);
+		writeFileSync(file, "{");
+		expect(() => store.add({ ...base })).toThrow(/Cannot read schedule file/);
+		expect(readFileSync(file, "utf-8")).toBe("{");
 	});
 
 	it("renews only the caller's own lease and matching claimId", () => {

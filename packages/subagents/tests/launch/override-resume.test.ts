@@ -93,6 +93,42 @@ describe("live resume", () => {
 		}
 	});
 
+	it("discloses the live effort and refuses one changed while the owner decides", async () => {
+		const stack = await finished();
+		const session = stack.record.session!;
+		Object.assign(session, { thinkingLevel: "low" });
+		const reply = stack.pendingAnswer();
+		const refused = expect(resume(stack, true)).rejects.toThrow(/override refused/);
+		await vi.waitFor(() => expect(stack.select).toHaveBeenCalledOnce());
+		const title = stack.select.mock.calls[0]![0];
+		expect(JSON.parse(title.slice(title.indexOf("\n") + 1))).toMatchObject({
+			thinking: "max",
+			effectiveThinking: "low",
+		});
+		Object.assign(session, { thinkingLevel: "high" });
+		reply("Approve once");
+		await refused;
+		expect(stack.starts()).toBe(1);
+	});
+
+	it("starts nothing when the live effort changes while an approved resume is queued", async () => {
+		const stack = await finished();
+		const session = stack.record.session!;
+		Object.assign(session, { thinkingLevel: "low" });
+		stack.answer("Approve once");
+		stack.manager.setMaxConcurrent(1);
+		const gate = stack.holdAt(heldTool);
+		await stack.agent({ run_in_background: true, description: "slot holder" });
+		await expectHeld(gate);
+		await resume(stack, true);
+		expect(stack.record.status).toBe("queued");
+		Object.assign(session, { thinkingLevel: "high" });
+		gate.release();
+		await vi.waitFor(() => expect(stack.record.status).toBe("error"));
+		expect(stack.record.error).toMatch(/stale queued dispatch/);
+		expect(stack.starts()).toBe(2);
+	});
+
 	it("asks again when steer_subagent or a mention continues it", async () => {
 		const stack = await finished();
 		stack.answer("Deny");

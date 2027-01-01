@@ -1335,10 +1335,9 @@ export class AgentManager {
 			options.recheckOverride?.();
 			const selected = options.modelSelection;
 			if (selected && needsModelAdmission(selected)) {
-				const hadTierBinding = Boolean(selected.tierBinding);
 				const block = await admitModelSelection(selected, ctx.modelRegistry, pi.events);
-				// Admission may drop an approved tier, but an inherited baseline is free to fail over.
-				if (hadTierBinding) options.recheckOverride?.();
+				// Every router wait can outlive the root, including inherited tier admission.
+				options.recheckOverride?.();
 				// A child that only inherits an admitted parent has no tier of its own to disclose.
 				if (selected.tier) record.modelTier = tierDisclosure(selected.tier);
 				record.modelFallback = selected.fallback;
@@ -1558,7 +1557,7 @@ export class AgentManager {
 						}
 					}
 				}
-				this.overrides.started(record, session.model, session.thinkingLevel);
+				this.overrides.started(record, session.model, session.thinkingLevel, options.rpcCaller);
 				// The transcript says it too: it is what someone opens to find out what ran.
 				if (record.modelFallback && record.outputFile)
 					appendModelFallbackEntry(record.outputFile, record.id, record.modelFallback);

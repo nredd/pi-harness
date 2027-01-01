@@ -90,6 +90,8 @@ export interface ModelSelection {
 	tier?: TierOutcome;
 	/** A prepared binding is resolved with admission before starting the child. */
 	tierBinding?: TierBinding;
+	/** Inherited route for disclosure and approval, not a second admission request. */
+	inheritedBinding?: TierBinding;
 	tierAdmitted?: boolean;
 	/** Startup-only parent floor if credentials/profile disappear between preflight and admission. */
 	tierParent?: Model<Api>;
@@ -222,6 +224,8 @@ function prepareModelSelection(request: ModelSelectionRequest, allowed?: Readonl
 	}
 	// Only a selection that can end up on the parent model needs the parent's admission.
 	const parent = request.parentBaseline;
+	if (parent && selection.outcome !== "resolved")
+		selection.inheritedBinding = parent.tierBinding ?? parent.inheritedBinding;
 	if (parent && needsModelAdmission(parent) && (selection.outcome !== "resolved" || selection.tierBinding))
 		selection.parentBaseline = parent;
 	return selection;
@@ -358,7 +362,8 @@ async function admitParentBaseline(
 	delete selection.parentBaseline;
 	// Later rechecks preview from the model the parent was admitted on.
 	const inputs = inputsBySelection.get(selection);
-	if (inputs) inputsBySelection.set(selection, { ...inputs, parentModel: parent.model, parentBaseline: undefined });
+	if (inputs) inputsBySelection.set(selection, { ...inputs, parentModel: parent.model, parentBaseline: parent });
+	selection.inheritedBinding = parent.tierBinding ?? parent.inheritedBinding;
 	return { block, model: parent.model };
 }
 

@@ -9,7 +9,7 @@ import { errorMessage } from "../error-message.ts";
 import { SUBAGENT_CREATED_EVENT } from "../events.ts";
 import { resolveTurnCap } from "../invocation-config.ts";
 import { notifyScopeWarning } from "../model-scope.ts";
-import { definitionInputs, type ModelSelection, selectModel } from "../model-selection.ts";
+import { definitionInputs, type ModelSelection, modelInputs, selectModel } from "../model-selection.ts";
 import {
 	appendModelFallbackEntry,
 	appendModelTierEntry,
@@ -270,10 +270,21 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 				registry: ctxRef.modelRegistry,
 				cwd: ctxRef.cwd,
 			});
-			if (typeof selection === "string") throw new Error(selection);
 			// The event bus supplies data, not an authenticated extension identity. Bind
 			// this invocation, never a caller-supplied name or reusable requestId.
 			const rpcCaller = `rpc/anonymous/${nanoid()}`;
+			if (typeof selection === "string") {
+				manager.overrides.selectionFailed(
+					params,
+					{
+						caller: rpcCaller,
+						type: resolvedType,
+						source: modelInputs(resolvedType, config?.model, params.model)[0]!.source,
+					},
+					selection,
+				);
+				throw new Error(selection);
+			}
 			const overrideClaim = await manager.overrides.approve(
 				{ caller: rpcCaller, type: resolvedType, prompt, selection },
 				params,

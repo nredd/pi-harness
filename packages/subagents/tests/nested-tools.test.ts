@@ -317,6 +317,10 @@ describe("child-safe nested Agent tools", () => {
 	it("applies the scopeModels allowlist to a caller-supplied model", async () => {
 		writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ enabledModels: ["anthropic/allowed"] }));
 		setScopeModelsEnabled(true);
+		const roster = new AgentRoster(() => []);
+		const overrides = new OverridePolicy(true, undefined, roster);
+		overrides.bind({ ...ctx(), sessionManager: { getSessionId: () => "root" } });
+		manager = { ...manager, overrides };
 		const [agent] = tools();
 
 		const blocked = await execute(agent, {
@@ -327,9 +331,16 @@ describe("child-safe nested Agent tools", () => {
 		});
 		expect(blocked.isError).toBe(true);
 		expect(blocked.content[0].text).toContain("Model not in scope");
+		expect(roster.audit("root")).toMatchObject([
+			{
+				caller: expect.stringMatching(/^agent\//),
+				data: { source: "param", effective: "unknown", outcome: "selection failed", reason: "model not in scope" },
+			},
+		]);
 		expect(spawnAndWait).not.toHaveBeenCalled();
 
-		const inScope = await execute(agent, {
+		manager = { ...manager, overrides: undefined };
+		const inScope = await execute(tools()[0], {
 			subagent_type: "scout",
 			description: "find files",
 			prompt: "Find them",

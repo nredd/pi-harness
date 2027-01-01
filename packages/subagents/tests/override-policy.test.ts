@@ -108,6 +108,30 @@ it("shares the roster sequence, isolates roots and fingerprints requested and ef
 	expect(roster.audit("session")).toHaveLength(4);
 });
 
+it("classifies selection failures without retaining diagnostics and ignores unset requests", () => {
+	const roster = new AgentRoster(() => []);
+	const policy = new OverridePolicy(true, undefined, roster);
+	policy.bind(root());
+	const target = { caller: "root", type: "worker", source: "definition" as const };
+	policy.selectionFailed({}, target, "private diagnostic");
+	expect(roster.audit("session")).toEqual([]);
+	for (const [error, reason] of [
+		["Model tier @secret is unmapped.", "tier unavailable"],
+		["registry unavailable", "registry unavailable"],
+		["private diagnostic", "selection error"],
+	] as const) {
+		policy.selectionFailed({ thinking: "max" }, target, error);
+		expect(roster.audit("session").at(-1)?.data).toMatchObject({
+			source: "definition",
+			thinking: "max",
+			effective: "unknown",
+			outcome: "selection failed",
+			reason,
+		});
+	}
+	expect(JSON.stringify(roster.audit("session"))).not.toContain("private diagnostic");
+});
+
 it("keeps cancelled dialogs in their original root and skips unavailable audit roots", async () => {
 	const roster = new AgentRoster(() => []);
 	const policy = new OverridePolicy(true, undefined, roster);

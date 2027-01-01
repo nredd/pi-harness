@@ -108,11 +108,16 @@ export class ScheduleStore {
 	private filePath: string;
 	private lockPath: string;
 	private jobs = new Map<string, ScheduledSubagent>();
+	/** The file was once read or found missing, so a bad read now may not be overwritten. */
+	private loaded = false;
+
+	/** Told of a locked operation aborted on an unreadable file; without it the operation throws. */
+	onLoadError?: (jobId: string, error: Error) => void;
 
 	constructor(filePath: string) {
 		this.filePath = filePath;
 		this.lockPath = `${filePath}.lock`;
-		this.load();
+		this.reload();
 	}
 
 	/** Backing file path (identifies the store across rebuilt instances). */
@@ -120,9 +125,13 @@ export class ScheduleStore {
 		return this.filePath;
 	}
 
-	/** Re-read the backing file, picking up writes made through another instance. */
+	/** Re-read the backing file, picking up writes made through another instance; a failed read keeps the cache. */
 	reload(): void {
-		this.load();
+		try {
+			this.load();
+		} catch {
+			/* every mutation reads again under the lock and reports the failure */
+		}
 	}
 
 	/** Create the backing directory lazily — only when we're about to persist. */
@@ -130,17 +139,16 @@ export class ScheduleStore {
 		mkdirSync(dirname(this.filePath), { recursive: true });
 	}
 
-	/** Load from disk into the in-memory cache. Silent on parse errors. */
+	/** Load from disk into the cache. A missing file empties it; a failed read or parse throws and keeps it. */
 	private load(): void {
-		// A removed or unreadable file must not leave a cached assignment eligible to fire.
-		this.jobs.clear();
-		if (!existsSync(this.filePath)) return;
 		try {
 			const data: ScheduleStoreData = JSON.parse(readFileSync(this.filePath, "utf-8"));
-			for (const j of data.jobs ?? []) this.jobs.set(j.id, j);
-		} catch {
-			/* corrupt — start fresh, next save rewrites */
+			this.jobs = new Map((data.jobs ?? []).map((job) => [job.id, job]));
+		} catch (e) {
+			if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+			this.jobs.clear();
 		}
+		this.loaded = true;
 	}
 
 	/** Atomic write via temp file + rename (POSIX-atomic). */
@@ -149,14 +157,29 @@ export class ScheduleStore {
 		const tmp = `${this.filePath}.tmp`;
 		writeFileSync(tmp, JSON.stringify(data, null, 2));
 		renameSync(tmp, this.filePath);
+		this.loaded = true;
 	}
 
-	/** Acquire lock → reload → mutate → save → release. */
-	private withLock<T>(fn: () => T): T {
+	/**
+	 * Acquire lock → reload → mutate → save → release. An unreadable file aborts before `fn`
+	 * and writes nothing; only a file that was corrupt from the start is rewritten.
+	 */
+	private withLock<T>(jobId: string, fn: () => T): T | undefined {
 		this.ensureDir();
 		acquireLock(this.lockPath);
 		try {
-			this.load();
+			try {
+				this.load();
+			} catch (e) {
+				// A filesystem error carries a `code`; bad content does not.
+				if (this.loaded || (e as NodeJS.ErrnoException).code !== undefined) {
+					// The cause is not quoted: a parse message repeats file content, prompts included.
+					const error = new Error(`Cannot read schedule file '${this.filePath}'; nothing was written`, { cause: e });
+					if (!this.onLoadError) throw error;
+					this.onLoadError(jobId, error);
+					return undefined;
+				}
+			}
 			const result = fn();
 			this.save();
 			return result;
@@ -182,10 +205,13 @@ export class ScheduleStore {
 		return this.jobs.get(id);
 	}
 
+	/** Throws when the file is unreadable, even with `onLoadError` set: a caller must not believe it was added. */
 	add(job: ScheduledSubagent): void {
-		this.withLock(() => {
+		const added = this.withLock(job.id, () => {
 			this.jobs.set(job.id, job);
+			return true;
 		});
+		if (!added) throw new Error(`Scheduled job "${job.name}" was not saved`);
 	}
 
 	/** `patch` may be a function of the freshly reloaded job, evaluated under the lock. */
@@ -196,7 +222,7 @@ export class ScheduleStore {
 		// No-op fast path — an unknown id changes nothing, so don't lock or touch
 		// disk (which would otherwise lazily create the backing directory).
 		if (!this.jobs.has(id)) return undefined;
-		return this.withLock(() => {
+		return this.withLock(id, () => {
 			const existing = this.jobs.get(id);
 			if (!existing) return undefined;
 			const updated = { ...existing, ...(typeof patch === "function" ? patch(existing) : patch) };
@@ -223,7 +249,7 @@ export class ScheduleStore {
 		recoverPark = false,
 		check?: (job: ScheduledSubagent) => boolean,
 	): { job: ScheduledSubagent; prior: ScheduledSubagent["lastStatus"] } | undefined {
-		return this.withLock(() => {
+		return this.withLock(id, () => {
 			const job = this.jobs.get(id);
 			if (!job?.enabled) return undefined;
 			if (job.until !== undefined && now >= new Date(job.until).getTime()) return undefined;
@@ -264,15 +290,15 @@ export class ScheduleStore {
 		id: string,
 		claimId: string,
 		schedule: string,
-		patch: Partial<ScheduledSubagent>,
+		patch: Partial<ScheduledSubagent> | ((job: ScheduledSubagent) => Partial<ScheduledSubagent>),
 	): ScheduledSubagent | undefined {
 		if (!this.jobs.has(id)) return undefined;
-		return this.withLock(() => {
+		return this.withLock(id, () => {
 			const existing = this.jobs.get(id);
 			if (!existing?.enabled || existing.schedule !== schedule || existing.runOwner?.claimId !== claimId) {
 				return undefined;
 			}
-			const updated = { ...existing, ...patch };
+			const updated = { ...existing, ...(typeof patch === "function" ? patch(existing) : patch) };
 			this.jobs.set(id, updated);
 			return updated;
 		});
@@ -281,7 +307,7 @@ export class ScheduleStore {
 	/** Extend this process's claim; a claim lost to another owner or removed is left alone. */
 	renewLease(id: string, owner: RunOwner): void {
 		if (!this.jobs.has(id)) return;
-		this.withLock(() => {
+		this.withLock(id, () => {
 			const job = this.jobs.get(id);
 			if (job?.runOwner?.pid === owner.pid && (owner.claimId === undefined || job.runOwner.claimId === owner.claimId)) {
 				this.jobs.set(id, { ...job, runOwner: owner });
@@ -292,7 +318,7 @@ export class ScheduleStore {
 	remove(id: string): boolean {
 		// No-op fast path — see update().
 		if (!this.jobs.has(id)) return false;
-		return this.withLock(() => this.jobs.delete(id));
+		return this.withLock(id, () => this.jobs.delete(id)) ?? false;
 	}
 
 	/** Delete the backing file (used when no jobs remain, optional cleanup). */

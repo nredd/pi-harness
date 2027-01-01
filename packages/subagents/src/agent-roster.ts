@@ -18,6 +18,7 @@ export interface RootAuditEventMap {
 		effective: string;
 		effectiveThinking?: string;
 		outcome: string;
+		reason?: string;
 	};
 }
 

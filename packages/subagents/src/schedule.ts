@@ -58,10 +58,12 @@ export type ScheduleChangeEvent =
 /** After an edit retain only the request for refusal, even if the edit cleared the explicit fields. */
 type HeldClaim = { claim: OverrideClaim; call: string } | { claim: Pick<OverrideClaim, "request">; call: undefined };
 
-/** The fields of a job an approval covers: everything that reaches the launch, but not its start time. */
+/** The fields of a job an approval covers: its timing and everything that reaches the launch. */
 function approvedCall(job: ScheduledSubagent): string {
 	return JSON.stringify([
 		job.scheduleType,
+		job.schedule,
+		job.quotaParked,
 		job.until,
 		job.subagent_type,
 		job.prompt,
@@ -253,6 +255,7 @@ export class SubagentScheduler {
 		this.ctx = ctx;
 		this.manager = manager;
 		this.store = store;
+		store.onLoadError = (jobId, error) => this.emit({ type: "error", jobId, error: error.message });
 
 		for (const job of store.list()) {
 			if (job.enabled) {
@@ -987,18 +990,32 @@ export class SubagentScheduler {
 		claimId: string,
 		onLoss: (fires: number) => void,
 	): void {
-		const updated = store.commitClaim(job.id, claimId, job.schedule, {
-			enabled: true,
-			schedule: new Date(plan.startAt).toISOString(),
-			lastStatus: undefined,
-			lastSlot: undefined,
-			runOwner: undefined,
-			quotaParked: true,
+		// This re-park moves the approval with the job, unless the stored job was edited since it was approved.
+		const held = this.claims.get(job.id);
+		let approved = false;
+		const updated = store.commitClaim(job.id, claimId, job.schedule, (stored) => {
+			approved = held?.call === approvedCall(stored);
+			return {
+				enabled: true,
+				schedule: new Date(plan.startAt).toISOString(),
+				lastStatus: undefined,
+				lastSlot: undefined,
+				runOwner: undefined,
+				quotaParked: true,
+			};
 		});
 		const { fires } = releaseFire(store, job.id, token);
 		if (!updated) {
 			onLoss(fires);
 			return;
+		}
+		if (held) {
+			this.claims.set(
+				job.id,
+				approved
+					? { claim: held.claim as OverrideClaim, call: approvedCall(updated) }
+					: { claim: { request: held.claim.request }, call: undefined },
+			);
 		}
 		this.unscheduleJob(job.id);
 		this.scheduleJob(updated, { kind: "wait", waitMs: plan.waitMs });

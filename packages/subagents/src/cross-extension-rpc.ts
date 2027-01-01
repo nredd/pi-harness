@@ -62,6 +62,8 @@ const NOT_RUNNING = "Agent is not running";
 
 export interface RpcDeps {
 	homeDir?: string;
+	/** Observe an explicit model rejected before the launch funnel. */
+	selectionFailed?: (request: { model: string; thinking?: string }, type: string, error: string) => void;
 	events: EventBus;
 	pi: unknown; // passed through to manager.spawn
 	getCtx: () => unknown | undefined; // returns current ExtensionContext
@@ -137,6 +139,15 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
 				// override would otherwise interpolate as "[object Object]".
 				const label = typeof override === "string" ? override : `${override.provider}/${override.id}`;
 				if (!modelRegistry) {
+					deps.selectionFailed?.(
+						{
+							model: label,
+							thinking:
+								typeof normalizedOptions.thinkingLevel === "string" ? normalizedOptions.thinkingLevel : undefined,
+						},
+						type,
+						"registry unavailable",
+					);
 					throw new Error(`Model override "${label}" provided but ctx.modelRegistry is unavailable`);
 				}
 				const selection = selectModel({
@@ -147,7 +158,18 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
 					registry: modelRegistry,
 					cwd: cwd ?? process.cwd(),
 				});
-				if (typeof selection === "string") throw new Error(selection);
+				if (typeof selection === "string") {
+					deps.selectionFailed?.(
+						{
+							model: label,
+							thinking:
+								typeof normalizedOptions.thinkingLevel === "string" ? normalizedOptions.thinkingLevel : undefined,
+						},
+						type,
+						selection,
+					);
+					throw new Error(selection);
+				}
 			}
 
 			const id = await manager.spawn(pi, ctx, type, prompt, normalizedOptions);

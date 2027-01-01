@@ -143,6 +143,16 @@ it("allows member failover within both approved and configured tiers", async () 
 	expect((await nested(parentId)).model).toBe("y");
 });
 
+it("refuses a thinking-only child when the root changes during baseline admission", async () => {
+	const { parentId, nested, stack } = await overriddenParent("@pair");
+	const stop = stack.pi.events.on("router:rpc:admit", () => {
+		stack.context.sessionManager.getSessionId = () => "changed";
+	});
+	onTestFinished(stop);
+	expect((await nested(parentId, { thinking: "low" })).text).toMatch(/stale queued dispatch/);
+	expect((await import("../src/agent-runner.ts")).runAgent).toHaveBeenCalledTimes(1);
+});
+
 it("allows baseline failover for a thinking-only override", async () => {
 	const { parentId, nested, blocked, stack } = await overriddenParent("@pair");
 	blocked.add("test/x");
