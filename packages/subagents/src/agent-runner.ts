@@ -630,8 +630,6 @@ export interface RunOptions {
 	 * a returned string refuses the run with it. Internal, like `resumeSessionFile`.
 	 */
 	verifyResumeFile?: () => string | undefined;
-	/** Throws once this run's override approval is stale; asked after setup, before the first prompt. Internal. */
-	recheckOverride?: () => void;
 	/**
 	 * True when another agent spawned this one. Only top-level agents get a
 	 * handle, so only they can be reopened by name — which is the whole reason
@@ -1814,13 +1812,6 @@ async function runClaimedAgent(
 	}
 	childCallGate.ready = true;
 
-	// Setup awaited above: the root session that approved this run may be gone.
-	try {
-		options.recheckOverride?.();
-	} catch (error) {
-		await shutdownChildSession(session);
-		throw error;
-	}
 	options.onSessionCreated?.(session);
 
 	const run = observeRun(session, {

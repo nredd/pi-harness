@@ -64,7 +64,7 @@ None of them: the slot stays `PENDING`. A delegated worker hands such a slot to 
 
 The `Parent design critic` gets the strongest model your harness lets you choose, else its default. Choose no model or thinking level for any other slot.
 
-Pi: call `Agent` with that name as `subagent_type`, `run_in_background: true` (blocking calls in Plan mode) and no `model` or `thinking` override, so `agentModels` picks the reviewer. Only the `Parent design critic` slot passes `model: "@frontier"`, without `thinking`. That asks for the model and approves nothing: the `Launch overrides` rule in the `shipping-contract` skill still applies.
+Pi: call `Agent` with that name as `subagent_type`, `run_in_background: true` (blocking calls in Plan mode) and no `model` or `thinking` override, also for the `Parent design critic`, so `agentModels` picks every reviewer (`Launch overrides` rule in the `shipping-contract` skill).
 
 The role texts are `agents/<name>.md`, beside the `skills/` folder this file really lives in. This skill's folder may be a link, so follow it: `cd -P <this skill's folder>/../../agents`. If the role text is not there, the slot stays `PENDING`. Pass the body without its frontmatter, which describes Pi's agent; the body says how to read in another harness.
 

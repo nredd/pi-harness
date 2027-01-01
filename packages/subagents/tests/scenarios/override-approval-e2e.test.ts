@@ -356,65 +356,6 @@ describe("one-off override approval e2e", () => {
 		expect(starts).toContainEqual(expect.objectContaining({ as: "in-scope", model: "once/big" }));
 	});
 
-	it.each([
-		["big", "once/big"],
-		["once/big", "big"],
-		["@frontier", "once/big"],
-		["once/big", "@frontier"],
-	])("does not carry an approval of `%s` over to `%s` for the same model", async (first, second) => {
-		const prompts: ReturnType<typeof asked>[] = [];
-		const { h, starts, results } = await host(
-			async (title) => {
-				prompts.push(asked(title));
-				return prompts.length === 1 ? "Approve once" : "Deny";
-			},
-			{ modelAliases: { big: ["once/big"] }, modelTiers: { frontier: ["once/big"] } },
-		);
-		const call = (model: string) => agent("fallback", { as: "review" }, { model });
-		const approved = await round(h, results, { as: "root-1", calls: [call(first)] });
-		const copied = await round(h, results, { as: "root-2", calls: [call(second)] });
-
-		expect(approved).toEqual([expect.objectContaining({ isError: false })]);
-		expect(copied).toEqual([expect.objectContaining({ isError: true })]);
-		expect(prompts.map((prompt) => prompt.model)).toEqual([first, second]);
-		for (const prompt of prompts) expect(JSON.stringify(prompt.route)).toContain("once/big");
-		expect(starts.filter((start) => start.as === "review").map((start) => start.model)).toEqual(["once/big"]);
-	});
-
-	it.each([
-		["both approved", ["P", "Q"], { P: "Approve once", Q: "Approve once" }, ["P", "Q"]],
-		["only the first approved", ["P", "Q"], { P: "Approve once", Q: "Deny" }, ["P"]],
-		["only the second approved", ["P", "Q"], { P: "Deny", Q: "Approve once" }, ["Q"]],
-	])("answers parallel requests independently: %s", async (_name, calls, answers, started) => {
-		const prompted: string[] = [];
-		let open = 0;
-		let mostOpen = 0;
-		const { h, starts, results } = await host(async (title) => {
-			const body = asked(title).assignment;
-			const { as } = JSON.parse(body.slice(SCRIPT.length)) as Script;
-			prompted.push(as);
-			mostOpen = Math.max(mostOpen, ++open);
-			// Let the sibling call reach the gate while this dialog is still open.
-			await new Promise((resolve) => setTimeout(resolve, 20));
-			open--;
-			return (answers as Record<string, string>)[as];
-		});
-		const replies = await round(h, results, {
-			as: "root",
-			calls: calls.map((as) => agent("fallback", { as }, { model: "once/big" })),
-		});
-
-		expect(prompted.toSorted()).toEqual(calls);
-		expect(mostOpen).toBe(1);
-		expect(replies.map((reply) => !reply.isError)).toEqual(calls.map((as) => started.includes(as)));
-		expect(
-			starts
-				.filter((start) => start.model === "once/big")
-				.map((start) => start.as)
-				.sort(),
-		).toEqual(started);
-	});
-
 	it("starts one of two identical parallel calls when the owner approves only one", async () => {
 		let prompts = 0;
 		const { h, starts, results, admissions } = await host(async () => (++prompts === 1 ? "Approve once" : "Deny"));

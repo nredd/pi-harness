@@ -11,8 +11,6 @@
  *   - `executeJob` calls `manager.spawn(..., { bypassQueue: true })` instead
  *     of dispatching a user message — schedule fires bypass maxConcurrent so
  *     a 5-minute interval can't be deferred behind 4 long-running agents.
- *   - With override approval on, an explicit `model`/`thinking` job is a one-shot
- *     whose claim lives in memory only: never persisted, gone on stop or restart.
  *   - Result delivery is implicit: spawn → background completion → existing
  *     `subagent-notification` path. No new delivery code.
  */
@@ -26,14 +24,7 @@ import { getAgentConfig, resolveSpawnType } from "./agent-types.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
 import { resolveTurnCap } from "./invocation-config.ts";
 import { notifyScopeWarning } from "./model-scope.ts";
-import {
-	admitModelSelection,
-	definitionInputs,
-	type ModelSelection,
-	selectionInputs,
-	selectModel,
-} from "./model-selection.ts";
-import { type OverrideClaim, type OverrideRequest, overrideFields } from "./override-policy.ts";
+import { admitModelSelection, type ModelSelection, selectModel } from "./model-selection.ts";
 import {
 	type AdmissionOptions,
 	checkAdmission,
@@ -44,14 +35,7 @@ import {
 	parkPlan,
 	type QuotaBlock,
 } from "./quota-admission.ts";
-import {
-	type FireSlot,
-	foreignOwnerLive,
-	LEASE_MS,
-	LEASE_RENEW_MS,
-	type ScheduleStore,
-	validateJob,
-} from "./schedule-store.ts";
+import { type FireSlot, foreignOwnerLive, LEASE_MS, LEASE_RENEW_MS, type ScheduleStore } from "./schedule-store.ts";
 import type { IsolationMode, ScheduledSubagent, SubagentType, ThinkingLevel } from "./types.ts";
 
 /** Event emitted on `pi.events` for cross-extension consumers. */
@@ -62,36 +46,6 @@ export type ScheduleChangeEvent =
 	| { type: "fired"; jobId: string; agentId: string; name: string }
 	| { type: "error"; jobId: string; error: string };
 
-/** After an edit retain only the request for refusal, even if the edit cleared the explicit fields. */
-type HeldClaim = { claim: OverrideClaim; call: string } | { claim: Pick<OverrideClaim, "request">; call: undefined };
-
-/** The fields of a job an approval covers: its timing and everything that reaches the launch. */
-function approvedCall(job: ScheduledSubagent): string {
-	return JSON.stringify([
-		job.revision,
-		job.scheduleType,
-		job.schedule,
-		job.quotaParked,
-		job.until,
-		job.subagent_type,
-		job.prompt,
-		job.model,
-		job.thinking,
-		job.overrideFields,
-		job.max_turns,
-		job.isolated,
-		job.isolation,
-	]);
-}
-
-/** The request a stored job makes for `fields`, for the policy's refusal. */
-function requestOf(job: ScheduledSubagent, fields: readonly (keyof OverrideRequest)[]): OverrideRequest {
-	return {
-		model: fields.includes("model") ? job.model : undefined,
-		thinking: fields.includes("thinking") ? job.thinking : undefined,
-	};
-}
-
 /** Params accepted at job creation — ID, timestamps, and state are derived. */
 export interface NewJobInput {
 	name: string;
@@ -101,8 +55,6 @@ export interface NewJobInput {
 	prompt: string;
 	model?: string;
 	thinking?: ThinkingLevel;
-	/** The explicitly passed fields; omitted counts every supplied `model`/`thinking` as explicit. */
-	overrideFields?: readonly (keyof OverrideRequest)[];
 	max_turns?: number;
 	isolated?: boolean;
 	isolation?: IsolationMode;
@@ -236,8 +188,6 @@ export class SubagentScheduler {
 	private deadlines = new Map<string, TimerHandle>();
 	private scheduled = new Map<string, object>();
 	private parkBudgets = new Map<string, ParkBudget>();
-	/** Scheduled approvals and invalidated requests by job id. */
-	private claims = new Map<string, HeldClaim>();
 	private admissions = new Map<string, Set<AbortController>>();
 	/** Newest pending admission per job that wrote "running", with the status it replaced. */
 	private pendingRuns = new Map<string, { token: AbortController; prior: ScheduledSubagent["lastStatus"] }>();
@@ -263,7 +213,6 @@ export class SubagentScheduler {
 		this.ctx = ctx;
 		this.manager = manager;
 		this.store = store;
-		store.onLoadError = (jobId, error) => this.emit({ type: "error", jobId, error: error.message });
 
 		for (const job of store.list()) {
 			if (job.enabled) {
@@ -313,8 +262,6 @@ export class SubagentScheduler {
 		this.admissions.clear();
 		this.pendingRuns.clear();
 		this.scheduled.clear();
-		// A re-bind or session switch cannot carry an approval over.
-		this.claims.clear();
 		// `parkBudgets` outlives a stop: a same-process re-bind resumes each park's elapsed wait.
 		this.store = undefined;
 		this.pi = undefined;
@@ -335,7 +282,7 @@ export class SubagentScheduler {
 	 * Build a `ScheduledSubagent` from user input. Validates the schedule
 	 * format and tags `scheduleType`. Throws on invalid input.
 	 */
-	buildJob(input: NewJobInput): ScheduledSubagent & { overrideFields: (keyof OverrideRequest)[] } {
+	buildJob(input: NewJobInput): ScheduledSubagent {
 		const detected = SubagentScheduler.detectSchedule(input.schedule, this.clock.now());
 		return {
 			id: nanoid(10),
@@ -349,7 +296,6 @@ export class SubagentScheduler {
 			prompt: input.prompt,
 			model: input.model,
 			thinking: input.thinking,
-			overrideFields: [...(input.overrideFields ?? overrideFields(input))],
 			max_turns: input.max_turns,
 			isolated: input.isolated,
 			isolation: input.isolation,
@@ -360,12 +306,8 @@ export class SubagentScheduler {
 		};
 	}
 
-	/**
-	 * Add a job, persist, and arm if enabled. `timing` arms a quota park against elapsed time.
-	 * With override approval on, explicit fields need the `overrideClaim` approved for this call
-	 * and a one-shot schedule; nothing is written otherwise. Returns the stored job.
-	 */
-	addJob(input: NewJobInput, timing?: ParkTiming, overrideClaim?: OverrideClaim): ScheduledSubagent {
+	/** Add a job, persist, and arm if enabled. `timing` arms a quota park against elapsed time. Returns the stored job. */
+	addJob(input: NewJobInput, timing?: ParkTiming): ScheduledSubagent {
 		const store = this.requireStore();
 		// A run finalized by a pre-re-bind scheduler wrote through its own store.
 		store.reload();
@@ -375,23 +317,9 @@ export class SubagentScheduler {
 		}
 		// Validate before reaping: a rejected add must not delete anything.
 		const job = this.buildJob(input);
-		validateJob(job);
-		const fields = job.overrideFields;
-		const { overrides } = this.requireManager();
-		if (fields.length > 0 && overrides.enabled) {
-			const refuse = (reason: string): Error =>
-				overrides.refuse(requestOf(job, fields), reason, { caller: "root", type: job.subagent_type });
-			if (job.scheduleType !== "once") throw refuse("a recurring schedule cannot carry a one-off override");
-			if (!overrideClaim) throw refuse("no approval for this scheduled call");
-		}
-		// Transfer the decision before any store write, never reusing the tool's claim.
-		const held =
-			overrideClaim &&
-			overrides.defer(overrideClaim, job.prompt, requestOf(job, fields), job.quotaParked ? undefined : job.schedule);
 		// A finished job only holds its name for display; the new job takes it over.
 		for (const old of sameName) this.removeJob(old.id);
 		store.add(job);
-		if (held) this.claims.set(job.id, { claim: held, call: approvedCall(job) });
 		const initialTiming =
 			timing ??
 			(job.quotaParked ? { kind: "wait", waitMs: new Date(job.schedule).getTime() - this.clock.now() } : undefined);
@@ -405,7 +333,6 @@ export class SubagentScheduler {
 		if (!store.get(id)) return false;
 		this.unscheduleJob(id);
 		this.parkBudgets.delete(id);
-		this.claims.delete(id);
 		const ok = store.remove(id);
 		if (ok) this.emit({ type: "removed", jobId: id });
 		return ok;
@@ -420,24 +347,14 @@ export class SubagentScheduler {
 		const store = this.requireStore();
 		// A new schedule restarts slot numbering; the old one's last slot would block it.
 		let scheduleChanged = false;
-		let timingChanged = false;
 		const updated = store.update(id, (job) => {
-			timingChanged = timing !== undefined || ("quotaParked" in patch && patch.quotaParked !== job.quotaParked);
-			scheduleChanged = patch.schedule !== undefined && patch.schedule !== job.schedule;
-			const next = { ...patch, ...(scheduleChanged ? { lastSlot: undefined } : {}) };
-			// Stored, so an edit here voids an approval another process holds even after it is undone.
-			const material =
-				timingChanged ||
-				(patch.enabled !== undefined && patch.enabled !== job.enabled) ||
-				approvedCall({ ...job, ...next, revision: job.revision }) !== approvedCall(job);
-			return { ...next, revision: material ? (job.revision ?? 0) + 1 : job.revision };
+			if (patch.schedule !== undefined && patch.schedule !== job.schedule) {
+				scheduleChanged = true;
+				return { ...patch, lastSlot: undefined };
+			}
+			return patch;
 		});
 		if (!updated) return undefined;
-		// Only the scheduler's own quota re-park may move an approved launch.
-		const held = this.claims.get(id);
-		if (held && (timingChanged || scheduleChanged || !updated.enabled || held.call !== approvedCall(updated))) {
-			this.claims.set(id, { claim: { request: held.claim.request }, call: undefined });
-		}
 		this.unscheduleJob(id);
 		if (updated.enabled) {
 			const nextTiming =
@@ -517,12 +434,6 @@ export class SubagentScheduler {
 			} else if (job.scheduleType === "once") {
 				const target = new Date(job.schedule).getTime();
 				const fire = (revalidate?: Revalidation): void => {
-					// Only an approved UTC assignment must recheck wall time after an elapsed wait.
-					const remaining = target - this.clock.now();
-					if (remaining > 0 && !job.quotaParked && this.claims.has(job.id)) {
-						this.intervals.set(job.id, this.armRelative(remaining, fire));
-						return;
-					}
 					const claimed = this.executeJob(job.id, { at: target, schedule: job.schedule }, revalidate);
 					// Auto-disable one-shots after they fire (mirrors pi-cron-schedule). Only the claimant may
 					// disable it, and a fire still waiting on admission is disabled when it concludes instead:
@@ -545,7 +456,6 @@ export class SubagentScheduler {
 				} else {
 					// Past timestamp (never a quota park, which always arms) — disable, mark error, never fire
 					this.scheduled.delete(job.id);
-					this.claims.delete(job.id);
 					store.update(job.id, { enabled: false, lastStatus: "error" });
 					this.emit({ type: "error", jobId: job.id, error: `Scheduled time ${job.schedule} is in the past` });
 				}
@@ -560,7 +470,6 @@ export class SubagentScheduler {
 		} catch (err) {
 			// Nothing armed, so no token: a stale entry would admit a fire for a job with no timer.
 			this.scheduled.delete(job.id);
-			this.claims.delete(job.id);
 			this.emit({ type: "error", jobId: job.id, error: err instanceof Error ? err.message : String(err) });
 		}
 	}
@@ -693,7 +602,6 @@ export class SubagentScheduler {
 	/** The deadline passed: stop timers and disable without firing. */
 	private expireJob(job: ScheduledSubagent): void {
 		this.unscheduleJob(job.id);
-		this.claims.delete(job.id);
 		const patch = { enabled: false, nextRun: undefined };
 		this.requireStore().update(job.id, patch);
 		this.emit({ type: "updated", job: { ...job, ...patch } });
@@ -730,10 +638,10 @@ export class SubagentScheduler {
 		const manager = this.manager;
 		const scheduled = this.scheduled.get(id);
 		if (!store || !pi || !ctx || !manager || !scheduled) return false;
-		const cached = store.get(id);
-		if (!cached?.enabled) return false;
-		if (this.pastDeadline(cached)) {
-			this.expireJob(cached);
+		const job = store.get(id);
+		if (!job?.enabled) return false;
+		if (this.pastDeadline(job)) {
+			this.expireJob(job);
 			return false;
 		}
 
@@ -743,102 +651,66 @@ export class SubagentScheduler {
 		const now = this.clock.now();
 		const claimId = liveRuns().get(runKey(store, id))?.claimId ?? nanoid();
 		const recoverPark = revalidate !== undefined && !this.hasLiveRun(store, id);
-		const owner = { pid: process.pid, leaseUntil: now + LEASE_MS, claimId };
-		let selection: ModelSelection | undefined;
-		let error = "";
-		const claim = store.claim(id, owner, now, slot, recoverPark, (job) => {
-			try {
-				selection = this.selectForFire(ctx, job);
-				return true;
-			} catch (err) {
-				error = err instanceof Error ? err.message : String(err);
-				// Another process may hold a one-shot approval; recurring overrides can never have one.
-				const { enabled } = manager.overrides;
-				const unheld = enabled && !this.claims.has(id) && (job.overrideFields ?? overrideFields(job)).length > 0;
-				return unheld ? (job.scheduleType === "once" ? undefined : "disable") : false;
-			}
-		});
-		if (!claim) {
-			if (error) this.emit({ type: "error", jobId: id, error });
-			return false;
-		}
+		const claim = store.claim(id, { pid: process.pid, leaseUntil: now + LEASE_MS, claimId }, now, slot, recoverPark);
+		if (!claim) return false;
+		const token = holdFire(store, this.clock, id, claimId);
 
 		// A fire that overlaps a pending admission inherits its prior status.
 		const previous = this.pendingRuns.get(id);
 		const prior = previous ? previous.prior : claim.prior;
 		this.pendingRuns.delete(id);
 
-		if (!selection) {
-			if (!claim.job.enabled) {
-				this.unscheduleJob(id);
-				this.emit({ type: "updated", job: claim.job });
-			}
-			this.parkBudgets.delete(id);
-			this.claims.delete(id);
-			this.emit({ type: "error", jobId: id, error });
+		// Anything that throws while resolving the request must free the claim, or the
+		// job stays "running" with a lease renewed forever. Only this pre-handoff part is
+		// covered: once admission or a spawn is under way they settle the claim themselves.
+		let selection: ModelSelection | undefined;
+		try {
+			selection = this.selectForFire(store, ctx, job, token);
+		} catch (err) {
+			this.endFire(store, id, token, { lastRun: new Date(this.clock.now()).toISOString(), lastStatus: "error" });
+			this.emit({ type: "error", jobId: id, error: err instanceof Error ? err.message : String(err) });
 			return true;
 		}
-		const token = holdFire(store, this.clock, id, claimId);
+		if (!selection) return true;
 		this.dispatchFire(
 			{ store, pi, ctx, manager },
-			{ id, job: claim.job, scheduled, token, claimId, prior, selection, revalidate },
+			{ id, job, scheduled, token, claimId, prior, selection, revalidate },
 		);
 		return true;
 	}
 
 	/**
-	 * Resolve and validate the locked assignment before recording a running claim.
-	 * Throws on an invalid route or stale approval.
+	 * Resolve the original request at fire time, using the same type and model
+	 * policy as a manual dispatch. Never drop a failed explicit override. Returns
+	 * undefined (after persisting the error) when it cannot be resolved.
 	 */
-	private selectForFire(ctx: ExtensionContext, job: ScheduledSubagent): ModelSelection {
+	private selectForFire(
+		store: ScheduleStore,
+		ctx: ExtensionContext,
+		job: ScheduledSubagent,
+		token: string,
+	): ModelSelection | undefined {
 		const dispatch = resolveSpawnType(job.subagent_type);
-		if (!dispatch.ok) throw new Error(dispatch.message);
-		const config = getAgentConfig(dispatch.type);
-		const inputs = this.launchInputs(job);
-		const selection = selectModel({
-			homeDir: this.options.homeDir,
-			agentType: dispatch.type,
-			...definitionInputs(config),
-			paramModel: inputs.model,
-			parentModel: ctx.model,
-			registry: ctx.modelRegistry,
-			cwd: ctx.cwd,
-		});
+		const config = dispatch.ok ? getAgentConfig(dispatch.type) : undefined;
+		const selection = dispatch.ok
+			? selectModel({
+					homeDir: this.options.homeDir,
+					agentType: dispatch.type,
+					definitionModel: config?.model,
+					agentLabel: config?.displayName,
+					paramModel: job.model,
+					parentModel: ctx.model,
+					registry: ctx.modelRegistry,
+					cwd: ctx.cwd,
+				})
+			: dispatch.message;
 		if (typeof selection === "string") {
-			const target = { caller: "root", type: dispatch.type, definitionModel: config?.model };
-			this.requireManager().overrides.selectionFailed(inputs, target, selection);
-			throw new Error(selection);
+			this.endFire(store, job.id, token, { lastRun: new Date(this.clock.now()).toISOString(), lastStatus: "error" });
+			this.emit({ type: "error", jobId: job.id, error: selection });
+			return undefined;
 		}
-		if (inputs.claim)
-			this.requireManager().overrides.validate(inputs.claim, {
-				type: dispatch.type,
-				prompt: job.prompt,
-				selection,
-			});
 		notifyScopeWarning(ctx, selection.scopeWarning, this.warnedScopeMessages);
 		return selection;
-	}
-
-	/**
-	 * The `model`, `thinking` and claim a fire may launch with. With override approval on,
-	 * only explicit fields are read from the file, so a captured or forged value falls back
-	 * to configuration. Throws when an explicit field, or one of unknown source, has no
-	 * approval for exactly this call; clearing fields on an approved job changes the call.
-	 */
-	private launchInputs(job: ScheduledSubagent): OverrideRequest & { claim?: OverrideClaim } {
-		const { overrides } = this.requireManager();
-		if (!overrides.enabled) return { model: job.model, thinking: job.thinking };
-		const fields = job.overrideFields ?? overrideFields(job);
-		const held = this.claims.get(job.id);
-		if (!held && fields.length === 0) return {};
-		if (!held || held.call !== approvedCall(job)) {
-			throw overrides.refuse(
-				held?.claim.request ?? requestOf(job, fields),
-				"scheduled approval spent, changed or lost on restart; recreate older jobs with saved model or thinking values",
-				{ caller: "root", type: job.subagent_type },
-			);
-		}
-		return { ...requestOf(job, fields), claim: held.claim };
 	}
 
 	/** Hand a resolved fire to admission or straight to spawn. */
@@ -887,7 +759,6 @@ export class SubagentScheduler {
 				return;
 			}
 			this.parkBudgets.delete(id);
-			this.claims.delete(id);
 			if (job.scheduleType === "once") this.emit({ type: "updated", job: updated });
 			this.emit({ type: "error", jobId: id, error });
 		};
@@ -908,7 +779,7 @@ export class SubagentScheduler {
 			}
 			const park = plan ?? (revalidate?.floored ? this.savedFloor(job) : undefined);
 			if (park) {
-				this.repark(store, job, park, token, claimId, rollbackClaim, failClaim);
+				this.repark(store, job, park, token, claimId, rollbackClaim);
 				return;
 			}
 			const updated = store.commitClaim(
@@ -953,45 +824,11 @@ export class SubagentScheduler {
 			},
 			{ once: true },
 		);
-		const probe = (recheck?: () => void) =>
-			!asks
-				? Promise.resolve(undefined)
-				: selection.tierBinding
-					? admitModelSelection(selection, ctx.modelRegistry, pi.events, options, recheck)
-					: checkAdmission(pi.events, modelRef(admissionModel), options);
-		const held = this.claims.get(id);
-		const admission = held
-			? session.manager.overrides
-					.admit(
-						held.claim,
-						{
-							type: selectionInputs(selection)!.agentType,
-							prompt: job.prompt,
-							selection,
-						},
-						(recheck) =>
-							probe(() => {
-								recheck();
-								// A previous probe can outlive an edit or cancellation in another process.
-								const latest = store.currentClaim(id, claimId);
-								if (!latest || held.call !== approvedCall(latest))
-									throw session.manager.overrides.refuse(
-										held.claim.request,
-										"scheduled job changed during quota admission",
-										{
-											caller: "root",
-											type: job.subagent_type,
-											selection,
-										},
-									);
-							}),
-					)
-					.then(({ result, next }) => {
-						// Updates replace the map entry, so this cannot restore an edited or cancelled job.
-						held.claim = next;
-						return result;
-					})
-			: probe();
+		const admission = !asks
+			? Promise.resolve(undefined)
+			: selection.tierBinding
+				? admitModelSelection(selection, ctx.modelRegistry, pi.events, options)
+				: checkAdmission(pi.events, modelRef(admissionModel), options);
 		const settle = (): void => {
 			if (this.pendingRuns.get(id)?.token === controller) this.pendingRuns.delete(id);
 		};
@@ -1030,36 +867,20 @@ export class SubagentScheduler {
 		token: string,
 		claimId: string,
 		onLoss: (fires: number) => void,
-		onRefusal: (error: string) => void,
 	): void {
-		// This re-park moves the approval with the job. A job edited since it was approved is not re-parked.
-		const held = this.claims.get(job.id);
-		let edited = false;
-		const updated = store.commitClaim(job.id, claimId, job.schedule, (stored) => {
-			edited = held !== undefined && held.call !== approvedCall(stored);
-			if (edited) return {};
-			return {
-				enabled: true,
-				schedule: new Date(plan.startAt).toISOString(),
-				lastStatus: undefined,
-				lastSlot: undefined,
-				runOwner: undefined,
-				quotaParked: true,
-			};
+		const updated = store.commitClaim(job.id, claimId, job.schedule, {
+			enabled: true,
+			schedule: new Date(plan.startAt).toISOString(),
+			lastStatus: undefined,
+			lastSlot: undefined,
+			runOwner: undefined,
+			quotaParked: true,
 		});
-		if (updated && edited) {
-			const { request } = (held as HeldClaim).claim;
-			const target = { caller: "root", type: updated.subagent_type };
-			const reason = "scheduled job changed during quota admission";
-			onRefusal(this.requireManager().overrides.refuse(request, reason, target).message);
-			return;
-		}
 		const { fires } = releaseFire(store, job.id, token);
 		if (!updated) {
 			onLoss(fires);
 			return;
 		}
-		if (held) this.claims.set(job.id, { claim: held.claim as OverrideClaim, call: approvedCall(updated) });
 		this.unscheduleJob(job.id);
 		this.scheduleJob(updated, { kind: "wait", waitMs: plan.waitMs });
 		this.emit({ type: "updated", job: updated });
@@ -1086,16 +907,6 @@ export class SubagentScheduler {
 			const dispatch = resolveSpawnType(job.subagent_type);
 			if (!dispatch.ok) throw new Error(dispatch.message);
 			const maxTurns = resolveTurnCap(job.max_turns, getAgentConfig(dispatch.type)?.maxTurns);
-			// Re-checked after any admission wait, then spent: one start, no refund.
-			const inputs = this.launchInputs(job);
-			const { claim } = inputs;
-			// Keep effort and route from the same fire-time snapshot, even across an admission wait.
-			// Passed as written, so the policy compares what was approved or configured. Pi clamps unknown levels.
-			const thinking = (inputs.thinking ??
-				(manager.overrides.enabled ? selectionInputs(selection)?.definitionThinking : undefined)) as
-				| ThinkingLevel
-				| undefined;
-			this.claims.delete(id);
 			agentId = manager.spawn(pi, ctx, dispatch.type, job.prompt, {
 				description: job.description,
 				isBackground: true,
@@ -1104,8 +915,7 @@ export class SubagentScheduler {
 				modelSelection: selection,
 				maxTurns,
 				isolated: job.isolated,
-				thinkingLevel: thinking,
-				overrideClaim: claim,
+				thinkingLevel: job.thinking,
 				isolation: job.isolation,
 				// A scheduled run has no tool call to build this, so without it the
 				// conversation viewer shows nothing about how the job was configured.
@@ -1113,7 +923,7 @@ export class SubagentScheduler {
 				// one when the session reports it, and naming the pre-session pick here
 				// would only be right until then.
 				invocation: {
-					thinking,
+					thinking: job.thinking,
 					// Normalized like the Agent tool's own snapshot: `0` means unlimited,
 					// and rendering it as "max turns: 0" would read as a limit of none.
 					maxTurns: normalizeMaxTurns(maxTurns),
@@ -1176,7 +986,6 @@ export class SubagentScheduler {
 		patch: Partial<ScheduledSubagent> & { lastRun: string },
 	): void {
 		this.parkBudgets.delete(id);
-		this.claims.delete(id);
 		const { fires } = releaseFire(store, id, token);
 		store.update(id, (job) => {
 			// A claim another process took after our lease lapsed keeps its status and owner.
@@ -1185,19 +994,8 @@ export class SubagentScheduler {
 		});
 	}
 
-	/** Emit, and show a policy refusal to the owner. Other errors can carry untrusted text, so they are only emitted. */
 	private emit(event: ScheduleChangeEvent): void {
-		if (event.type === "error" && event.error.includes(" override refused:"))
-			this.ctx?.ui.notify(
-				"Scheduled override refused: no valid approval for this call. Check /agents audit. If no other process can run the job, cancel it before recreating it.",
-				"warning",
-			);
 		if (this.pi) this.pi.events.emit("subagents:scheduled", event);
-	}
-
-	/** The bound manager; only reached from a started scheduler. */
-	private requireManager(): AgentManager {
-		return this.manager as AgentManager;
 	}
 
 	private requireStore(): ScheduleStore {

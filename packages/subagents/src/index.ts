@@ -175,7 +175,6 @@ import { type ModelFallback, setAgentModels, setModelAliases, setModelScopeProvi
 import { isScopeModelsEnabled, notifyScopeWarning, setScopeModelsEnabled } from "./model-scope.ts";
 import {
 	admitModelSelection,
-	definitionInputs,
 	describeSelection,
 	modelIdentityNote,
 	modelSelectionNote,
@@ -213,7 +212,7 @@ import {
 	streamToOutputFile,
 	writeInitialEntry,
 } from "./output-file.ts";
-import { type OverrideClaim, overrideFields } from "./override-policy.ts";
+import { overrideRefusal } from "./override-policy.ts";
 import {
 	getPackageAgentsGate,
 	invalidatePackageCache,
@@ -224,7 +223,7 @@ import {
 } from "./package-resources.ts";
 import { answerPlanGateQueries, PLAN_PARK_REFUSAL, PLAN_SCHEDULE_REFUSAL, planningNow } from "./plan-mode-children.ts";
 import { getBudgetPolicy, setBudgetPolicy } from "./process-budget.ts";
-import { checkAdmission, describeBlock, modelRef, parkPlan, type QuotaBlock } from "./quota-admission.ts";
+import { checkAdmission, describeBlock, modelRef, parkPlan } from "./quota-admission.ts";
 import { normalizeRequiredTools, validateResumeTools, validateStaticChildTools } from "./required-tools.ts";
 import { rowlessMarker, savedAgentNote } from "./saved-agent-record.ts";
 import { canonicalChildPath, canonicalPaths, checkSavedChild, sameSavedChild } from "./saved-child-session.ts";
@@ -1248,7 +1247,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			handle: record.handle,
 			alias: record.alias,
 			previousId: record.previousId,
-			...(record.overrideRequest ? { overrideRequest: record.overrideRequest } : {}),
+			...(record.overridden ? { overridden: true } : {}),
 			...(record.outputFile ? { outputFile: record.outputFile } : {}),
 			...savedSessionFields(record),
 			...(record.modelFallback ? { modelFallback: record.modelFallback } : {}),
@@ -1617,8 +1616,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// session's entry. The first activation (the root session) wins; child
 	// activations leave it alone.
 	const MANAGER_KEY = Symbol.for("pi-subagents:manager");
-	const { spawnTopLevel, launchTopLevel, reopenEvicted, startBackgroundResume } = createTopLevelLaunch({
-		homeDir: options.homeDir,
+	const { spawnTopLevel, reopenEvicted, startBackgroundResume } = createTopLevelLaunch({
 		pi,
 		manager,
 		clock,
@@ -1650,8 +1648,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		waitForAll: () => manager.waitForAll(),
 		hasRunning: () => manager.hasRunning(),
 		spawn: (...args: Parameters<typeof spawnTopLevel>) => {
-			// The public registry also accepts calls from children. Their contexts
-			// must not turn a one-off model into an inherited root default.
+			// Children call this registry too: their context must not become the route or UI of a root launch.
 			if (!manager.overrides.enabled) return spawnTopLevel(...args);
 			const [, caller, type, prompt, options] = args;
 			if (!currentCtx || caller.sessionManager.getSessionId() !== currentCtx.sessionManager.getSessionId())
@@ -1777,7 +1774,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 
 	// After every `session_start` handler: an orphan must not ask a Plan mode that is still restoring its state.
 	pi.on("resources_discover", () => {
-		withdrawPi = publishLivePi(pi, manager.overrides);
+		withdrawPi = publishLivePi(pi);
 	});
 
 	// Capture ctx from session_start for RPC spawn handler + start the scheduler.
@@ -1926,11 +1923,13 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		// fires once per activation, but a double-bind must not leak listeners.
 		if (!rpcHandle) {
 			rpcHandle = registerRpcHandlers({
+				homeDir: options.homeDir,
 				events: pi.events,
 				pi,
 				getCtx: () => currentCtx,
 				manager: {
-					spawn: launchTopLevel,
+					spawn: spawnTopLevel,
+					awaitStartup: (id) => manager.awaitStartup(id),
 					resolve: (id) => resolveSessionRef(id, "none"),
 					hasRecord: (id) => manager.getRecord(id) !== undefined,
 					// Unguarded on purpose: the stop handler runs the ownership check itself
@@ -2842,8 +2841,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const modelParamDescription = (): string => {
 		const tiers = tierGuidance();
 		return tiers
-			? `Optional model override. ${tiers} "provider/modelId" is also accepted. Explicit values win over agentModels and the agent definition. Omit by default; may require owner approval.`
-			: 'Optional model override. Accepts a configured tier (e.g. "@cheap"), "provider/modelId", or fuzzy name (e.g. "haiku"). Explicit values win over agentModels and the agent definition. Omit by default; may require owner approval.';
+			? `Optional model override. ${tiers} "provider/modelId" is also accepted. Explicit values win over agentModels and the agent definition.`
+			: 'Optional model override. Accepts a configured tier (e.g. "@cheap"), "provider/modelId", or fuzzy name (e.g. "haiku"). Explicit values win over agentModels and the agent definition.';
 	};
 
 	// Compact Agent tool description (#91, `toolDescriptionMode: "compact"`) —
@@ -2857,10 +2856,9 @@ Custom agents: .pi/agents/<name>.md (project) or ${getAgentDir()}/agents/<name>.
 Notes:
 - description: 3-5 words (shown in UI). Prompts must be self-contained — the agent has not seen this conversation.
 - Parallel work: one message, multiple Agent calls — they run concurrently.
-- Subagents run in the background by default; you'll be notified when one completes. Pass run_in_background: false only when your very next action depends on the result and nothing else could usefully happen while it runs. Never guess a pending agent's results; say it's still running.
-- The user doesn't see results, so summarize them. Verify an agent's claimed code changes before reporting work done.
-- resume continues a previous agent by ID; steer_subagent messages one, steering it mid-run or resuming it once finished.
-- Omit model and thinking by default; an override can require owner approval.${isolationCompactGuideline}`;
+- Subagents run in the background by default; you'll be notified when one completes. Pass run_in_background: false only when your very next action depends on the result and nothing else could usefully happen while it runs. Never fabricate or predict a pending agent's results — if the user asks before the notification arrives, say it's still running.
+- The result is not shown to the user — summarize it for them. Verify an agent's claimed code changes before reporting work done.
+- resume continues a previous agent by ID; steer_subagent messages one, steering it mid-run or resuming it once finished.${isolationCompactGuideline}`;
 
 	const fullAgentToolDescription =
 		() => `Launch a new agent to handle complex, multi-step tasks autonomously. Each agent type has specific capabilities and tools available to it.
@@ -2891,7 +2889,7 @@ If the target is already known, use a direct tool — \`read\` for a known path,
 - Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, etc.), since it is not aware of the user's intent.
 - If an agent's description says it should be used proactively, try to use it without the user having to ask for it first.
 - ${modelGuideline()}
-- Omit model and thinking for configured routing. An explicit override may require owner confirmation for this call only. A prior approval or handoff is not permission.
+- Use thinking to control extended thinking level.
 - Use inherit_context if the agent needs the parent conversation history.${isolationGuideline}${scheduleGuideline}
 
 ## Writing the prompt
@@ -2997,7 +2995,7 @@ Terse command-style prompts produce shallow, generic work.
 			),
 			thinking: Type.Optional(
 				Type.String({
-					description: `Thinking level: ${THINKING_LEVELS.join(", ")}. Overrides agent default. Omit by default; may require owner approval.`,
+					description: `Thinking level: ${THINKING_LEVELS.join(", ")}. Overrides agent default.`,
 				}),
 			),
 			max_turns: Type.Optional(
@@ -3174,7 +3172,6 @@ Terse command-style prompts produce shallow, generic work.
 		// ---- Execute ----
 
 		execute: async (toolCallId, params, signal, onUpdate, ctx) => {
-			params = { ...params };
 			// Ensure we have UI context for widget rendering
 			widget.setUICtx(ctx.ui as UICtx);
 
@@ -3214,7 +3211,6 @@ Terse command-style prompts produce shallow, generic work.
 			const customConfig = getAgentConfig(subagentType);
 
 			const resolvedConfig = resolveAgentInvocationConfig(customConfig, params, {
-				approvalEnabled: manager.overrides.enabled,
 				worktreeAllowed: isWorktreeIsolationEnabled(),
 				defaultRunInBackground: getBackgroundByDefault(),
 			});
@@ -3231,28 +3227,26 @@ Terse command-style prompts produce shallow, generic work.
 			}
 
 			// A live resume keeps its record's selection, ignoring new model inputs.
-			const selection = params.resume
-				? undefined
-				: selectModel({
-						homeDir: options.homeDir,
-						agentType: subagentType,
-						...definitionInputs(customConfig),
-						paramModel: params.model,
-						parentModel: ctx.model,
-						registry: ctx.modelRegistry,
-						cwd: ctx.cwd,
-					});
-			if (typeof selection === "string") {
-				const target = { caller: "root", type: subagentType, definitionModel: customConfig?.model };
-				manager.overrides.selectionFailed(params, target, selection);
-				return { ...textResult(selection), isError: true };
-			}
-			let overrideClaim: OverrideClaim | undefined;
-			const explicit = overrideFields(params);
-			if (selection && manager.overrides.enabled && !params.schedule && explicit.length) {
+			const route = {
+				homeDir: options.homeDir,
+				agentType: subagentType,
+				definitionModel: customConfig?.model,
+				parentModel: ctx.model,
+				registry: ctx.modelRegistry,
+				cwd: ctx.cwd,
+				agentLabel: customConfig?.displayName,
+			};
+			const selection = params.resume ? undefined : selectModel({ ...route, paramModel: params.model });
+			if (typeof selection === "string") return { ...textResult(selection), isError: true };
+			// A one-off `model` or `thinking` is approved for this call only, before admission or scheduling.
+			const explicit = manager.overrides.needed(params);
+			if (params.schedule && explicit.length)
+				return errorResult(overrideRefusal(explicit, "a scheduled launch can't be approved"));
+			let override: Awaited<ReturnType<typeof manager.overrides.approve>> | undefined;
+			if (selection && explicit.length) {
 				try {
-					overrideClaim = await manager.overrides.approve(
-						{ caller: "root", type: subagentType, prompt: params.prompt, selection },
+					override = await manager.overrides.approve(
+						{ caller: "root", prompt: params.prompt, selection, route },
 						params,
 						signal,
 					);
@@ -3260,27 +3254,10 @@ Terse command-style prompts produce shallow, generic work.
 					return errorResult(errorMessage(err));
 				}
 			}
-
-			const admit = async (probe: (recheck?: () => void) => Promise<QuotaBlock | undefined>) => {
-				if (!overrideClaim) return probe();
-				const { result, next } = await manager.overrides.admit(
-					overrideClaim,
-					{ type: subagentType, prompt: params.prompt, selection: selection! },
-					probe,
-				);
-				overrideClaim = next;
-				return result;
-			};
-			let tierBlock: QuotaBlock | undefined;
-			if (selection?.tierBinding && !params.schedule) {
-				try {
-					tierBlock = await admit((recheck) =>
-						admitModelSelection(selection, ctx.modelRegistry, pi.events, {}, recheck),
-					);
-				} catch (err) {
-					return errorResult(errorMessage(err));
-				}
-			}
+			const tierBlock =
+				selection?.tierBinding && !params.schedule
+					? await admitModelSelection(selection, ctx.modelRegistry, pi.events)
+					: undefined;
 			const model = selection?.model;
 			const modelFallback = selection?.fallback;
 
@@ -3440,50 +3417,20 @@ Terse command-style prompts produce shallow, generic work.
 				}
 				if (planningNow(pi.events)) return rejectedResult(PLAN_SCHEDULE_REFUSAL);
 				try {
-					let schedule = params.schedule as string;
-					if (manager.overrides.enabled && explicit.length) {
-						const detected = SubagentScheduler.detectSchedule(schedule, clock.now());
-						if (detected.type !== "once")
-							throw manager.overrides.refuse(params, "recurring schedule requires configured routing", {
-								caller: "root",
-								type: subagentType,
-								selection,
-							});
-						// Resolve relative times once. Answering late must not move the approved fire.
-						schedule = detected.normalized;
-						overrideClaim = await manager.overrides.approve(
-							{
-								caller: "root",
-								type: subagentType,
-								prompt: params.prompt,
-								selection: selection!,
-								scheduledFor: schedule,
-							},
-							params,
-							signal,
-						);
-						// Plan mode can start while the owner is answering the dialog.
-						if (planningNow(pi.events)) return rejectedResult(PLAN_SCHEDULE_REFUSAL);
-					}
-					const job = scheduler.addJob(
-						{
-							name: params.description as string,
-							description: params.description as string,
-							schedule,
-							// The caller's own name, not the substitute — the scheduler re-resolves
-							// at fire time, and the original is what a user edits.
-							subagent_type: requestedType,
-							prompt: params.prompt as string,
-							model: selection?.requested?.startsWith("@") ? selection.requested : (params.model as string | undefined),
-							thinking: thinking,
-							max_turns: params.max_turns,
-							isolated: isolated,
-							isolation: isolation,
-							overrideFields: explicit,
-						},
-						undefined,
-						overrideClaim,
-					);
+					const job = scheduler.addJob({
+						name: params.description as string,
+						description: params.description as string,
+						schedule: params.schedule as string,
+						// The caller's own name, not the substitute — the scheduler re-resolves
+						// at fire time, and the original is what a user edits.
+						subagent_type: requestedType,
+						prompt: params.prompt as string,
+						model: selection?.requested?.startsWith("@") ? selection.requested : (params.model as string | undefined),
+						thinking: thinking,
+						max_turns: params.max_turns,
+						isolated: isolated,
+						isolation: isolation,
+					});
 					const next = scheduler.getNextRun(job.id);
 					const untilNote = job.until ? `, until: ${job.until}` : "";
 					return textResult(
@@ -3754,7 +3701,7 @@ Terse command-style prompts produce shallow, generic work.
 			const quotaBlock = selection?.tierBinding
 				? tierBlock
 				: dispatchModel
-					? await admit(() => checkAdmission(pi.events, modelRef(dispatchModel), { clock }))
+					? await checkAdmission(pi.events, modelRef(dispatchModel), { clock })
 					: undefined;
 			if (quotaBlock) {
 				// A parked job is a scheduled job, which has no `cwd` to carry.
@@ -3766,7 +3713,8 @@ Terse command-style prompts produce shallow, generic work.
 					requiredTools === undefined &&
 					isSchedulingEnabled() &&
 					scheduler.isActive();
-				if (!plan || !canPark) {
+				// An approval covers this start only, so an override is not parked for later.
+				if (!plan || !canPark || override) {
 					throw new Error(
 						`${selection?.tier ? `${modelNoteOf(undefined)}\n` : ""}${describeBlock(quotaBlock)} The agent was not started.`,
 					);
@@ -3787,10 +3735,8 @@ Terse command-style prompts produce shallow, generic work.
 						isolated,
 						isolation,
 						quotaParked: true,
-						overrideFields: explicit,
 					},
 					{ kind: "wait", waitMs: plan.waitMs },
-					overrideClaim,
 				);
 				return textResult(
 					`${fallbackNoteFor(undefined)}${describeBlock(quotaBlock)} Queued "${job.name}" (id: ${job.id}) to start at ` +
@@ -3818,7 +3764,7 @@ Terse command-style prompts produce shallow, generic work.
 				// tool call failed, whereas a returned message reads to the model as a
 				// subagent that ran and reported this (#179).
 				id = manager.spawn(pi, ctx, subagentType, params.prompt, {
-					overrideClaim,
+					...override,
 					modelSelection: selection,
 					description: params.description,
 					name: params.name as string | undefined,
@@ -3985,7 +3931,7 @@ Terse command-style prompts produce shallow, generic work.
 						subagentType,
 						params.prompt,
 						{
-							overrideClaim,
+							...override,
 							modelSelection: selection,
 							description: params.description,
 							name: params.name as string | undefined,
@@ -5344,9 +5290,9 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	}
 
 	/** Explicit inspection output only: headless hosts have no notification UI. */
-	function presentInspection(ctx: ExtensionCommandContext, content: string, level: "info" | "error") {
-		const title = "Agent roster";
+	function presentRoster(ctx: ExtensionCommandContext, content: string, level: "info" | "error") {
 		if (ctx.hasUI) {
+			const title = "Agent roster";
 			if (openInspector(pi, ctx, { title, body: content, copyText: content })) return;
 			if (ctx.mode === "tui" && (level === "info" || content.includes("\n")))
 				void ctx.ui.editor(`${title} (inspector unavailable)`, content);
@@ -5410,8 +5356,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	}
 
 	pi.registerCommand("agents", {
-		description:
-			"Manage agents (audit for decisions, propose-tiers to preview or apply-tiers to confirm and save modelTiers)",
+		description: "Manage agents (propose-tiers to preview or apply-tiers to confirm and save modelTiers)",
 		handler: async (args, ctx) => {
 			const action = args.trim();
 			if (action === "propose-tiers" || action === "apply-tiers") {
@@ -5422,9 +5367,9 @@ Write the file using the write tool. Only write the file, nothing else.`;
 				try {
 					const root = ctx.sessionManager?.getSessionId?.() ?? "";
 					const data = args.trim() === "roster" ? manager.roster.parent(root) : manager.roster.auditView(root);
-					presentInspection(ctx, rosterJson(data), "info");
+					presentRoster(ctx, rosterJson(data), "info");
 				} catch (error) {
-					presentInspection(ctx, String(error), "error");
+					presentRoster(ctx, String(error), "error");
 				}
 				return;
 			}

@@ -1,5 +1,4 @@
 /** One selection policy for every dispatch, independent of its transport. */
-
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
 	describeModel,
@@ -28,7 +27,6 @@ import {
 	tierNote,
 } from "./model-tiers.ts";
 import { type AdmissionEvents, type AdmissionOptions, admissionOutcome, type QuotaBlock } from "./quota-admission.ts";
-import type { AgentConfig } from "./types.ts";
 
 const LEGACY_EXPLORE_ALIAS = "claude-haiku-4-5";
 
@@ -90,15 +88,13 @@ export interface ModelSelection {
 	tier?: TierOutcome;
 	/** A prepared binding is resolved with admission before starting the child. */
 	tierBinding?: TierBinding;
-	/** Inherited route for disclosure and approval, not a second admission request. */
-	inheritedBinding?: TierBinding;
 	tierAdmitted?: boolean;
+	/** Startup-only: fail when the tier turns out unavailable, never run the parent model instead. */
+	noFallback?: boolean;
 	/** Startup-only parent floor if credentials/profile disappear between preflight and admission. */
 	tierParent?: Model<Api>;
 	/** Startup-only enabledModels allowlist carried from preflight into tier admission. */
 	tierScope?: Set<string>;
-	/** Startup-only inherited route, resolved again and admitted if the run ends up on the parent model. */
-	parentBaseline?: ModelSelectionRequest;
 }
 
 /** Inputs in dispatch precedence order, including shadowed defaults; blank strings are unset. */
@@ -149,32 +145,19 @@ export function modelInputBinding(
 
 /** Inputs shared by dispatch selection and registration-only validation. */
 export interface ModelSelectionRequest {
-	/** Definition effort from the same registry that selected the model. */
-	definitionThinking?: string;
 	homeDir?: string;
 	agentType: string;
 	definitionModel?: string;
 	paramModel?: string | Model<Api> | null;
 	parentModel: Model<Api> | undefined;
-	/** The route to inherit instead of `parentModel`, which is then ignored. */
-	parentBaseline?: ModelSelectionRequest;
-	/** A route already chosen, which a later configuration read resolves again but does not replace. */
-	pinned?: Pick<ModelSelection, "requested" | "source">;
 	registry: ModelRegistry;
 	cwd: string;
 	agentLabel?: string;
 }
 
-/** Keep the model, effort and display label from the same registry snapshot. */
-export function definitionInputs(config: AgentConfig | undefined) {
-	return { definitionModel: config?.model, definitionThinking: config?.thinking, agentLabel: config?.displayName };
-}
-
 /** Shared resolution before scope checking; structural validation must not populate live scope caches. */
 function prepareModelSelection(request: ModelSelectionRequest, allowed?: ReadonlySet<string>): ModelSelection | string {
-	const { requested, source } =
-		request.pinned ?? modelInputs(request.agentType, request.definitionModel, request.paramModel)[0]!;
-	const input = { requested, source };
+	const input = modelInputs(request.agentType, request.definitionModel, request.paramModel)[0]!;
 	let selection: ModelSelection = { ...input, model: request.parentModel, outcome: "inherited" };
 	if (input.requested) {
 		const requested = input.requested.trim();
@@ -229,51 +212,15 @@ function prepareModelSelection(request: ModelSelectionRequest, allowed?: Readonl
 	return selection;
 }
 
-/** Whether startup still needs to admit this selection or its inherited route. */
-export function needsModelAdmission(selection: ModelSelection): boolean {
-	return Boolean(selection.parentBaseline || (selection.tierBinding && !selection.tierAdmitted));
-}
-
-// A preview isn't authority. Keep its inputs out of records, so a launch can
-// recompute both the binding and the no-override fallback without trusting metadata.
-// Surviving workers still use their original selector after Pi reloads modules.
-// Share only selector inputs by object identity. Claims stay with their issuing activation.
-const inputsKey = Symbol.for("pi-subagents:selection-inputs");
-const globals = globalThis as typeof globalThis & { [inputsKey]?: WeakMap<ModelSelection, ModelSelectionRequest> };
-const inputsBySelection = globals[inputsKey] ?? new WeakMap<ModelSelection, ModelSelectionRequest>();
-globals[inputsKey] = inputsBySelection;
-
-/** Recover a local selector request, never one from serialized selection metadata. */
-export function selectionInputs(selection: ModelSelection) {
-	return inputsBySelection.get(selection);
-}
-
-/** What descendants of a one-off `model` inherit: the configured route chosen now, without that model. */
-export function baselineRoute(inputs: ModelSelectionRequest): ModelSelectionRequest {
-	const pinned = modelInputs(inputs.agentType, inputs.definitionModel)[0]!;
-	return { ...inputs, paramModel: undefined, pinned };
-}
-
 /**
  * Choose an exact configured input or tier binding before record creation, then enforce scope.
  * Only explicit non-tier inputs retain fuzzy matching. Admission completes asynchronously
  * through admitModelSelection; an already-open resume keeps its existing selection.
  */
 export function selectModel(request: ModelSelectionRequest): ModelSelection | string {
-	const inherited = request.parentBaseline;
-	// Resolved on every use, at every depth, so no ancestor binding can go stale.
-	const ancestor = inherited && selectModel(inherited);
-	const parent = typeof ancestor === "object" ? ancestor : undefined;
-	const parentModel = inherited ? parent?.model : request.parentModel;
 	const allowed = activeModelScope(request.cwd, request.registry, request.homeDir);
-	const selection = prepareModelSelection({ ...request, parentModel }, allowed);
+	const selection = prepareModelSelection(request, allowed);
 	if (typeof selection === "string") return selection;
-	// A route of its own does not depend on the ancestor; a tier does only once it has to fall back.
-	if (inherited && selection.outcome !== "resolved") {
-		if (typeof ancestor === "string") return ancestor;
-		selection.inheritedBinding = parent!.tierBinding ?? parent!.inheritedBinding;
-	}
-	if (inherited && (selection.outcome !== "resolved" || selection.tierBinding)) selection.parentBaseline = inherited;
 	if (allowed && selection.tierBinding) selection.tierScope = allowed;
 	const scope = checkModelScope({
 		model: selection.model,
@@ -288,7 +235,6 @@ export function selectModel(request: ModelSelectionRequest): ModelSelection | st
 	});
 	if (scope.kind === "error") return scope.message;
 	if (scope.kind === "warn") selection.scopeWarning = scope.message;
-	inputsBySelection.set(selection, request);
 	return selection;
 }
 
@@ -366,64 +312,20 @@ export function modelSelectionNote(
 		.join("\n");
 }
 
-/** Resolve and admit the inherited route now, so each descendant gets current bindings and quota. */
-async function admitParentBaseline(
-	selection: ModelSelection,
-	registry: ModelRegistry,
-	events: AdmissionEvents,
-	options: AdmissionOptions,
-	recheckOverride?: () => void,
-	beforeFallback?: () => void,
-): Promise<QuotaBlock | undefined> {
-	const parent = selectModel(selection.parentBaseline!);
-	if (typeof parent === "string") throw new Error(parent);
-	const invalidate = beforeFallback
-		? () => {
-				// Invalidate the approved inherited route at every level before probing a fallback.
-				delete selection.inheritedBinding;
-				beforeFallback();
-			}
-		: undefined;
-	const block = await admitModelSelection(parent, registry, events, options, recheckOverride, invalidate);
-	if (block) {
-		selection.tier = parent.tier;
-		return block;
-	}
-	delete selection.parentBaseline;
-	selection.model = parent.model;
-	selection.inheritedBinding = parent.tierBinding ?? parent.inheritedBinding;
-	return undefined;
-}
-
-/**
- * Admission for tiers is made once and is shared by every transport. `recheckOverride` runs before
- * each router probe and throws once the approval is stale; `beforeFallback` runs before an
- * unavailable tier gives way to the inherited route.
- */
+/** Admission for tiers is made once and is shared by every transport. */
 export async function admitModelSelection(
 	selection: ModelSelection,
 	registry: ModelRegistry,
 	events: AdmissionEvents,
 	options: AdmissionOptions = {},
-	recheckOverride?: () => void,
-	beforeFallback = recheckOverride,
 ): Promise<QuotaBlock | undefined> {
-	if (selection.parentBaseline && !selection.tierBinding) {
-		const block = await admitParentBaseline(selection, registry, events, options, recheckOverride, beforeFallback);
-		if (block) return block;
-		if (selection.fallback) selection.fallback = modelFallbackTo(selection.fallback.input, selection.model);
-	}
 	if (!selection.tierBinding || selection.tierAdmitted)
 		return selection.tier?.kind === "exhausted" ? selection.tier.block : undefined;
 	selection.tier = await resolveTier(selection.tierBinding.tier, {
 		registry,
 		binding: selection.tierBinding,
 		allowed: selection.tierScope,
-		// An earlier probe's wait can outlive the approval.
-		admit: (ref, portable) => {
-			recheckOverride?.();
-			return admissionOutcome(events, ref, { ...options, portable });
-		},
+		admit: (ref, portable) => admissionOutcome(events, ref, { ...options, portable }),
 	});
 	delete selection.tierScope;
 	selection.tierAdmitted = true;
@@ -431,20 +333,15 @@ export async function admitModelSelection(
 	if (selection.tier.kind === "exhausted") return selection.tier.block;
 	// The binding is handed to `resolveTier`, so it is never `unmapped` here.
 	if (selection.tier.kind === "unavailable") {
+		if (selection.noFallback)
+			throw new Error(`Model tier @${selection.tier.tier} is unavailable, and this run may not fall back from it.`);
 		if (getModelResolution().onUnavailable === "error")
 			throw new Error(`Model tier @${selection.tier.tier} is unavailable.`);
 		selection.model = selection.tierParent;
 		selection.outcome = "fallback";
+		selection.fallback = modelFallbackTo(selection.requested ?? `@${selection.tier.tier}`, selection.tierParent);
 		delete selection.tierBinding;
-		// An approved tier cannot silently become the inherited route, even to probe it.
-		beforeFallback?.();
-		if (selection.parentBaseline) {
-			const block = await admitParentBaseline(selection, registry, events, options, recheckOverride, beforeFallback);
-			if (block) return block;
-		}
-		selection.fallback = modelFallbackTo(selection.requested ?? `@${selection.tier.tier}`, selection.model);
 	}
 	delete selection.tierParent;
-	delete selection.parentBaseline;
 	return undefined;
 }

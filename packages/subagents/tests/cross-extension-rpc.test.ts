@@ -3,8 +3,6 @@ import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AgentRef, refRecord } from "../src/agent-ref.ts";
-import { registerAgents } from "../src/agent-types.ts";
-import { realClock } from "../src/clock.ts";
 import {
 	type EventBus,
 	PROTOCOL_VERSION,
@@ -12,9 +10,7 @@ import {
 	registerRpcHandlers,
 	type SpawnCapable,
 } from "../src/cross-extension-rpc.ts";
-import { createTopLevelLaunch } from "../src/launch/top-level.ts";
 import { isScopeModelsEnabled, setScopeModelsEnabled } from "../src/model-scope.ts";
-import { OverridePolicy } from "../src/override-policy.ts";
 import { PLAN_MODE_STATE_QUERY, planSteerRefusal } from "../src/plan-mode-children.ts";
 
 /** What the manager's resolver answers for `agent-42`: `state` with a record of `fields`, or a recordless state. */
@@ -44,30 +40,6 @@ function createEventBus(): EventBus {
 	};
 }
 
-/**
- * Put the real RPC launch behind `deps.manager.spawn`, so options are checked
- * as they are for a caller on the bus. Returns the manager it launches into.
- */
-function wireLaunch(deps: RpcDeps) {
-	const inner = {
-		spawn: vi.fn().mockReturnValue("agent-42"),
-		awaitStartup: vi.fn().mockResolvedValue(undefined),
-		overrides: new OverridePolicy(false),
-		warnedScopeMessages: new Set<string>(),
-	};
-	const { launchTopLevel } = createTopLevelLaunch({
-		manager: inner,
-		clock: realClock,
-		agentActivity: new Map(),
-		reloadCustomAgents: () => {},
-	} as unknown as Parameters<typeof createTopLevelLaunch>[0]);
-	deps.manager.spawn = launchTopLevel as SpawnCapable["spawn"];
-	return inner;
-}
-
-const launched = (options: object) =>
-	[expect.anything(), expect.anything(), "general-purpose", "x", expect.objectContaining(options)] as const;
-
 describe("cross-extension RPC", () => {
 	let events: EventBus;
 	let manager: SpawnCapable;
@@ -75,10 +47,10 @@ describe("cross-extension RPC", () => {
 	let deps: RpcDeps;
 
 	beforeEach(() => {
-		registerAgents(new Map());
 		events = createEventBus();
 		manager = {
 			spawn: vi.fn().mockReturnValue("agent-42"),
+			awaitStartup: vi.fn().mockResolvedValue(undefined),
 			abort: vi.fn().mockReturnValue(true),
 			resolve: vi.fn().mockReturnValue(refTo("live")),
 			hasRecord: vi.fn().mockReturnValue(false),
@@ -153,7 +125,7 @@ describe("cross-extension RPC", () => {
 
 			await vi.waitFor(() => expect(reply).toHaveBeenCalled());
 			expect(reply).toHaveBeenCalledWith({ success: true, data: { id: "agent-42" } });
-			expect(manager.spawn).toHaveBeenCalledWith(deps.pi, ctx, "general-purpose", "do stuff", undefined);
+			expect(manager.spawn).toHaveBeenCalledWith(deps.pi, ctx, "general-purpose", "do stuff", {});
 		});
 
 		it("passes options through to manager.spawn", async () => {
@@ -173,20 +145,6 @@ describe("cross-extension RPC", () => {
 				isBackground: true,
 				maxTurns: 0,
 			});
-		});
-
-		it("rejects a mutable prompt before selection or approval", async () => {
-			registerRpcHandlers(deps);
-			const reply = vi.fn();
-			events.on("subagents:rpc:spawn:reply:req-prompt", reply);
-			events.emit("subagents:rpc:spawn", {
-				requestId: "req-prompt",
-				type: "general-purpose",
-				prompt: ["x"],
-				options: { model: "missing/model" },
-			});
-			await vi.waitFor(() => expect(reply).toHaveBeenCalledWith({ success: false, error: "prompt must be a string" }));
-			expect(manager.spawn).not.toHaveBeenCalled();
 		});
 
 		it.each(["3", Number.NaN, Infinity])("rejects an invalid maxTurns of %s before spawning", async (maxTurns) => {
@@ -252,6 +210,31 @@ describe("cross-extension RPC", () => {
 
 			await vi.waitFor(() => expect(reply).toHaveBeenCalled());
 			expect(reply).toHaveBeenCalledWith({ success: false, error: "unknown agent type" });
+		});
+
+		it("returns error when the agent fails to start after spawn returns", async () => {
+			// With isolation: "worktree" the agent is not running when spawn() hands
+			// back an id — the repo copy is an awaited git call. A failure there has
+			// to be an error envelope, not an id for an agent that never ran.
+			(manager.awaitStartup as ReturnType<typeof vi.fn>).mockRejectedValue(
+				new Error('Cannot run with isolation: "worktree"'),
+			);
+			registerRpcHandlers(deps);
+			const reply = vi.fn();
+			events.on("subagents:rpc:spawn:reply:req-s4b", reply);
+			events.emit("subagents:rpc:spawn", {
+				requestId: "req-s4b",
+				type: "general-purpose",
+				prompt: "x",
+				options: { isolation: "worktree" },
+			});
+
+			await vi.waitFor(() => expect(reply).toHaveBeenCalled());
+			expect(reply).toHaveBeenCalledWith({
+				success: false,
+				error: 'Cannot run with isolation: "worktree"',
+			});
+			expect(manager.awaitStartup).toHaveBeenCalledWith("agent-42");
 		});
 
 		it("scopes replies — other requestIds do not receive it", async () => {
@@ -608,15 +591,12 @@ describe("cross-extension RPC", () => {
 			getAvailable: () => [fakeModel],
 		};
 
-		let inner: ReturnType<typeof wireLaunch>;
-
 		beforeEach(() => {
-			ctx = { session: true, cwd: process.cwd(), modelRegistry: registry };
+			ctx = { session: true, modelRegistry: registry };
 			deps = { events, pi: { events }, getCtx: () => ctx, manager };
-			inner = wireLaunch(deps);
 		});
 
-		it("passes a resolved model reference on with its selection", async () => {
+		it("validates a string model and preserves its original request for shared spawn", async () => {
 			registerRpcHandlers(deps);
 			const reply = vi.fn();
 			events.on("subagents:rpc:spawn:reply:req-m1", reply);
@@ -629,9 +609,9 @@ describe("cross-extension RPC", () => {
 
 			await vi.waitFor(() => expect(reply).toHaveBeenCalled());
 			expect(reply).toHaveBeenCalledWith({ success: true, data: { id: "agent-42" } });
-			expect(inner.spawn).toHaveBeenCalledWith(
-				...launched({ model: "openai-codex/gpt-5.5", modelSelection: expect.objectContaining({ model: fakeModel }) }),
-			);
+			expect(manager.spawn).toHaveBeenCalledWith(deps.pi, ctx, "general-purpose", "x", {
+				model: "openai-codex/gpt-5.5",
+			});
 		});
 
 		it("passes a Model object through unchanged", async () => {
@@ -646,7 +626,7 @@ describe("cross-extension RPC", () => {
 			});
 
 			await vi.waitFor(() => expect(reply).toHaveBeenCalled());
-			expect(inner.spawn).toHaveBeenCalledWith(...launched({ model: fakeModel }));
+			expect(manager.spawn).toHaveBeenCalledWith(deps.pi, ctx, "general-purpose", "x", { model: fakeModel });
 		});
 
 		it("surfaces a clear error when the model string can't be resolved", async () => {
@@ -664,7 +644,7 @@ describe("cross-extension RPC", () => {
 			const call = (reply as ReturnType<typeof vi.fn>).mock.calls[0]![0];
 			expect(call.success).toBe(false);
 			expect(call.error).toMatch(/Model not found/);
-			expect(inner.spawn).not.toHaveBeenCalled();
+			expect(manager.spawn).not.toHaveBeenCalled();
 		});
 
 		it("treats an explicit null model as no override at all", async () => {
@@ -683,12 +663,11 @@ describe("cross-extension RPC", () => {
 
 			await vi.waitFor(() => expect(reply).toHaveBeenCalled());
 			expect(reply).toHaveBeenCalledWith({ success: true, data: { id: "agent-42" } });
-			expect(inner.spawn.mock.calls[0]![4]).not.toHaveProperty("model");
+			expect(manager.spawn).toHaveBeenCalledWith(deps.pi, ctx, "general-purpose", "x", { model: null });
 		});
 
 		it("errors when ctx has no modelRegistry but a string model is given", async () => {
 			ctx = { session: true }; // no modelRegistry
-			const selectionFailed = vi.spyOn(inner.overrides, "selectionFailed");
 			registerRpcHandlers(deps);
 			const reply = vi.fn();
 			events.on("subagents:rpc:spawn:reply:req-m4", reply);
@@ -696,19 +675,14 @@ describe("cross-extension RPC", () => {
 				requestId: "req-m4",
 				type: "general-purpose",
 				prompt: "x",
-				options: { model: "openai-codex/gpt-5.5", thinkingLevel: "max" },
+				options: { model: "openai-codex/gpt-5.5" },
 			});
 
 			await vi.waitFor(() => expect(reply).toHaveBeenCalled());
 			const call = (reply as ReturnType<typeof vi.fn>).mock.calls[0]![0];
 			expect(call.success).toBe(false);
 			expect(call.error).toMatch(/modelRegistry is unavailable/);
-			expect(selectionFailed).toHaveBeenCalledWith(
-				{ model: "openai-codex/gpt-5.5", thinking: "max" },
-				expect.objectContaining({ type: "general-purpose" }),
-				"registry unavailable",
-			);
-			expect(inner.spawn).not.toHaveBeenCalled();
+			expect(manager.spawn).not.toHaveBeenCalled();
 		});
 	});
 	// --- scopeModels on the RPC spawn path (#240): an override on the RPC
@@ -729,7 +703,6 @@ describe("cross-extension RPC", () => {
 		let agentDir: string;
 		let prevAgentDir: string | undefined;
 		let prevEnabled: boolean;
-		let inner: ReturnType<typeof wireLaunch>;
 
 		beforeEach(({ onTestFinished }) => {
 			// resolveEnabledModels memoizes on (patterns, mtime+size of both settings
@@ -748,7 +721,6 @@ describe("cross-extension RPC", () => {
 			setScopeModelsEnabled(true);
 			ctx = { session: true, cwd: projectDir, modelRegistry: registry };
 			deps = { events, pi: { events }, getCtx: () => ctx, manager };
-			inner = wireLaunch(deps);
 		});
 
 		afterEach(() => {
@@ -774,18 +746,12 @@ describe("cross-extension RPC", () => {
 		it("refuses an out-of-scope string override, listing what is allowed", async () => {
 			// The reported case: a bare "sonnet" fuzzy-resolves across providers, so
 			// only the RESOLVED model can be compared against enabledModels.
-			const selectionFailed = vi.spyOn(inner.overrides, "selectionFailed");
 			const call = await spawn("req-sc1", "sonnet");
 			expect(call.success).toBe(false);
 			expect(call.error).toMatch(/Model not in scope/);
 			expect(call.error).toContain('"sonnet"');
 			expect(call.error).toContain("  openai-codex/gpt-5.5");
-			expect(selectionFailed).toHaveBeenCalledWith(
-				{ model: "sonnet" },
-				expect.objectContaining({ type: "general-purpose" }),
-				expect.stringMatching(/^Model not in scope:/),
-			);
-			expect(inner.spawn).not.toHaveBeenCalled();
+			expect(manager.spawn).not.toHaveBeenCalled();
 		});
 
 		it("refuses an out-of-scope Model object override too", async () => {
@@ -793,20 +759,22 @@ describe("cross-extension RPC", () => {
 			expect(call.success).toBe(false);
 			expect(call.error).toMatch(/Model not in scope/);
 			expect(call.error).toContain('"anthropic/claude-sonnet-4"');
-			expect(inner.spawn).not.toHaveBeenCalled();
+			expect(manager.spawn).not.toHaveBeenCalled();
 		});
 
 		it("spawns normally when the override is in scope", async () => {
 			const call = await spawn("req-sc3", "openai-codex/gpt-5.5");
 			expect(call).toEqual({ success: true, data: { id: "agent-42" } });
-			expect(inner.spawn).toHaveBeenCalledWith(...launched({ model: "openai-codex/gpt-5.5" }));
+			expect(manager.spawn).toHaveBeenCalledWith(deps.pi, ctx, "general-purpose", "x", {
+				model: "openai-codex/gpt-5.5",
+			});
 		});
 
 		it("does not check scope while the setting is off", async () => {
 			setScopeModelsEnabled(false);
 			const call = await spawn("req-sc4", "sonnet");
 			expect(call).toEqual({ success: true, data: { id: "agent-42" } });
-			expect(inner.spawn).toHaveBeenCalledWith(...launched({ model: "sonnet" }));
+			expect(manager.spawn).toHaveBeenCalledWith(deps.pi, ctx, "general-purpose", "x", { model: "sonnet" });
 		});
 	});
 });

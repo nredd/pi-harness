@@ -31,7 +31,7 @@ import { getAgentConfig } from "./agent-types.ts";
 import { type BackgroundWake, createBackgroundWake } from "./background-wake.ts";
 import { shutdownChildSession } from "./child-shutdown.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
-import { liveOverridePolicy, livePi } from "./detached-results.ts";
+import { livePi } from "./detached-results.ts";
 import { emitDiagnostic } from "./diagnostics.ts";
 import { errorMessage } from "./error-message.ts";
 import { assignHandle, handleBase } from "./mention.ts";
@@ -46,17 +46,15 @@ import {
 import { notifyScopeWarning } from "./model-scope.ts";
 import {
 	admitModelSelection,
-	definitionInputs,
 	describeSelection,
 	type ModelSelection,
 	modelSelectionNote,
-	needsModelAdmission,
 	selectModel,
 } from "./model-selection.ts";
 import { type TierDisclosure, tierDisclosure } from "./model-tiers.ts";
 import { formatRecord } from "./nested-result.ts";
 import { appendModelFallbackEntry, appendModelTierEntry } from "./output-file.ts";
-import { type OverrideClaim, OverridePolicy } from "./override-policy.ts";
+import { OverridePolicy } from "./override-policy.ts";
 import { type PlanToolPolicy, queryPlanPolicy } from "./plan-mode-children.ts";
 import {
 	assertWithinBudgetDepth,
@@ -244,6 +242,8 @@ export function markConsumed(record: Pick<AgentRecord, "resultConsumed" | "consu
  * can say what became of the agent instead of "not found".
  */
 export interface EvictedNote extends RowlessMarker {
+	/** See `AgentRecord.overridden`. */
+	overridden?: boolean;
 	id: string;
 	/** The Agent tool call that launched this particular run, when available. */
 	toolCallId?: string;
@@ -288,8 +288,6 @@ export interface EvictedNote extends RowlessMarker {
 	result?: string;
 	/** A failed run's error, kept like `result`. */
 	error?: string;
-	/** The run's one-off override fields, so it can't be continued. Never a claim. */
-	overrideRequest?: AgentRecord["overrideRequest"];
 	/** Set when a saved session exists but its name now belongs to another agent, so it was not kept reopenable. */
 	nameTaken?: string;
 	/** The session file of a reopenable conversation whose tombstone the per-session bound dropped. */
@@ -481,10 +479,9 @@ interface SpawnArgs {
 }
 
 interface SpawnOptions {
-	overrideClaim?: OverrideClaim;
-	/** Per-invocation identity assigned at the RPC boundary. Never supplied by the client. */
-	rpcCaller?: string;
-	recheckOverride?: () => void;
+	/** Set only from an approval; see `AgentRecord`. */
+	overridden?: boolean;
+	baselineModel?: AgentRecord["baselineModel"];
 	/** The Agent tool call launching this run, set with the record so a refused launch never names it. */
 	toolCallId?: string;
 	/** Home inherited by nested callers; the manager's home is the default. */
@@ -784,11 +781,8 @@ export class AgentManager {
 
 	private readonly clock: Clock;
 	private readonly homeDir?: string;
-	private readonly activationPolicy: OverridePolicy;
-
-	get overrides(): OverridePolicy {
-		return (this.detached && liveOverridePolicy()) || this.activationPolicy;
-	}
+	/** Per activation: one orphaned by a session switch is unbound, so it refuses. */
+	readonly overrides: OverridePolicy;
 	constructor(
 		onComplete?: OnAgentComplete,
 		maxConcurrent = DEFAULT_MAX_CONCURRENT,
@@ -806,7 +800,7 @@ export class AgentManager {
 	) {
 		this.clock = clock;
 		this.homeDir = homeDir;
-		this.activationPolicy = new OverridePolicy(requireOverrideApproval, clock, this.roster);
+		this.overrides = new OverridePolicy(requireOverrideApproval, clock);
 
 		this.onComplete = onComplete;
 		this.onStart = onStart;
@@ -951,23 +945,16 @@ export class AgentManager {
 			selectModel({
 				homeDir: options.homeDir ?? this.homeDir,
 				agentType: type,
-				...definitionInputs(getAgentConfig(type)),
+				definitionModel: getAgentConfig(type)?.model,
 				paramModel: options.model,
 				parentModel: ctx.model,
 				registry: ctx.modelRegistry,
 				cwd: options.configCwd ?? ctx.cwd,
+				agentLabel: getAgentConfig(type)?.displayName,
 			});
 		if (typeof selection === "string") throw new Error(selection);
 		if (!options.modelSelection) notifyScopeWarning(ctx, selection.scopeWarning, this.warnedScopeMessages);
-		const claim = options.overrideClaim;
-		const { baseline, recheck } = this.overrides.prepareSpawn(claim, {
-			type,
-			prompt,
-			selection,
-			thinking: options.thinkingLevel,
-			parent: options.parentAgentId ?? options.rpcCaller,
-		});
-		options = { ...options, model: selection.model, modelSelection: selection, recheckOverride: recheck };
+		options = { ...options, model: selection.model, modelSelection: selection };
 		pi = this.survivingPi(pi);
 
 		const id = randomUUID().slice(0, 17);
@@ -1013,8 +1000,8 @@ export class AgentManager {
 			invocation: options.invocation,
 			modelFallback: selection.fallback,
 			modelSelection: selection,
-			overrideRequest: claim?.request,
-			baselineModel: baseline,
+			overridden: options.overridden,
+			baselineModel: options.baselineModel,
 			modelTier: selection.tier ? tierDisclosure(selection.tier) : undefined,
 			previousModelTier: options.previousModelTier,
 			previousModelFallback: options.previousModelFallback,
@@ -1319,15 +1306,11 @@ export class AgentManager {
 
 		// Hold the pool slot BEFORE awaiting admission, just as for worktree creation.
 		try {
-			options.recheckOverride?.();
-			const selected = options.modelSelection;
-			if (selected && needsModelAdmission(selected)) {
-				const block = await admitModelSelection(selected, ctx.modelRegistry, pi.events, {}, options.recheckOverride);
-				// Every router wait can outlive the root, including inherited tier admission.
-				options.recheckOverride?.();
-				// A child that only inherits an admitted parent has no tier of its own to disclose.
-				if (selected.tier) record.modelTier = tierDisclosure(selected.tier);
-				record.modelFallback = selected.fallback;
+			if (options.modelSelection?.tierBinding && !options.modelSelection.tierAdmitted) {
+				const block = await admitModelSelection(options.modelSelection, ctx.modelRegistry, pi.events);
+				// Admitting an unadmitted binding always resolves its `tier`.
+				record.modelTier = tierDisclosure(options.modelSelection.tier!);
+				record.modelFallback = options.modelSelection.fallback;
 				if (block) throw new Error(`${modelSelectionNote(record)} ${describeBlock(block)} The agent was not started.`);
 				if (record.abortController?.signal.aborted || options.signal?.aborted)
 					throw new Error("Agent aborted during model admission.");
@@ -1415,12 +1398,10 @@ export class AgentManager {
 			}
 		}
 
-		// A stale override or a throwing `onStart` fails the startup like a worktree
-		// failure: hand the slot back and remove the copy, since nothing will ever
-		// settle this run. The lease goes back in `launch`, after the cleanup.
+		// A throwing `onStart` fails the startup like a worktree failure: hand the
+		// slot back and remove the copy, since nothing will ever settle this run.
+		// The lease goes back in `launch`, after the cleanup.
 		try {
-			// The root session can change while the copy is being made.
-			options.recheckOverride?.();
 			this.onStart?.(record);
 		} catch (err) {
 			this.chargePool(record.chargedPool, -1);
@@ -1464,7 +1445,6 @@ export class AgentManager {
 			backgroundWake: this.backgroundWakeFor(id),
 			resumeSessionFile: options.resumeSessionFile,
 			verifyResumeFile: options.verifyResumeFile,
-			recheckOverride: options.recheckOverride,
 			nested: options.parentAgentId !== undefined,
 			// Worktree wins for the working dir (the agent must run in the copy —
 			// which, with a custom cwd, was created from that target). Config stays
@@ -1546,7 +1526,6 @@ export class AgentManager {
 						}
 					}
 				}
-				this.overrides.started(record, session.model, session.thinkingLevel, options.rpcCaller);
 				// The transcript says it too: it is what someone opens to find out what ran.
 				if (record.modelFallback && record.outputFile)
 					appendModelFallbackEntry(record.outputFile, record.id, record.modelFallback);
@@ -2396,8 +2375,8 @@ export class AgentManager {
 			description: record.description,
 			sessionFile: record.sessionFile,
 			completedAt: record.completedAt,
-			...(record.overrideRequest ? { overrideRequest: record.overrideRequest } : {}),
 			...(record.modelTier ? { modelTier: record.modelTier } : {}),
+			...(record.overridden ? { overridden: true } : {}),
 			...(record.modelFallback ? { modelFallback: record.modelFallback } : {}),
 		};
 	}
@@ -2501,8 +2480,8 @@ export class AgentManager {
 			transcript,
 			...(record.result !== undefined ? { result: capRetained(record.result, transcript) } : {}),
 			...(record.error !== undefined ? { error: capRetained(record.error, transcript) } : {}),
-			...(record.overrideRequest ? { overrideRequest: record.overrideRequest } : {}),
 			...(record.modelTier ? { modelTier: record.modelTier } : {}),
+			...(record.overridden ? { overridden: true } : {}),
 			...(record.modelFallback ? { modelFallback: record.modelFallback } : {}),
 		};
 	}

@@ -81,7 +81,6 @@ function setup(opts: { clock?: FakeClock; spawn?: () => string; path?: string } 
 	const manager = {
 		spawn,
 		awaitStartup: async () => {},
-		overrides: { enabled: false },
 		getRecord: () => ({ status: "completed", promise: Promise.resolve("done") }),
 	} as unknown as AgentManager;
 	const { pi, events, admits, reply, handlers } = bootSchedulePi();

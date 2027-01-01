@@ -187,7 +187,7 @@ test("agents carry no model or logical-role references (strict roles are not imp
 /** A shipped skill to plant cases into, so each case is checked against real surrounding text. */
 test("skills and agents name tiers, never models", () => {
 	for (const file of [...walk("agents"), ...walk("skills")]) assert.deepEqual(modelLeaks(readText(file)), [], file);
-	assert.deepEqual(modelValues(readText("skills/code-review/SKILL.md")), ["@frontier"]);
+	assert.deepEqual(modelValues(readText("skills/code-review/SKILL.md")), []);
 });
 
 test("agent extension selectors use short names, never the scoped form", () => {
@@ -1333,10 +1333,7 @@ const missingReviewerClauses = (review: string): string[] => {
 			(line) =>
 				line.includes(
 					"with that name as `subagent_type`, `run_in_background: true` (blocking calls in Plan mode) and no `model` or `thinking` override",
-				) &&
-				line.includes("`agentModels` picks the reviewer") &&
-				line.includes('Only the `Parent design critic` slot passes `model: "@frontier"`, without `thinking`') &&
-				line.includes("That asks for the model and approves nothing"),
+				) && line.includes("also for the `Parent design critic`, so `agentModels` picks every reviewer"),
 		),
 		"role texts are found through a link":
 			step4.includes("`cd -P <this skill's folder>/../../agents`") &&
@@ -2184,8 +2181,8 @@ test("shipping skills keep the #269 review, train and release clauses; negative 
 		["merge", "Parent only: passive waiting", "Use shell sleep loops", ["parent-only CI waits"]],
 		[
 			"review",
-			"Only the `Parent design critic` slot",
-			"Except when the user picks one, pass that model. Only the `Parent design critic` slot",
+			"also for the `Parent design critic`",
+			"except when the user picks one, also for the `Parent design critic`",
 			["no user-named model carve-out"],
 		],
 		["ship", "Never work in the user's checkout.", "Use the `EnterWorktree` tool.", ["no EnterWorktree tool"]],

@@ -123,8 +123,6 @@ interface AgentInvocationParams {
 }
 
 interface ResolveOptions {
-	/** A blank approval field is omitted. Standalone retains its legacy empty value. */
-	approvalEnabled?: boolean;
 	/**
 	 * Whether worktree isolation is permitted at all. False when the project set
 	 * `worktreeIsolation: false`, which drops a requested worktree rather than
@@ -178,8 +176,7 @@ export function resolveAgentInvocationConfig(
 		// an explicit dispatch chooses the effort for this run. Pi still clamps the
 		// selected level to the resolved model, and agent-manager records that
 		// requested-versus-effective difference after the session starts.
-		thinking: ((opts?.approvalEnabled && !params.thinking?.trim() ? undefined : params.thinking) ??
-			agentConfig?.thinking) as ThinkingLevel | undefined,
+		thinking: (params.thinking ?? agentConfig?.thinking) as ThinkingLevel | undefined,
 		maxTurns: resolveTurnCap(params.max_turns, agentConfig?.maxTurns),
 		inheritContext: agentConfig?.inheritContext ?? params.inherit_context ?? false,
 		runInBackground: agentConfig?.runInBackground ?? params.run_in_background ?? opts?.defaultRunInBackground ?? false,

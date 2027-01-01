@@ -10,29 +10,20 @@ const ROOT_LIMIT = 32;
 /** Extend this event map for future event kinds; the envelope and sequence remain unchanged. */
 export interface RootAuditEventMap {
 	"roster.read": { count: number };
-	"override.decision": {
-		target: string;
-		source?: string;
-		model?: string;
-		thinking?: string;
-		effective: string;
-		effectiveThinking?: string;
-		outcome: string;
-		reason?: string;
-	};
 }
 
-type AuditEntry = {
+/** Metadata only. The root is implicit in storage, never supplied by a child tool argument. */
+export type RootAuditEvent = {
 	[K in keyof RootAuditEventMap]: {
+		version: 1;
+		sequence: number;
 		kind: K;
 		caller: string;
 		run: string;
+		time: number;
 		data: RootAuditEventMap[K];
 	};
 }[keyof RootAuditEventMap];
-
-/** Metadata only. The root is implicit in storage, never supplied by a child tool argument. */
-export type RootAuditEvent = AuditEntry & { version: 1; sequence: number; time: number };
 
 export interface RosterEntry {
 	id: string;
@@ -149,30 +140,14 @@ export class AgentRoster {
 		return { events, truncated };
 	}
 
-	/** Audit without changing admission when the root is unavailable or the store is full. */
-	overrideDecision(
-		root: string | undefined,
-		caller: string,
-		run: string,
-		data: RootAuditEventMap["override.decision"],
-	) {
-		if (root && root.length <= 128) this.append(root, { kind: "override.decision", caller, run, data });
-	}
-
-	private append(root: string, event: AuditEntry): boolean {
+	private read(root: string, caller: string, run: string, visible?: (record: AgentRecord) => boolean) {
+		assertRoot(root);
 		let log = this.logs.get(root);
 		if (!log) {
-			if (this.logs.size >= ROOT_LIMIT) return false;
+			if (this.logs.size >= ROOT_LIMIT) throw new Error("Agent roster unavailable: root audit capacity reached.");
 			log = { sequence: 0, events: [] };
 			this.logs.set(root, log);
 		}
-		log.events.push({ version: 1, sequence: ++log.sequence, time: Date.now(), ...event });
-		if (log.events.length > AUDIT_LIMIT) log.events.shift();
-		return true;
-	}
-
-	private read(root: string, caller: string, run: string, visible?: (record: AgentRecord) => boolean) {
-		assertRoot(root);
 		const agents: RosterEntry[] = [
 			{
 				id: `root:${root}`,
@@ -201,8 +176,16 @@ export class AgentRoster {
 				break;
 			}
 		}
-		if (!this.append(root, { kind: "roster.read", caller, run, data: { count: agents.length } }))
-			throw new Error("Agent roster unavailable: root audit capacity reached.");
+		log.events.push({
+			version: 1,
+			sequence: ++log.sequence,
+			kind: "roster.read",
+			caller,
+			run,
+			time: Date.now(),
+			data: { count: agents.length },
+		});
+		if (log.events.length > AUDIT_LIMIT) log.events.shift();
 		return { agents, truncated };
 	}
 }

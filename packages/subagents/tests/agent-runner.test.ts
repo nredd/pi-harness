@@ -1457,30 +1457,6 @@ describe("agent-runner session persistence", () => {
 		expect(existsSync(claimPath)).toBe(false);
 	});
 
-	it("never prompts a child whose approval went stale during setup, and shuts it down", async () => {
-		const { session } = createSession("OK");
-		const dispose = vi.fn();
-		createAgentSession.mockResolvedValue({ session: Object.assign(session, { dispose }) });
-		let stale = false;
-		session.bindExtensions.mockImplementationOnce(async () => {
-			stale = true;
-		});
-		const onSessionCreated = vi.fn();
-
-		await expect(
-			runAgent(ctx, "Explore", "carry on", {
-				pi,
-				onSessionCreated,
-				recheckOverride: () => {
-					if (stale) throw new Error("stale approval");
-				},
-			}),
-		).rejects.toThrow("stale approval");
-		expect(session.prompt).not.toHaveBeenCalled();
-		expect(onSessionCreated).not.toHaveBeenCalled();
-		expect(dispose).toHaveBeenCalledOnce();
-	});
-
 	it("refuses a reopen another writer holds, or its recheck refuses, without opening it", async () => {
 		const file = join(realpathSync(makeTestTempDir("runner-held-", onTestFinished)), "explore.jsonl");
 		writeFileSync(file, "{}\n");

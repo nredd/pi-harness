@@ -33,7 +33,6 @@ function process_(clock: FakeClock) {
 	const manager = {
 		spawn,
 		awaitStartup: async () => {},
-		overrides: { enabled: false },
 		getRecord: () => ({ status: "completed", promise: Promise.resolve("done") }),
 	} as unknown as AgentManager;
 	const pi = { events: { emit: vi.fn(), on: () => () => {} } } as unknown as ExtensionAPI;

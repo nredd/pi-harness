@@ -2,7 +2,6 @@ import { mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { AgentRoster } from "../src/agent-roster.ts";
 import { getAvailableTypes, registerAgents, setDefaultsDisabled, setFallbackSubagent } from "../src/agent-types.ts";
 import { loadCustomAgents } from "../src/custom-agents.ts";
 import { setScopeModelsEnabled } from "../src/model-scope.ts";
@@ -18,7 +17,6 @@ import {
 	setMaxSubagentDepth,
 } from "../src/nested-tools.ts";
 import { encodeCwd, transcriptRoot } from "../src/output-file.ts";
-import { OverridePolicy } from "../src/override-policy.ts";
 import { resetPackageState, setProjectTrusted } from "../src/package-resources.ts";
 
 let cwd: string;
@@ -109,26 +107,6 @@ beforeEach(({ onTestFinished }) => {
 afterEach(() => {
 	setScopeModelsEnabled(false);
 });
-
-it.each([false, true])(
-	"refuses an unconfigured child without a safe pre-override fallback (audit: %s)",
-	async (audit) => {
-		const roster = new AgentRoster(() => []);
-		const overrides = new OverridePolicy(true, undefined, roster);
-		overrides.bind({ ...ctx(), sessionManager: { getSessionId: () => "root" } });
-		if (audit) manager = { ...manager, overrides };
-		// A route with no model of its own or above it leaves nothing safe to inherit.
-		const { modelRegistry: registry, cwd: configCwd } = ctx();
-		records.set("parent-1", {
-			baselineModel: { agentType: "scout", parentModel: undefined, registry, cwd: configCwd },
-		});
-		const result = await execute(tools()[0], { subagent_type: "scout", description: "read", prompt: "read" });
-		expect(result.isError).toBe(true);
-		expect(result.content[0].text).toContain("no safe parent fallback");
-		if (audit) expect(roster.audit("root").at(-1)?.data).toMatchObject({ outcome: "no safe parent fallback" });
-		expect(spawnAndWait).not.toHaveBeenCalled();
-	},
-);
 
 describe("nested type availability (#331, #333)", () => {
 	const opts = () => ({ configCwd: cwd, projectTrusted: true, homeDir: join(cwd, "home") });
@@ -321,10 +299,6 @@ describe("child-safe nested Agent tools", () => {
 	it("applies the scopeModels allowlist to a caller-supplied model", async () => {
 		writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ enabledModels: ["anthropic/allowed"] }));
 		setScopeModelsEnabled(true);
-		const roster = new AgentRoster(() => []);
-		const overrides = new OverridePolicy(true, undefined, roster);
-		overrides.bind({ ...ctx(), sessionManager: { getSessionId: () => "root" } });
-		manager = { ...manager, overrides };
 		const [agent] = tools();
 
 		const blocked = await execute(agent, {
@@ -335,16 +309,9 @@ describe("child-safe nested Agent tools", () => {
 		});
 		expect(blocked.isError).toBe(true);
 		expect(blocked.content[0].text).toContain("Model not in scope");
-		expect(roster.audit("root")).toMatchObject([
-			{
-				caller: expect.stringMatching(/^agent\//),
-				data: { source: "param", effective: "unknown", outcome: "selection failed", reason: "model not in scope" },
-			},
-		]);
 		expect(spawnAndWait).not.toHaveBeenCalled();
 
-		manager = { ...manager, overrides: undefined };
-		const inScope = await execute(tools()[0], {
+		const inScope = await execute(agent, {
 			subagent_type: "scout",
 			description: "find files",
 			prompt: "Find them",

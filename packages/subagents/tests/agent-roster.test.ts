@@ -187,9 +187,9 @@ it("retains a bounded append-only audit suffix and returns independent snapshots
 	expect(events[0]?.sequence).toBe(6);
 	expect(events.at(-1)?.sequence).toBe(133);
 	expect(events[0]?.time).toBeGreaterThan(0);
-	Object.assign(events[0]!.data, { count: 0 });
+	events[0]!.data.count = 0;
 	events.pop();
-	expect(roster.audit("one")[0]?.data).toEqual({ count: 1 });
+	expect(roster.audit("one")[0]?.data.count).toBe(1);
 	expect(roster.audit("two")).toEqual([]);
 	for (let i = 0; i < 31; i++) roster.parent(`root${i}`);
 	expect(() => roster.parent("overflow")).toThrow("root audit capacity");

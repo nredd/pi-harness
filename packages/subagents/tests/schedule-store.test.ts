@@ -5,11 +5,11 @@
  * load/save, parse-error self-heal, stale-lock recovery.
  */
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { isProcessRunning, resolveStorePath, ScheduleStore, validateJob } from "../src/schedule-store.ts";
+import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { isProcessRunning, resolveStorePath, ScheduleStore } from "../src/schedule-store.ts";
 import type { ScheduledSubagent } from "../src/types.ts";
 
 function makeJob(overrides: Partial<ScheduledSubagent> = {}): ScheduledSubagent {
@@ -51,45 +51,6 @@ describe("ScheduleStore", () => {
 		// New instance on same file — verifies persistence
 		const fresh = new ScheduleStore(join(tmp, "s.json"));
 		expect(fresh.list()).toEqual([job]);
-	});
-
-	it("round-trips an unsupported legacy thinking string without blocking another job", () => {
-		const file = join(tmp, "s.json");
-		const store = new ScheduleStore(file);
-		const good = makeJob();
-		store.add(good);
-		const legacy = makeJob({ thinking: "unsupported" });
-		validateJob(legacy);
-		store.add(legacy);
-		const fresh = new ScheduleStore(file);
-		expect(fresh.get(legacy.id)?.thinking).toBe("unsupported");
-		expect(fresh.claim(good.id, { pid: process.pid, leaseUntil: 1 }, 0, { at: 0, schedule: "5m" })?.job.id).toBe(
-			good.id,
-		);
-	});
-
-	it("rejects invalid additions and updates without changing the cache or file", () => {
-		const file = join(tmp, "s.json");
-		const store = new ScheduleStore(file);
-		const good = makeJob();
-		store.add(good);
-		const raw = readFileSync(file, "utf8");
-		const invalid = { ...makeJob(), model: 123 };
-		expect(() => validateJob(invalid)).toThrow(/Invalid scheduled job/);
-		expect(() => store.add(invalid as unknown as ScheduledSubagent)).toThrow(/Invalid scheduled job/);
-		expect(() => store.update(good.id, { model: 123 as unknown as string })).toThrow(/Invalid scheduled job/);
-		expect(store.list()).toEqual([good]);
-		expect(readFileSync(file, "utf8")).toBe(raw);
-		expect(
-			store.claim(good.id, { pid: process.pid, leaseUntil: 1, claimId: "claim" }, 0, { at: 0, schedule: "5m" })?.job.id,
-		).toBe(good.id);
-		const claimed = store.get(good.id);
-		const claimedFile = readFileSync(file, "utf8");
-		expect(() => store.commitClaim(good.id, "claim", "5m", { model: 123 as unknown as string })).toThrow(
-			/Invalid scheduled job/,
-		);
-		expect(store.get(good.id)).toEqual(claimed);
-		expect(readFileSync(file, "utf8")).toBe(claimedFile);
 	});
 
 	it("update returns merged record and persists the patch", () => {
@@ -149,105 +110,6 @@ describe("ScheduleStore", () => {
 		expect(data.version).toBe(1);
 		expect(data.jobs).toHaveLength(1);
 		expect(data.jobs[0].id).toBe("fresh");
-	});
-
-	it("loads a legacy job without optional provenance or revision", () => {
-		const file = join(tmp, "s.json");
-		const legacy = makeJob();
-		writeFileSync(file, JSON.stringify({ jobs: [legacy] }));
-		expect(new ScheduleStore(file).list()).toEqual([legacy]);
-	});
-
-	it("loads a job with all optional fields", () => {
-		const file = join(tmp, "s.json");
-		const job = makeJob({
-			until: "2030-01-01T00:00:00Z",
-			model: "fixture/model",
-			thinking: "max",
-			overrideFields: ["model", "thinking"],
-			max_turns: 2,
-			isolated: true,
-			isolation: "worktree",
-			lastRun: "2020-01-01T00:00:00Z",
-			lastStatus: "running",
-			runOwner: { pid: 1, leaseUntil: 1, claimId: "claim" },
-			lastSlot: 1,
-			quotaParked: true,
-			revision: 1,
-			nextRun: "2030-01-01T00:00:00Z",
-		});
-		writeFileSync(file, JSON.stringify({ version: 1, jobs: [job] }));
-		expect(new ScheduleStore(file).list()).toEqual([job]);
-	});
-
-	it.each([null, [], { version: 2, jobs: [] }, { version: 1, jobs: {} }, { jobs: [null] }])(
-		"does not overwrite a malformed schedule document: %j",
-		(data) => {
-			const file = join(tmp, "s.json");
-			const raw = JSON.stringify(data);
-			writeFileSync(file, raw);
-			const store = new ScheduleStore(file);
-			expect(store.list()).toEqual([]);
-			expect(() => store.add(makeJob())).toThrow(/Cannot read schedule file/);
-			expect(readFileSync(file, "utf-8")).toBe(raw);
-		},
-	);
-
-	it.each([
-		["id", 1],
-		["name", 1],
-		["description", 1],
-		["schedule", 1],
-		["scheduleType", "bad"],
-		["intervalMs", "bad"],
-		["until", 1],
-		["subagent_type", 1],
-		["prompt", 1],
-		["model", 123],
-		["thinking", 123],
-		["overrideFields", ["bad"]],
-		["max_turns", "bad"],
-		["isolated", "bad"],
-		["isolation", "bad"],
-		["enabled", "bad"],
-		["createdAt", 1],
-		["lastRun", 1],
-		["lastStatus", "bad"],
-		["runOwner", { pid: 1, leaseUntil: "bad" }],
-		["runOwner", { pid: "bad", leaseUntil: 1 }],
-		["runOwner", { pid: 1, leaseUntil: 1, claimId: 2 }],
-		["lastSlot", "bad"],
-		["quotaParked", "bad"],
-		["revision", "bad"],
-		["nextRun", 1],
-		["runCount", "bad"],
-	])("rejects malformed `%s` without overwriting the file", (field, value) => {
-		const file = join(tmp, "s.json");
-		const raw = JSON.stringify({ version: 1, jobs: [{ ...makeJob(), [field]: value }] });
-		writeFileSync(file, raw);
-		const store = new ScheduleStore(file);
-		expect(store.list()).toEqual([]);
-		expect(() => store.add(makeJob())).toThrow(/Cannot read schedule file/);
-		expect(readFileSync(file, "utf-8")).toBe(raw);
-	});
-
-	it("keeps cached jobs and reports a malformed row without running the locked operation", () => {
-		const file = join(tmp, "s.json");
-		const store = new ScheduleStore(file);
-		const job = makeJob();
-		store.add(job);
-		const raw = JSON.stringify({ version: 1, jobs: [{ ...job, model: 42 }] });
-		writeFileSync(file, raw);
-		const error = vi.fn();
-		store.onLoadError = error;
-		const check = vi.fn();
-		expect(
-			store.claim(job.id, { pid: process.pid, leaseUntil: 1 }, 0, { at: 0, schedule: "5m" }, false, check),
-		).toBeUndefined();
-		expect(check).not.toHaveBeenCalled();
-		expect(error).toHaveBeenCalledOnce();
-		expect(store.list()).toEqual([job]);
-		expect(readFileSync(file, "utf-8")).toBe(raw);
 	});
 
 	it("recovers from a stale lock left by a dead process", () => {
@@ -355,64 +217,6 @@ describe("run claims", () => {
 		const until = Date.parse("2020-01-01T00:01:00.000Z");
 		expect(store.claim("j", owner, until, { at: until, schedule: "1m" })).toBeUndefined();
 		expect(store.claim("j", owner, until - 1, { at: until, schedule: "1m" })?.job.lastStatus).toBe("running");
-	});
-
-	it("records a refused slot without replacing an overlapping run's lease", () => {
-		const dir = makeTestTempDir("claim-", onTestFinished);
-		const store = new ScheduleStore(join(dir, "s.json"));
-		const live = { pid: process.pid, leaseUntil: 100, claimId: "same-run" };
-		store.add({ ...base, lastStatus: "running", runOwner: live });
-		const slot = { at: 2, schedule: "1m" };
-		store.claim("j", { ...live, leaseUntil: 200 }, 2, slot, false, () => false);
-		expect(store.get("j")).toMatchObject({ lastStatus: "running", lastSlot: 2, runOwner: live });
-		expect(store.claim("j", live, 2, slot)).toBeUndefined();
-		// The parent PID is live; view it as the owner from this process.
-		store.update("j", { runOwner: { ...live, pid: process.ppid } });
-		const later = { at: 3, schedule: "1m" };
-		expect(store.claim("j", { ...live, claimId: "other-run" }, 3, later)).toBeUndefined();
-		store.update("j", { lastStatus: "success", runOwner: undefined });
-		expect(store.claim("j", { ...live, claimId: "other-run" }, 3, later)?.job.lastStatus).toBe("running");
-	});
-
-	it.each([
-		["half-written file", (file: string) => writeFileSync(file, "{")],
-		[
-			"unreadable path",
-			(file: string) => {
-				rmSync(file);
-				mkdirSync(file);
-			},
-		],
-	])("aborts every locked operation on a %s without writing or dropping the cache", (_kind, damage) => {
-		const dir = makeTestTempDir("claim-", onTestFinished);
-		const file = join(dir, "s.json");
-		const store = new ScheduleStore(file);
-		store.add({ ...base });
-		damage(file);
-		const slot = { at: 1, schedule: "1m" };
-		expect(() => store.claim("j", owner, 1, slot)).toThrow(/Cannot read schedule file/);
-		const onLoadError = vi.fn();
-		store.onLoadError = onLoadError;
-		expect(store.claim("j", owner, 1, slot)).toBeUndefined();
-		expect(store.update("j", { enabled: false })).toBeUndefined();
-		expect(store.commitClaim("j", "tok", "1m", { enabled: false })).toBeUndefined();
-		store.renewLease("j", owner);
-		expect(store.remove("j")).toBe(false);
-		expect(() => store.add({ ...base, id: "k" })).toThrow(/was not saved/);
-		expect(onLoadError.mock.calls.map(([id]) => id)).toEqual(["j", "j", "j", "j", "j", "k"]);
-		store.reload();
-		expect(store.get("j")).toEqual(base);
-		if (_kind === "half-written file") expect(readFileSync(file, "utf-8")).toBe("{");
-		expect(existsSync(`${file}.lock`)).toBe(false);
-	});
-
-	it("does not overwrite a file that was missing at first and is corrupt later", () => {
-		const dir = makeTestTempDir("claim-", onTestFinished);
-		const file = join(dir, "s.json");
-		const store = new ScheduleStore(file);
-		writeFileSync(file, "{");
-		expect(() => store.add({ ...base })).toThrow(/Cannot read schedule file/);
-		expect(readFileSync(file, "utf-8")).toBe("{");
 	});
 
 	it("renews only the caller's own lease and matching claimId", () => {

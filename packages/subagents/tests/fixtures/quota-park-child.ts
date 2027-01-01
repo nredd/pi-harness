@@ -48,7 +48,6 @@ emitter.on(ADMIT_CHANNEL, (raw: { requestId: string; refresh?: boolean }) => {
 });
 
 const manager = {
-	overrides: { enabled: false },
 	spawn: () => {
 		report("spawned");
 		return "agent-1";

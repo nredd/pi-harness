@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { nanoid } from "nanoid";
 import type { AgentManager, EvictedNote } from "../agent-manager.ts";
 import { normalizeMaxTurns, resolveEffectiveMaxTurns, resolveRunTurnCap } from "../agent-runner.ts";
 import { getAgentConfig, getConfig, resolveSpawnType } from "../agent-types.ts";
@@ -8,8 +7,6 @@ import type { Clock } from "../clock.ts";
 import { errorMessage } from "../error-message.ts";
 import { SUBAGENT_CREATED_EVENT } from "../events.ts";
 import { resolveTurnCap } from "../invocation-config.ts";
-import { notifyScopeWarning } from "../model-scope.ts";
-import { definitionInputs, type ModelSelection, selectModel } from "../model-selection.ts";
 import {
 	appendModelFallbackEntry,
 	appendModelTierEntry,
@@ -17,7 +14,7 @@ import {
 	ensureOutputFile,
 	streamToOutputFile,
 } from "../output-file.ts";
-import { type OverrideRequest, overrideFields } from "../override-policy.ts";
+import { overrideRefusal } from "../override-policy.ts";
 import { normalizeRequiredTools, validateResumeTools, validateStaticChildTools } from "../required-tools.ts";
 import { type checkSavedChild, writerClaimMarkerRefusal } from "../saved-child-session.ts";
 import { heldClaimRefusal } from "../transcript-claim.ts";
@@ -55,11 +52,8 @@ export function couldNotResume(target: string, failure: ReopenFailure): string {
 	}
 }
 
-type SpawnOptions = Parameters<AgentManager["spawn"]>[4];
-
 interface TopLevelLaunchDeps {
 	pi: ExtensionAPI;
-	homeDir?: string;
 	manager: AgentManager;
 	clock: Clock;
 	agentActivity: Map<string, AgentActivity>;
@@ -91,8 +85,11 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 
 	// Process-external callers may supply arbitrary options. Nested ownership and
 	// config-root metadata are internal capabilities issued only by scoped tools.
-	/** Every refusal that needs no approval, so the owner is never asked about a doomed launch. */
-	const checkDispatch = (type: string, options: SpawnOptions) => {
+	/**
+	 * Resolve the agent type and spawn. Trusts its options — every caller must
+	 * either be in-process or have gone through `spawnTopLevel` first.
+	 */
+	const spawnResolved = (piRef: ExtensionAPI, ctxRef: ExtensionContext, type: string, prompt: string, options: any) => {
 		// Cross-extension callers get the same dispatch contract as the LLM (#183).
 		// The RPC layer already throws for an unresolvable model rather than falling
 		// back silently; a bad agent type should not be quieter. Throws become error
@@ -101,30 +98,15 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		reloadCustomAgents();
 		const dispatch = resolveSpawnType(type);
 		if (!dispatch.ok) throw new Error(dispatch.message);
-		const requiredTools = normalizeRequiredTools(options.requiredTools);
+		const requiredTools = normalizeRequiredTools(options?.requiredTools);
 		const toolRefusal = validateStaticChildTools({
 			type: dispatch.type,
 			agentConfig: getAgentConfig(dispatch.type),
 			fallbackConfig: getConfig(dispatch.type),
-			isolated: options.isolated,
+			isolated: options?.isolated,
 			requiredTools,
 		});
 		if (toolRefusal !== undefined) throw new Error(toolRefusal);
-		return { dispatch, requiredTools };
-	};
-
-	/**
-	 * Resolve the agent type and spawn. Trusts its options — every caller must
-	 * either be in-process or have been through `parseOptions` first.
-	 */
-	const spawnResolved = (
-		piRef: ExtensionAPI,
-		ctxRef: ExtensionContext,
-		type: string,
-		prompt: string,
-		options: SpawnOptions,
-	) => {
-		const { dispatch, requiredTools } = checkDispatch(type, options);
 		// Every programmatic spawn lands here — cross-extension RPC, both `@handle`
 		// mention paths, and the `Symbol.for("pi-subagents:manager")` registry — and
 		// none came through the Agent tool, which is where the UI activity tracker is
@@ -140,7 +122,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		// built with `undefined` renders `↻3` where the Agent tool renders `↻3≤20`.
 		// Like the tool's own, it is a prediction — editing the agent file mid-run
 		// leaves the displayed ceiling stale.
-		const maxTurns = resolveTurnCap(options.maxTurns, getAgentConfig(dispatch.type)?.maxTurns);
+		const maxTurns = resolveTurnCap(options?.maxTurns, getAgentConfig(dispatch.type)?.maxTurns);
 		const { state, callbacks } = createActivityTracker(
 			// `maxTurns` is already the tighter caller/definition cap: only the default and 0 remain.
 			resolveEffectiveMaxTurns(maxTurns),
@@ -159,35 +141,8 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		return id;
 	};
 
-	/**
-	 * Narrow a caller's options once: a copy without internal capabilities, and
-	 * the one-off fields it passes. Presence is what makes an override, even one
-	 * equal to the configured default. Null or blank `model` and `thinkingLevel`
-	 * mean unset.
-	 */
-	const parseOptions = (options: unknown) => {
-		if (options != null && (typeof options !== "object" || Array.isArray(options)))
-			throw new Error("Cannot launch agent: options must be an object.");
-		const safeOptions: Record<string, unknown> = { ...options };
-		if (safeOptions.signal != null && !(safeOptions.signal instanceof AbortSignal))
-			throw new Error("Cannot launch agent: signal must be an AbortSignal.");
-		if ("isolated" in safeOptions) safeOptions.isolated = Boolean(safeOptions.isolated);
-		const params: OverrideRequest = {};
-		for (const [key, field] of [
-			["model", "model"],
-			["thinkingLevel", "thinking"],
-		] as const) {
-			const value = safeOptions[key];
-			if (value == null || (typeof value === "string" && !value.trim())) {
-				delete safeOptions[key];
-				continue;
-			}
-			const { provider, id } = value as { provider?: unknown; id?: unknown };
-			if (typeof value === "string") params[field] = value;
-			else if (key === "model" && typeof provider === "string" && typeof id === "string")
-				params[field] = `${provider}/${id}`;
-			else throw new Error(`Cannot launch agent: invalid \`${key}\` override of type ${typeof value}.`);
-		}
+	const spawnTopLevel = (piRef: ExtensionAPI, ctxRef: ExtensionContext, type: string, prompt: string, options: any) => {
+		const safeOptions = { ...(options ?? {}) };
 		delete safeOptions.parentAgentId;
 		delete safeOptions.depth;
 		delete safeOptions.maxSubagentDepth;
@@ -218,96 +173,19 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		delete safeOptions.modelFallback;
 		delete safeOptions.modelSelection;
 		delete safeOptions.modelTier;
-		// Approval authority comes only from `manager.overrides`, never from a caller.
-		delete safeOptions.overrideClaim;
-		delete safeOptions.rpcCaller;
-		delete safeOptions.recheckOverride;
+		// Only an approval sets these.
+		delete safeOptions.overridden;
+		delete safeOptions.baselineModel;
 		delete safeOptions.previousModelTier;
 		delete safeOptions.previousModelFallback;
-		return {
-			safeOptions: safeOptions as unknown as SpawnOptions,
-			params: overrideFields(params).length > 0 ? params : undefined,
-		};
-	};
-
-	/**
-	 * The synchronous spawn behind the manager registry and `@handle` mentions.
-	 * It returns an id at once, so it can't wait for the owner: while approval is
-	 * required it refuses `model` and `thinkingLevel`.
-	 */
-	const spawnTopLevel = (
-		piRef: ExtensionAPI,
-		ctxRef: ExtensionContext,
-		type: string,
-		prompt: string,
-		options: unknown,
-	) => {
-		const { safeOptions, params } = parseOptions(options);
-		if (params && manager.overrides.enabled)
-			throw manager.overrides.refuse(
-				params,
-				"this synchronous spawn can't ask for the owner's approval; spawn over `subagents:rpc:spawn` instead",
-				{ caller: "registry", type },
-			);
+		// This spawn returns its id at once, so it can't wait for the owner.
+		const fields = manager.overrides.needed({
+			model: safeOptions.model && String(safeOptions.model),
+			thinking: safeOptions.thinkingLevel && String(safeOptions.thinkingLevel),
+		});
+		if (fields.length)
+			throw new Error(overrideRefusal(fields, "this spawn can't ask the owner; launch with the `Agent` tool"));
 		return spawnResolved(piRef, ctxRef, type, prompt, safeOptions);
-	};
-
-	/**
-	 * `spawnTopLevel` for a caller that can wait: the RPC spawn. It selects the
-	 * route for a `model` or `thinkingLevel` override and, while approval is
-	 * required, asks the owner before anything is queued or admitted. Resolves
-	 * once the agent has started, and rejects on a refusal or a failed start.
-	 */
-	const launchTopLevel = async (
-		piRef: ExtensionAPI,
-		ctxRef: ExtensionContext,
-		type: string,
-		prompt: string,
-		options: unknown,
-	): Promise<string> => {
-		// A copy taken before any await: the caller can't change the approved call.
-		let { safeOptions, params } = parseOptions(options);
-		let resolvedType = type;
-		if (params) {
-			const { dispatch, requiredTools } = checkDispatch(type, safeOptions);
-			safeOptions.requiredTools = requiredTools;
-			resolvedType = dispatch.type;
-			const config = getAgentConfig(resolvedType);
-			// The event bus supplies data, not an authenticated extension identity. Bind
-			// this invocation, never a caller-supplied name or reusable requestId.
-			const rpcCaller = `rpc/anonymous/${nanoid()}`;
-			const fail = (error: string, message = error): never => {
-				const target = { caller: rpcCaller, type: resolvedType, definitionModel: config?.model };
-				manager.overrides.selectionFailed(params, target, error);
-				throw new Error(message);
-			};
-			if (safeOptions.model && !ctxRef.modelRegistry)
-				fail("registry unavailable", `Model override "${params.model}" provided but ctx.modelRegistry is unavailable`);
-			const selected = selectModel({
-				homeDir: deps.homeDir,
-				agentType: resolvedType,
-				...definitionInputs(config),
-				paramModel: manager.overrides.enabled ? params.model : safeOptions.model,
-				parentModel: ctxRef.model,
-				registry: ctxRef.modelRegistry,
-				cwd: ctxRef.cwd,
-			});
-			const selection = typeof selected === "string" ? fail(selected) : selected;
-			if (manager.overrides.enabled) {
-				const overrideClaim = await manager.overrides.approve(
-					{ caller: rpcCaller, type: resolvedType, prompt, selection },
-					params,
-					safeOptions.signal,
-				);
-				safeOptions = { ...safeOptions, overrideClaim, rpcCaller };
-			}
-			notifyScopeWarning(ctxRef, selection.scopeWarning, manager.warnedScopeMessages);
-			safeOptions.modelSelection = selection;
-		}
-		const id = spawnResolved(piRef, ctxRef, resolvedType, prompt, safeOptions);
-		// Same tick as the spawn: a failed start takes its startup entry with it.
-		await manager.awaitStartup(id);
-		return id;
 	};
 
 	/**
@@ -555,5 +433,5 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		return record;
 	}
 
-	return { spawnTopLevel, launchTopLevel, reopenEvicted, startBackgroundResume };
+	return { spawnTopLevel, reopenEvicted, startBackgroundResume };
 }

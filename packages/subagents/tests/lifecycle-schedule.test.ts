@@ -51,7 +51,6 @@ function setup() {
 	const manager = {
 		spawn,
 		awaitStartup: async () => {},
-		overrides: { enabled: false },
 		getRecord: () => ({ status: "completed", promise: Promise.resolve("done") }),
 	} as unknown as AgentManager;
 	const pi = {
@@ -69,8 +68,16 @@ const input = { name: "job", description: "job", schedule: "1s", subagent_type: 
 describe("scheduler lifecycle failures", () => {
 	it("ignores a fire for a job that holds no live schedule token", () => {
 		const f = setup();
-		const job = scheduler.buildJob({ ...input, schedule: "1s" });
-		f.store.add(job);
+		const job = {
+			...input,
+			id: "stale",
+			enabled: true,
+			scheduleType: "interval",
+			intervalMs: 1000,
+			createdAt: 0,
+			runCount: 0,
+		};
+		f.store.add(job as never);
 		const execute = (scheduler as unknown as { executeJob(id: string): void }).executeJob.bind(scheduler);
 		execute(job.id);
 		expect(f.store.get(job.id)?.lastStatus).toBeUndefined();

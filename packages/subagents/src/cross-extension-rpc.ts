@@ -14,6 +14,8 @@
  */
 
 import { type AgentRef, refRecord } from "./agent-ref.ts";
+import type { ModelRegistry } from "./model-resolver.ts";
+import { selectModel } from "./model-selection.ts";
 import { planSteerBlocked, planSteerRefusal } from "./plan-mode-children.ts";
 import type { AgentRecord } from "./types.ts";
 
@@ -31,11 +33,9 @@ export const PROTOCOL_VERSION = 2;
 
 /** Minimal AgentManager interface needed by the spawn/stop/consume RPCs. */
 export interface SpawnCapable {
-	/**
-	 * Resolves with the id once the agent is running. Rejects on an unusable
-	 * option, a refused `model` or `thinkingLevel` override, or a failed start.
-	 */
-	spawn(pi: unknown, ctx: unknown, type: string, prompt: string, options: unknown): Promise<string>;
+	spawn(pi: unknown, ctx: unknown, type: string, prompt: string, options: any): string;
+	/** Resolves once the spawned agent is running; rejects on a startup failure. */
+	awaitStartup(id: string): Promise<void>;
 	abort(id: string): boolean;
 	/**
 	 * What a handle names to the session, as `steer_subagent` reads it, but
@@ -60,6 +60,7 @@ export interface SpawnCapable {
 const NOT_RUNNING = "Agent is not running";
 
 export interface RpcDeps {
+	homeDir?: string;
 	events: EventBus;
 	pi: unknown; // passed through to manager.spawn
 	getCtx: () => unknown | undefined; // returns current ExtensionContext
@@ -110,23 +111,50 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
 		return { version: PROTOCOL_VERSION };
 	});
 
-	const unsubSpawn = handleRpc<{ requestId: string; type: string; prompt: unknown; options?: unknown }>(
+	const unsubSpawn = handleRpc<{ requestId: string; type: string; prompt: string; options?: any }>(
 		events,
 		"subagents:rpc:spawn",
 		async ({ type, prompt, options }) => {
 			const ctx = getCtx();
 			if (!ctx) throw new Error("No active session");
 
-			if (typeof prompt !== "string") throw new Error("prompt must be a string");
-			const maxTurns =
-				typeof options === "object" && options !== null && "maxTurns" in options ? options.maxTurns : undefined;
-			// `!= null`: a JSON-forwarding caller may send null for unset.
+			const normalizedOptions = options ?? {};
+			const maxTurns = normalizedOptions.maxTurns;
+			// `!= null` like `model` below: a JSON-forwarding caller may send null for unset.
 			if (maxTurns != null && (typeof maxTurns !== "number" || !Number.isFinite(maxTurns))) {
 				throw new Error("maxTurns must be a finite number");
 			}
-			// Everything else is the launch's to check, including a worktree that fails
-			// to start: that stays an error envelope, not an id for an agent that never ran.
-			return { id: await manager.spawn(pi, ctx, type, prompt, options) };
+			// Validate the model through the shared selector, but preserve the raw
+			// request for spawn, which records its source and outcome.
+			// `!= null` on purpose: a JSON-forwarding caller can serialize an unset
+			// field as null, and the runner reads `options.model ?? default`, so null
+			// means "inherit" — not an override to resolve or scope-check.
+			const override = normalizedOptions.model;
+			if (override != null) {
+				const { modelRegistry, cwd } = ctx as { modelRegistry?: ModelRegistry; cwd?: string };
+				// Names the override the same way in both messages below; an object
+				// override would otherwise interpolate as "[object Object]".
+				const label = typeof override === "string" ? override : `${override.provider}/${override.id}`;
+				if (!modelRegistry) {
+					throw new Error(`Model override "${label}" provided but ctx.modelRegistry is unavailable`);
+				}
+				const selection = selectModel({
+					homeDir: deps.homeDir,
+					agentType: type,
+					paramModel: override,
+					parentModel: undefined,
+					registry: modelRegistry,
+					cwd: cwd ?? process.cwd(),
+				});
+				if (typeof selection === "string") throw new Error(selection);
+			}
+
+			const id = manager.spawn(pi, ctx, type, prompt, normalizedOptions);
+			// With isolation: "worktree" the agent starts asynchronously — wait for
+			// it, so a strict-isolation failure is still an error envelope rather
+			// than an id for an agent that never ran.
+			await manager.awaitStartup(id);
+			return { id };
 		},
 	);
 

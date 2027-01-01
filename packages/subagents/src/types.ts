@@ -5,9 +5,8 @@
 import type { ThinkingLevel } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { ModelFallback } from "./model-resolver.ts";
-import type { ModelSelection, ModelSelectionRequest } from "./model-selection.ts";
+import type { ModelSelection } from "./model-selection.ts";
 import type { TierDisclosure } from "./model-tiers.ts";
-import type { OverrideRequest } from "./override-policy.ts";
 import type { PlanGate, PlanToolPolicy } from "./plan-mode-children.ts";
 import type { BudgetLease } from "./process-budget.ts";
 import type { LifetimeUsage } from "./usage.ts";
@@ -144,8 +143,8 @@ export interface AgentTombstone {
 	description: string;
 	/** Always set — a record with no session file is never tombstoned. */
 	sessionFile: string;
-	/** The run's one-off override fields; such a run can't be continued while approval is on. */
-	overrideRequest?: AgentRecord["overrideRequest"];
+	/** See `AgentRecord.overridden`. */
+	overridden?: boolean;
 	/** The evicted run's tier and fallback, handed back when `@handle` reopens it. */
 	modelTier?: TierDisclosure;
 	modelFallback?: ModelFallback;
@@ -330,10 +329,10 @@ export interface AgentRecord {
 	 * comes from that selection.
 	 */
 	modelSelection?: ModelSelection;
-	/** Request provenance only, never a grant. */
-	overrideRequest?: OverrideRequest;
-	/** The route without the one-off model, which unconfigured descendants resolve and inherit. */
-	baselineModel?: ModelSelectionRequest;
+	/** Launched with an approved `model` or `thinking`, so it can't be continued while approval is on. */
+	overridden?: boolean;
+	/** Under a one-off `model`: what unconfigured descendants inherit; `null` refuses instead. */
+	baselineModel?: ModelSelection["model"] | null;
 	/** Actual run's tier provenance, preserved through eviction and replay. */
 	modelTier?: TierDisclosure;
 	/** Prior evicted run's outcome, never the continuation's selection or disclosure. */
@@ -492,14 +491,7 @@ export interface ScheduledSubagent {
 	subagent_type: SubagentType;
 	prompt: string;
 	model?: string;
-	/** Raw stored effort, including legacy values. Pi clamps it at session creation. */
-	thinking?: string;
-	/**
-	 * Provenance of `model` and `thinking`: the fields the caller passed explicitly. Any other
-	 * stored value is a captured configured one. Absent on jobs written before it was recorded.
-	 * Never carries authority.
-	 */
-	overrideFields?: (keyof OverrideRequest)[];
+	thinking?: ThinkingLevel;
 	max_turns?: number;
 	isolated?: boolean;
 	isolation?: IsolationMode;
@@ -527,8 +519,6 @@ export interface ScheduledSubagent {
 	 * the new reset while the model is still blocked. See `quota-admission.ts`.
 	 */
 	quotaParked?: boolean;
-	/** Counts material edits, so an undone one still voids an approval. Grants nothing; absent until the first. */
-	revision?: number;
 	/** Refreshed on every fire and on store load. */
 	nextRun?: string;
 	runCount: number;
