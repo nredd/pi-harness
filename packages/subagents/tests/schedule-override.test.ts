@@ -120,7 +120,7 @@ describe("scheduled override approval", () => {
 		const { scheduler, clock, spawn, validate, defer, stored, path } = setup();
 		const marked = { ...claim, secret: "claim-marker" } as OverrideClaim;
 		const { id } = scheduler.addJob(job(explicit), undefined, marked);
-		expect(defer).toHaveBeenCalledExactlyOnceWith(marked, "work", explicit);
+		expect(defer).toHaveBeenCalledExactlyOnceWith(marked, "work", explicit, stored(id).schedule);
 		expect(stored(id).overrideFields).toEqual(["model", "thinking"]);
 		expect(readFileSync(path, "utf8")).not.toContain("claim-marker");
 		scheduler.updateJob(id, { name: "renamed" });
@@ -187,10 +187,17 @@ describe("scheduled override approval", () => {
 		await run.clock.advance(60_000);
 		expect(run.spawn).not.toHaveBeenCalled();
 		expect(run.errors()).toEqual([expect.stringContaining("override refused")]);
-		expect(run.notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("/agents audit"), "warning");
+		expect(run.notify).toHaveBeenCalledExactlyOnceWith(
+			expect.stringContaining("cancel it before recreating it"),
+			"warning",
+		);
 		// Only the process that held the approval consumes the slot: another one may still hold it.
 		expect(run.stored(id).enabled).toBe(kind !== "changed field");
 		expect(run.stored(id).lastStatus).toBe(kind === "changed field" ? "error" : undefined);
+		if (kind === "restart") {
+			expect(run.scheduler.removeJob(id)).toBe(true);
+			expect(run.scheduler.addJob(job(explicit), undefined, claim).id).not.toBe(id);
+		}
 	});
 
 	it("leaves the slot for the approving process when another one fires first", async () => {

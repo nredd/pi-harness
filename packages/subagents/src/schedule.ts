@@ -378,7 +378,9 @@ export class SubagentScheduler {
 			if (!overrideClaim) throw refuse("no approval for this scheduled call");
 		}
 		// Transfer the decision before any store write, never reusing the tool's claim.
-		const held = overrideClaim && overrides.defer(overrideClaim, job.prompt, requestOf(job, fields));
+		const held =
+			overrideClaim &&
+			overrides.defer(overrideClaim, job.prompt, requestOf(job, fields), job.quotaParked ? undefined : job.schedule);
 		// A finished job only holds its name for display; the new job takes it over.
 		for (const old of sameName) this.removeJob(old.id);
 		store.add(job);
@@ -1170,7 +1172,7 @@ export class SubagentScheduler {
 	private emit(event: ScheduleChangeEvent): void {
 		if (event.type === "error" && event.error.includes(" override refused:"))
 			this.ctx?.ui.notify(
-				"Scheduled override refused: no valid approval for this call. Check /agents audit and recreate the job.",
+				"Scheduled override refused: no valid approval for this call. Check /agents audit. If no other process can run the job, cancel it before recreating it.",
 				"warning",
 			);
 		if (this.pi) this.pi.events.emit("subagents:scheduled", event);

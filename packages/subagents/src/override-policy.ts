@@ -105,6 +105,7 @@ interface DecisionTarget {
 }
 
 interface Dispatch extends Assignment {
+	scheduledFor?: string;
 	root: ExtensionContext;
 	session: string;
 	caller: string;
@@ -223,11 +224,12 @@ export class OverridePolicy {
 	}
 
 	/** Persisted jobs are no longer owned by the initiating tool call's abort signal. */
-	defer(claim: OverrideClaim, prompt: string, request: OverrideRequest): OverrideClaim {
+	defer(claim: OverrideClaim, prompt: string, request: OverrideRequest, scheduledFor?: string): OverrideClaim {
 		const dispatch = this.claims.get(claim);
 		if (
 			!dispatch ||
 			dispatch.prompt !== prompt ||
+			dispatch.scheduledFor !== scheduledFor ||
 			request.model !== claim.request.model ||
 			request.thinking !== claim.request.thinking
 		)
@@ -249,7 +251,13 @@ export class OverridePolicy {
 			selection,
 			conversation,
 			callerRoot,
-		}: Assignment & { caller: string; callerRoot?: string; conversation?: Pick<AgentRecord, "id" | "handle"> },
+			scheduledFor,
+		}: Assignment & {
+			scheduledFor?: string;
+			caller: string;
+			callerRoot?: string;
+			conversation?: Pick<AgentRecord, "id" | "handle">;
+		},
 		params: OverrideRequest,
 		signal?: AbortSignal,
 		action: "launch" | "resume" | "reopen" = "launch",
@@ -276,6 +284,7 @@ export class OverridePolicy {
 			selection,
 			route: route(selection),
 			live,
+			scheduledFor,
 			liveThinking: live?.session?.thinkingLevel,
 			signal,
 		};
@@ -310,6 +319,7 @@ export class OverridePolicy {
 					"session default",
 				caller,
 				target: type,
+				scheduledFor,
 				// Two conversations of one type and route differ only by these.
 				conversation: conversation && { handle: conversation.handle, id: conversation.id },
 				...(action === "reopen"

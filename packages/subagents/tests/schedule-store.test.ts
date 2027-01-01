@@ -226,8 +226,14 @@ describe("run claims", () => {
 		store.add({ ...base, lastStatus: "running", runOwner: live });
 		const slot = { at: 2, schedule: "1m" };
 		store.claim("j", { ...live, leaseUntil: 200 }, 2, slot, false, () => false);
-		expect(store.get("j")).toMatchObject({ lastStatus: "error", lastSlot: 2, runOwner: live });
+		expect(store.get("j")).toMatchObject({ lastStatus: "running", lastSlot: 2, runOwner: live });
 		expect(store.claim("j", live, 2, slot)).toBeUndefined();
+		// The parent PID is live; view it as the owner from this process.
+		store.update("j", { runOwner: { ...live, pid: process.ppid } });
+		const later = { at: 3, schedule: "1m" };
+		expect(store.claim("j", { ...live, claimId: "other-run" }, 3, later)).toBeUndefined();
+		store.update("j", { lastStatus: "success", runOwner: undefined });
+		expect(store.claim("j", { ...live, claimId: "other-run" }, 3, later)?.job.lastStatus).toBe("running");
 	});
 
 	it.each([

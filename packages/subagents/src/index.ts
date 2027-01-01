@@ -3227,6 +3227,7 @@ Terse command-style prompts produce shallow, generic work.
 			const customConfig = getAgentConfig(subagentType);
 
 			const resolvedConfig = resolveAgentInvocationConfig(customConfig, params, {
+				approvalEnabled: manager.overrides.enabled,
 				worktreeAllowed: isWorktreeIsolationEnabled(),
 				defaultRunInBackground: getBackgroundByDefault(),
 			});
@@ -3457,15 +3458,25 @@ Terse command-style prompts produce shallow, generic work.
 				}
 				if (planningNow(pi.events)) return rejectedResult(PLAN_SCHEDULE_REFUSAL);
 				try {
+					let schedule = params.schedule as string;
 					if (manager.overrides.enabled && explicit.length) {
-						if (SubagentScheduler.detectSchedule(params.schedule as string, clock.now()).type !== "once")
+						const detected = SubagentScheduler.detectSchedule(schedule, clock.now());
+						if (detected.type !== "once")
 							throw manager.overrides.refuse(params, "recurring schedule requires configured routing", {
 								caller: "root",
 								type: subagentType,
 								selection,
 							});
+						// Resolve relative times once. Answering late must not move the approved fire.
+						schedule = detected.normalized;
 						overrideClaim = await manager.overrides.approve(
-							{ caller: "root", type: subagentType, prompt: params.prompt, selection: selection! },
+							{
+								caller: "root",
+								type: subagentType,
+								prompt: params.prompt,
+								selection: selection!,
+								scheduledFor: schedule,
+							},
 							params,
 							signal,
 						);
@@ -3476,7 +3487,7 @@ Terse command-style prompts produce shallow, generic work.
 						{
 							name: params.description as string,
 							description: params.description as string,
-							schedule: params.schedule as string,
+							schedule,
 							// The caller's own name, not the substitute — the scheduler re-resolves
 							// at fire time, and the original is what a user edits.
 							subagent_type: requestedType,

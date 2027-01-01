@@ -280,6 +280,7 @@ it("serializes owner decisions without blocking default routes", async () => {
 	next.resolve("Approve once");
 	const claim = (await two)!;
 	expect(select).toHaveBeenCalledTimes(2);
+	expect(() => policy.defer(claim, "assignment B", request, "2030-01-01T00:00:00.000Z")).toThrow(/changed/);
 	expect(() => policy.defer(claim, "other", request)).toThrow(/changed/);
 	expect(() => policy.defer(claim, "assignment B", { model: "different" })).toThrow(/changed/);
 	expect(() => policy.defer(claim, "assignment B", { model: request.model })).toThrow(/changed/);

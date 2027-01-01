@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1496,9 +1496,12 @@ describe("agent-runner session persistence", () => {
 		const { session } = createSession("OK");
 		session.model = { provider: "kid", id: "child" };
 		createAgentSession.mockResolvedValue({ session: Object.assign(session, { thinkingLevel: "medium" }) });
+		const recheckOverride = vi.fn();
 		let savedModel: unknown;
 		session.prompt.mockImplementationOnce(async () => {
 			savedModel = SessionManager.open(file).buildSessionContext().model;
+			expect(recheckOverride).toHaveBeenCalledOnce();
+			expect(session.setSessionName).toHaveBeenCalledOnce();
 		});
 
 		await runAgent(ctx, "Explore", "carry on", {
@@ -1507,8 +1510,48 @@ describe("agent-runner session persistence", () => {
 			thinkingLevel: "medium",
 			resumeSessionFile: file,
 			restoreConfiguredRoute: true,
+			recheckOverride,
 		});
 		expect(savedModel).toEqual({ provider: "kid", modelId: "child" });
+	});
+
+	it("leaves a saved conversation untouched when its approval goes stale during setup", async () => {
+		const { SessionManager } = await vi.importActual<typeof import("@earendil-works/pi-coding-agent")>(
+			"@earendil-works/pi-coding-agent",
+		);
+		const dir = realpathSync(makeTestTempDir("runner-stale-", onTestFinished));
+		const saved = SessionManager.create(ctx.cwd, dir);
+		saved.appendMessage(fauxAssistantMessage("previous answer"));
+		saved.appendModelChange("router", "frontier");
+		saved.appendThinkingLevelChange("high");
+		const file = saved.getSessionFile()!;
+		const before = readFileSync(file, "utf8");
+		const opened = SessionManager.open(file);
+		sessionManagerOpen.mockImplementationOnce(() => Object.assign(opened, { kind: "reopened" }));
+		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
+		const { session } = createSession("OK");
+		session.model = { provider: "kid", id: "child" };
+		session.setSessionName.mockImplementation((name: string) => opened.appendSessionInfo(name));
+		createAgentSession.mockResolvedValue({ session: Object.assign(session, { thinkingLevel: "medium" }) });
+		let stale = false;
+		session.bindExtensions.mockImplementationOnce(async () => {
+			stale = true;
+		});
+
+		await expect(
+			runAgent(ctx, "Explore", "carry on", {
+				pi,
+				model: session.model as never,
+				thinkingLevel: "medium",
+				resumeSessionFile: file,
+				restoreConfiguredRoute: true,
+				recheckOverride: () => {
+					if (stale) throw new Error("stale approval");
+				},
+			}),
+		).rejects.toThrow("stale approval");
+		expect(readFileSync(file, "utf8")).toBe(before);
+		expect(session.prompt).not.toHaveBeenCalled();
 	});
 
 	it.each([

@@ -46,6 +46,23 @@ async function protectedStack() {
 }
 
 describe("scheduled override at the launch seam", () => {
+	it.each([500, 1500])("binds a relative schedule before a %i ms confirmation delay", async (delay) => {
+		const stack = await protectedStack();
+		const scheduledFor = new Date(stack.clock.now() + 1000).toISOString();
+		stack.select.mockImplementationOnce(async () => {
+			stack.clock.advance(delay);
+			return "Approve once";
+		});
+		const result = await stack.schedule({ thinking: "max", schedule: "+1s" });
+		expect(stack.select.mock.calls[0]![0]).toContain(JSON.stringify({ scheduledFor }).slice(1, -1));
+		if (delay < 1000) {
+			expect(stack.scheduler.list()[0]?.schedule).toBe(scheduledFor);
+		} else {
+			expect(result.content[0].text).toMatch(/in the past/);
+			expect(stack.scheduler.list()).toEqual([]);
+		}
+	});
+
 	it("starts an approved level even after the scheduling call is aborted", async () => {
 		const stack = await protectedStack();
 		const call = new AbortController();

@@ -1716,16 +1716,14 @@ async function runClaimedAgent(
 	}
 
 	const { session } = await runInChildSessionContext(() => createAgentSession(sessionOpts));
-	// Pi skips these entries on reopen. A saved virtual model outlasts even a new physical reply.
-	if (options.restoreConfiguredRoute) {
-		sessionManager.appendModelChange(childModel.provider, childModel.id);
-		sessionManager.appendThinkingLevelChange(session.thinkingLevel);
-	}
 	childMonitors.setSessionId(session.sessionManager?.getSessionId?.());
 	attachChildMonitors(session, childMonitors);
 
 	const baseSessionName = agentConfig?.name ?? type;
-	session.setSessionName(options.agentId ? `${baseSessionName}#${options.agentId.slice(0, 8)}` : baseSessionName);
+	const nameSession = () =>
+		session.setSessionName(options.agentId ? `${baseSessionName}#${options.agentId.slice(0, 8)}` : baseSessionName);
+	// The name is saved in the conversation, so a run that can still be refused is named after its recheck.
+	if (!options.recheckOverride) nameSession();
 
 	// Bind extensions so that session_start fires and extensions can initialize
 	// (e.g. loading credentials, setting up state). Tool gating already happened
@@ -1837,6 +1835,13 @@ async function runClaimedAgent(
 	} catch (error) {
 		await shutdownChildSession(session);
 		throw error;
+	}
+	if (options.recheckOverride) nameSession();
+	// Only now, so a refused reopen leaves its saved route alone. Pi skips these entries on
+	// reopen, and a saved virtual model outlasts even a new physical reply.
+	if (options.restoreConfiguredRoute) {
+		sessionManager.appendModelChange(childModel.provider, childModel.id);
+		sessionManager.appendThinkingLevelChange(session.thinkingLevel);
 	}
 
 	options.onSessionCreated?.(session);

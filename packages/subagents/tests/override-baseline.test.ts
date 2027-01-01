@@ -166,6 +166,29 @@ it("refuses a thinking-only child when the root changes during baseline admissio
 	expect((await import("../src/agent-runner.ts")).runAgent).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+	{ baselineBlocked: true, extraDepth: false },
+	{ baselineBlocked: false, extraDepth: false },
+	{ baselineBlocked: false, extraDepth: true },
+])(
+	"refuses an unavailable inherited tier before probing its baseline ($baselineBlocked, $extraDepth)",
+	async ({ baselineBlocked, extraDepth }) => {
+		const { parentId, nested, blocked, admitted, stack } = await overriddenParent("@pair", { routerTiers: true });
+		setRouterTiers({ portable: [{ model: "test/x" }] });
+		setAgentModels({ [WORKER]: "@portable" });
+		const b = await nested(parentId, { model: "test/one-off" });
+		setAgentModels(undefined);
+		const parent = extraDepth ? await nested(b.id, { model: "test/one-off" }) : b;
+		if (baselineBlocked) blocked.add("test/x").add("test/y");
+		expect((await nested(parent.id, { thinking: "low" })).text).toMatch(/stale queued dispatch/);
+		const title = stack.select.mock.lastCall![0];
+		expect(JSON.parse(title.slice(title.indexOf("\n") + 1))).toMatchObject({ route: { tier: "portable" } });
+		expect(admitted).toEqual(["router/portable"]);
+		expect(stack.scheduler.list()).toEqual([]);
+		expect((await import("../src/agent-runner.ts")).runAgent).toHaveBeenCalledTimes(extraDepth ? 3 : 2);
+	},
+);
+
 it("allows baseline failover for a thinking-only override", async () => {
 	const { parentId, nested, blocked, stack } = await overriddenParent("@pair");
 	blocked.add("test/x");

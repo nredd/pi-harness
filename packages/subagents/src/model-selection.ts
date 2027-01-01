@@ -357,9 +357,17 @@ async function admitParentBaseline(
 	registry: ModelRegistry,
 	events: AdmissionEvents,
 	options: AdmissionOptions,
+	recheckOverride?: () => void,
 ) {
 	const parent = { ...selection.parentBaseline! };
-	const block = await admitModelSelection(parent, registry, events, options);
+	const recheckParent = recheckOverride
+		? () => {
+				// Invalidate the approved inherited route at every level before probing a fallback.
+				delete selection.inheritedBinding;
+				recheckOverride();
+			}
+		: undefined;
+	const block = await admitModelSelection(parent, registry, events, options, recheckParent);
 	if (block) {
 		selection.tier = parent.tier;
 		return { block, model: parent.model };
@@ -381,7 +389,7 @@ export async function admitModelSelection(
 	recheckOverride?: () => void,
 ): Promise<QuotaBlock | undefined> {
 	if (selection.parentBaseline && !selection.tierBinding) {
-		const parent = await admitParentBaseline(selection, registry, events, options);
+		const parent = await admitParentBaseline(selection, registry, events, options, recheckOverride);
 		if (parent.block) return parent.block;
 		selection.model = parent.model;
 		if (selection.fallback) selection.fallback = modelFallbackTo(selection.fallback.input, parent.model);
@@ -408,7 +416,7 @@ export async function admitModelSelection(
 		// An approved tier cannot silently become the inherited route, even to probe it.
 		recheckOverride?.();
 		if (selection.parentBaseline) {
-			const parent = await admitParentBaseline(selection, registry, events, options);
+			const parent = await admitParentBaseline(selection, registry, events, options, recheckOverride);
 			if (parent.block) return parent.block;
 			selection.tierParent = parent.model;
 		}
