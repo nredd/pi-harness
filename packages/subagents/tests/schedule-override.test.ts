@@ -239,17 +239,6 @@ describe("scheduled override approval", () => {
 		expect(second.spawn).toHaveBeenCalledOnce();
 	});
 
-	it("refuses an on-disk reassignment before probing admission for a parked override", async () => {
-		const { scheduler, clock, spawn, validate, errors, path, overrides } = setup();
-		const { id } = scheduler.addJob(job({ ...explicit, quotaParked: true }), undefined, claim);
-		new ScheduleStore(path).update(id, { prompt: "other work" });
-		await clock.advance(60_000);
-		expect(overrides.admit).not.toHaveBeenCalled();
-		expect(validate).not.toHaveBeenCalled();
-		expect(spawn).not.toHaveBeenCalled();
-		expect(errors()).toEqual([expect.stringContaining("override refused")]);
-	});
-
 	const parked = { ...explicit, quotaParked: true };
 	const refusal = (now: number) => ({ result: { model: "fixture/model", resetAt: now + 3 * DAY }, next: claim });
 	const edits: Record<string, Partial<ScheduledSubagent>> = {
@@ -257,15 +246,19 @@ describe("scheduled override approval", () => {
 		until: { until: "2099-01-01T00:00:00.000Z" },
 	};
 
-	it.each(Object.keys(edits))("refuses an on-disk `%s` edit without probing", async (field) => {
-		const { scheduler, clock, spawn, errors, path, overrides } = setup();
-		const { id } = scheduler.addJob(job(parked), undefined, claim);
-		new ScheduleStore(path).update(id, edits[field] as Partial<ScheduledSubagent>);
-		await clock.advance(DAY);
-		expect(overrides.admit).not.toHaveBeenCalled();
-		expect(spawn).not.toHaveBeenCalled();
-		expect(errors()).toEqual([expect.stringContaining("override refused")]);
-	});
+	it.each(Object.entries({ ...edits, prompt: { prompt: "other work" } }))(
+		"refuses an on-disk `%s` edit without probing",
+		async (_field, edit) => {
+			const { scheduler, clock, spawn, validate, errors, path, overrides } = setup();
+			const { id } = scheduler.addJob(job(parked), undefined, claim);
+			new ScheduleStore(path).update(id, edit);
+			await clock.advance(DAY);
+			expect(overrides.admit).not.toHaveBeenCalled();
+			expect(validate).not.toHaveBeenCalled();
+			expect(spawn).not.toHaveBeenCalled();
+			expect(errors()).toEqual([expect.stringContaining("override refused")]);
+		},
+	);
 
 	it("keeps the approval across its own re-park and starts once", async () => {
 		const { scheduler, clock, spawn, errors, overrides, stored } = setup();
@@ -463,31 +456,30 @@ describe("scheduled override approval", () => {
 		});
 	});
 
-	it.each([
-		["max", "max"],
-		["off", "off"],
-		["legacy", "off"],
-	])("keeps stored effort %s when approval is off, and refuses it once on", async (thinking, expected) => {
-		const off = setup(false);
-		const { id } = off.scheduler.addJob(job({ ...explicit, schedule: "5m" }));
-		off.scheduler.updateJob(id, { thinking });
-		expect(off.stored(id).thinking).toBe(thinking);
-		await off.clock.advance(300_000);
-		expect(off.spawn.mock.calls[0]?.[4]).toMatchObject({
-			thinkingLevel: expected,
-			modelSelection: { source: "param" },
-		});
-		await new Promise((resolve) => setImmediate(resolve));
-		off.overrides.enabled = true;
-		await off.clock.advance(300_000);
-		expect(off.spawn).toHaveBeenCalledOnce();
-		expect(off.errors()).toEqual([expect.stringContaining("override refused")]);
-		expect(off.stored(id)).toMatchObject({ enabled: false, lastStatus: "error" });
-		await off.clock.advance(900_000);
-		expect(off.errors()).toHaveLength(1);
-		expect(off.notify).toHaveBeenCalledOnce();
-		expect(off.spawn).toHaveBeenCalledOnce();
-	});
+	it.each(["max", "off", "legacy"])(
+		"keeps stored effort %s when approval is off, and refuses it once on",
+		async (thinking) => {
+			const off = setup(false);
+			const { id } = off.scheduler.addJob(job({ ...explicit, schedule: "5m" }));
+			off.scheduler.updateJob(id, { thinking });
+			expect(off.stored(id).thinking).toBe(thinking);
+			await off.clock.advance(300_000);
+			expect(off.spawn.mock.calls[0]?.[4]).toMatchObject({
+				thinkingLevel: thinking,
+				modelSelection: { source: "param" },
+			});
+			await new Promise((resolve) => setImmediate(resolve));
+			off.overrides.enabled = true;
+			await off.clock.advance(300_000);
+			expect(off.spawn).toHaveBeenCalledOnce();
+			expect(off.errors()).toEqual([expect.stringContaining("override refused")]);
+			expect(off.stored(id)).toMatchObject({ enabled: false, lastStatus: "error" });
+			await off.clock.advance(900_000);
+			expect(off.errors()).toHaveLength(1);
+			expect(off.notify).toHaveBeenCalledOnce();
+			expect(off.spawn).toHaveBeenCalledOnce();
+		},
+	);
 
 	it("disables an unapproved persisted cron override after one refusal", async () => {
 		const first = setup(false);

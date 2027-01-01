@@ -33,7 +33,6 @@ import {
 	selectionInputs,
 	selectModel,
 } from "./model-selection.ts";
-import { THINKING_LEVELS } from "./model-tiers.ts";
 import { type OverrideClaim, type OverrideRequest, overrideFields } from "./override-policy.ts";
 import {
 	type AdmissionOptions,
@@ -1091,10 +1090,11 @@ export class SubagentScheduler {
 			const inputs = this.launchInputs(job);
 			const { claim } = inputs;
 			// Keep effort and route from the same fire-time snapshot, even across an admission wait.
-			const raw =
-				inputs.thinking ?? (manager.overrides.enabled ? selectionInputs(selection)?.definitionThinking : undefined);
-			// Pi clamps unknown legacy values to its lowest supported level.
-			const thinking = raw === undefined ? undefined : (THINKING_LEVELS.find((level) => level === raw) ?? "off");
+			// Passed as written, so the policy compares what was approved or configured. Pi clamps unknown levels.
+			const thinking = (inputs.thinking ??
+				(manager.overrides.enabled ? selectionInputs(selection)?.definitionThinking : undefined)) as
+				| ThinkingLevel
+				| undefined;
 			this.claims.delete(id);
 			agentId = manager.spawn(pi, ctx, dispatch.type, job.prompt, {
 				description: job.description,

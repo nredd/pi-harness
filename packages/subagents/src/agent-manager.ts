@@ -78,12 +78,12 @@ import type {
 	AgentInvocation,
 	AgentRecord,
 	AgentTombstone,
-	EffectiveThinkingLevel,
 	IsolationMode,
 	MentionResolution,
 	Pool,
 	RowlessMarker,
 	SubagentType,
+	ThinkingLevel,
 } from "./types.ts";
 import { addUsage, type LifetimeUsage } from "./usage.ts";
 import {
@@ -532,7 +532,7 @@ interface SpawnOptions {
 	maxTurns?: number;
 	isolated?: boolean;
 	inheritContext?: boolean;
-	thinkingLevel?: EffectiveThinkingLevel;
+	thinkingLevel?: ThinkingLevel;
 	isBackground?: boolean;
 	/**
 	 * Skip whichever pool's queue check applies to this spawn — start immediately

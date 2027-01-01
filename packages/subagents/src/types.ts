@@ -378,7 +378,9 @@ export interface AgentRecord {
 }
 
 /**
- * The session SDK accepts and reports `"off"` as well as the provider's thinking levels.
+ * What a session reports as its level: pi's `ThinkingLevel` plus the `"off"` a
+ * model with thinking disabled reports. Display-only — spawning still takes a
+ * `ThinkingLevel`, so this widening cannot leak into an invocation.
  */
 export type EffectiveThinkingLevel = ThinkingLevel | "off";
 
@@ -490,7 +492,7 @@ export interface ScheduledSubagent {
 	subagent_type: SubagentType;
 	prompt: string;
 	model?: string;
-	/** Raw stored effort, including legacy values; the host must normalize it before launching. */
+	/** Raw stored effort, including legacy values. Pi clamps it at session creation. */
 	thinking?: string;
 	/**
 	 * Provenance of `model` and `thinking`: the fields the caller passed explicitly. Any other

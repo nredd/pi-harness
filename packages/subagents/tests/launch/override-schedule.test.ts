@@ -94,6 +94,21 @@ describe("scheduled override at the launch seam", () => {
 		gate.release();
 	});
 
+	it.each([
+		["High", {}],
+		["low", { thinking: "ultra" }],
+	])("hands the SDK the level as written (definition %s, explicit %o)", async (defined, params) => {
+		const stack = await protectedStack();
+		stack.define(defined);
+		const gate = stack.holdAt(heldTool);
+		await stack.schedule(params);
+		stack.clock.advance(1000);
+		await expectHeld(gate);
+		expect(stack.launched()).toEqual([(params as { thinking?: string }).thinking ?? defined]);
+		expect(stack.scheduleErrors()).toEqual([]);
+		gate.release();
+	});
+
 	it("does not write a job when Plan mode starts during confirmation", async () => {
 		const stack = await protectedStack();
 		stack.select.mockImplementationOnce(async () => {
