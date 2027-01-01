@@ -338,7 +338,13 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		let recheckOverride: (() => void) | undefined;
 		try {
 			recheckOverride = await manager.overrides.confirmResume(
-				{ type, overrideRequest: entry.overrideRequest, modelSelection: selection },
+				{
+					id: entry.id,
+					handle: entry.handle,
+					type,
+					overrideRequest: entry.overrideRequest,
+					modelSelection: selection,
+				},
 				{ prompt, caller: "root" },
 				signal,
 				"reopen",

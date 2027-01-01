@@ -296,11 +296,11 @@ it("bounds headless decisions and never trusts an old receipt for resume", async
 	for (let i = 0; i <= AUDIT_LIMIT; i++) await expect(policy.approve(...call)).rejects.toThrow(/no trusted/);
 	expect(roster.audit("session")).toHaveLength(AUDIT_LIMIT);
 	expect(roster.audit("session")[0]?.sequence).toBe(2);
-	const record = { type: "worker", overrideRequest: request, modelSelection: selected };
+	const record = { id: "agent-1", type: "worker", overrideRequest: request, modelSelection: selected };
 	await expect(
 		policy.confirmResume({ ...record, modelSelection: undefined }, { prompt: "resume", caller: "root" }),
 	).rejects.toThrow(/unavailable/);
-	await policy.confirmResume({ type: "worker" }, { prompt: "default", caller: "root" });
+	await policy.confirmResume({ id: "agent-1", type: "worker" }, { prompt: "default", caller: "root" });
 	await new OverridePolicy().confirmResume(record, { prompt: "standalone", caller: "root" });
 	policy.bind(root());
 	await policy.confirmResume(record, { prompt: "resume", caller: "root" });

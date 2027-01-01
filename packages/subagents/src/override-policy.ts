@@ -31,7 +31,7 @@ export function overrideFields(params: OverrideRequest) {
 	return (["model", "thinking"] as const).filter((field) => params[field]?.trim());
 }
 
-type ResumeRecord = Pick<AgentRecord, "type" | "overrideRequest" | "modelSelection" | "session">;
+type ResumeRecord = Pick<AgentRecord, "id" | "handle" | "type" | "overrideRequest" | "modelSelection" | "session">;
 
 function routeUnchanged(selection: ModelSelection, { route: expected, live, liveThinking }: Dispatch): boolean {
 	const inputs = selectionInputs(selection);
@@ -76,6 +76,7 @@ const outcomes = new Set([
 	"cancelled while waiting",
 	"denied, cancelled or timed out",
 	"missing, spent or stale confirmation",
+	"scheduled job changed during quota admission",
 	"unverified selection",
 	"unverified effort",
 	"changed dispatch",
@@ -237,7 +238,13 @@ export class OverridePolicy {
 
 	/** Request confirmation after selection but before any admission or scheduling side effects. */
 	async approve(
-		{ caller, type, prompt, selection }: Assignment & { caller: string },
+		{
+			caller,
+			type,
+			prompt,
+			selection,
+			conversation,
+		}: Assignment & { caller: string; conversation?: Pick<AgentRecord, "id" | "handle"> },
 		params: OverrideRequest,
 		signal?: AbortSignal,
 		action: "launch" | "resume" | "reopen" = "launch",
@@ -297,6 +304,8 @@ export class OverridePolicy {
 					"session default",
 				caller,
 				target: type,
+				// Two conversations of one type and route differ only by these.
+				conversation: conversation && { handle: conversation.handle, id: conversation.id },
 				...(action === "reopen"
 					? { previousOverride: request, reopen: "configured route, not the previous override" }
 					: { model: request.model ?? null, thinking: request.thinking ?? null }),
@@ -423,7 +432,7 @@ export class OverridePolicy {
 		if (!record.modelSelection)
 			throw this.refuse(record.overrideRequest, "saved route unavailable", { caller, type: record.type });
 		const claim = await this.approve(
-			{ caller, type: record.type, prompt, selection: record.modelSelection },
+			{ caller, type: record.type, prompt, selection: record.modelSelection, conversation: record },
 			record.overrideRequest,
 			signal,
 			action,

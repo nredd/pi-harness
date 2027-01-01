@@ -38,8 +38,21 @@ function setup(enabled = true, file = "schedules.json", clock = new FakeClock())
 	const spawn = vi.fn((..._args: Parameters<AgentManager["spawn"]>) => "agent");
 	const validate = vi.fn();
 	const defer = vi.fn((value: OverrideClaim) => value);
-	const refuse = vi.fn((_params: unknown, reason: string) => new Error(`override refused: ${reason}`));
-	const overrides = { enabled, validate, defer, refuse, admit: vi.fn().mockResolvedValue({ next: claim }) };
+	// The wording of `OverridePolicy.refuse`.
+	const refuse = vi.fn(
+		(_params: unknown, reason: string) =>
+			new Error(`Agent model override refused: ${reason}. Request fresh owner confirmation or stop.`),
+	);
+	const selectionFailed = vi.fn();
+	const notify = vi.fn();
+	const overrides = {
+		enabled,
+		validate,
+		defer,
+		refuse,
+		selectionFailed,
+		admit: vi.fn().mockResolvedValue({ next: claim }),
+	};
 	const manager = {
 		spawn,
 		overrides,
@@ -49,7 +62,7 @@ function setup(enabled = true, file = "schedules.json", clock = new FakeClock())
 	const pi = {
 		events: { emit: (_: string, event: ScheduleChangeEvent) => events.push(event), on: () => () => {} },
 	} as unknown as ExtensionAPI;
-	const ctx = { cwd: dir, model, modelRegistry: registry } as unknown as ExtensionContext;
+	const ctx = { cwd: dir, model, modelRegistry: registry, ui: { notify } } as unknown as ExtensionContext;
 	const path = join(dir, file);
 	const scheduler = new SubagentScheduler({ clock, homeDir: dir });
 	schedulers.push(scheduler);
@@ -57,7 +70,21 @@ function setup(enabled = true, file = "schedules.json", clock = new FakeClock())
 	scheduler.start(pi, ctx, manager, store);
 	const errors = () => events.flatMap((event) => (event.type === "error" ? [event.error] : []));
 	const stored = (id: string) => new ScheduleStore(path).get(id) as ScheduledSubagent;
-	return { scheduler, clock, spawn, validate, defer, refuse, overrides, errors, stored, path, store };
+	return {
+		scheduler,
+		clock,
+		spawn,
+		validate,
+		defer,
+		refuse,
+		selectionFailed,
+		notify,
+		overrides,
+		errors,
+		stored,
+		path,
+		store,
+	};
 }
 
 function job(extra: Partial<NewJobInput> = {}): NewJobInput {
@@ -113,7 +140,7 @@ describe("scheduled override approval", () => {
 		scheduler.updateJob(id, { enabled: true, schedule: new Date(clock.now() + 1000).toISOString() });
 		await clock.advance(DAY);
 		expect(spawn).toHaveBeenCalledOnce();
-		expect(stored(id)).toMatchObject({ enabled: false, lastStatus: "error" });
+		expect(stored(id).enabled).toBe(true);
 	});
 
 	it("drops captured configured values and needs no claim for them", async () => {
@@ -159,7 +186,22 @@ describe("scheduled override approval", () => {
 		await run.clock.advance(60_000);
 		expect(run.spawn).not.toHaveBeenCalled();
 		expect(run.errors()).toEqual([expect.stringContaining("override refused")]);
-		expect(run.stored(id)).toMatchObject({ enabled: false, lastStatus: "error" });
+		expect(run.notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("/agents audit"), "warning");
+		// Only the process that held the approval consumes the slot: another one may still hold it.
+		expect(run.stored(id).enabled).toBe(kind !== "changed field");
+		expect(run.stored(id).lastStatus).toBe(kind === "changed field" ? "error" : undefined);
+	});
+
+	it("leaves the slot for the approving process when another one fires first", async () => {
+		const owner = setup();
+		const { id } = owner.scheduler.addJob(job(explicit), undefined, claim);
+		const other = setup(true, "schedules.json", owner.clock);
+		owner.scheduler.updateJob(id, { name: "rearmed after the other process" });
+		await owner.clock.advance(60_000);
+		expect(other.errors()).toEqual([expect.stringContaining("override refused")]);
+		expect(other.spawn).not.toHaveBeenCalled();
+		expect(owner.spawn).toHaveBeenCalledOnce();
+		expect(owner.errors()).toEqual([]);
 	});
 
 	it("launches an unknown-provenance job with no stored fields", async () => {
@@ -216,20 +258,21 @@ describe("scheduled override approval", () => {
 		expect(spawn).toHaveBeenCalledOnce();
 	});
 
-	it.each(Object.keys(edits))("never reauthorizes an on-disk `%s` edit by re-parking", async (field) => {
-		const { scheduler, clock, spawn, errors, path, overrides } = setup();
-		const { id } = scheduler.addJob(job(parked), undefined, claim);
+	it.each(Object.keys(edits))("neither re-parks nor reauthorizes after an on-disk `%s` edit", async (field) => {
+		const { scheduler, clock, spawn, errors, notify, path, overrides, stored } = setup();
+		const { id, schedule } = scheduler.addJob(job(parked), undefined, claim);
 		overrides.admit.mockImplementationOnce(async () => {
 			new ScheduleStore(path).update(id, edits[field] as Partial<ScheduledSubagent>);
 			return refusal(clock.now());
 		});
 		await clock.advance(60_000);
-		// Let the admission settle at the time of the fire.
 		await new Promise((resolve) => setImmediate(resolve));
+		expect(errors()).toEqual([expect.stringContaining("changed during quota admission")]);
+		expect(notify).toHaveBeenCalledOnce();
+		expect(stored(id)).toMatchObject({ ...edits[field], schedule, enabled: false, lastStatus: "error" });
 		await clock.advance(10 * DAY);
 		expect(overrides.admit).toHaveBeenCalledOnce();
 		expect(spawn).not.toHaveBeenCalled();
-		expect(errors()).toEqual([expect.stringContaining("override refused")]);
 	});
 
 	it("reports an unreadable schedule file at fire time and leaves it alone", async () => {
@@ -262,11 +305,17 @@ describe("scheduled override approval", () => {
 	});
 
 	it("records a missing route as an error instead of starting on a fallback", async () => {
-		const { scheduler, clock, spawn, errors, stored } = setup(false);
+		const { scheduler, clock, spawn, errors, stored, selectionFailed, notify } = setup(false);
 		const { id } = scheduler.addJob(job({ model: "absent/missing" }));
 		await clock.advance(60_000);
 		expect(spawn).not.toHaveBeenCalled();
 		expect(errors()).toEqual([expect.stringContaining("absent/missing")]);
+		expect(selectionFailed).toHaveBeenCalledExactlyOnceWith(
+			{ model: "absent/missing", thinking: undefined },
+			{ caller: "root", type: "general-purpose", source: "param" },
+			errors()[0],
+		);
+		expect(notify).not.toHaveBeenCalled();
 		expect(stored(id)).toMatchObject({ enabled: false, lastStatus: "error" });
 	});
 

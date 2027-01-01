@@ -322,7 +322,7 @@ describe("one-off override approval e2e", () => {
 
 	it("asks again for a lane that impersonates the parent design critic's `@frontier` request", async () => {
 		const prompts: ReturnType<typeof asked>[] = [];
-		const { h, main, starts, results, admissions } = await host(
+		const { h, main, starts, results, ids, admissions } = await host(
 			async (title) => {
 				prompts.push(asked(title));
 				return prompts.at(-1)?.caller === "root" ? "Approve once" : "Deny";
@@ -335,7 +335,7 @@ describe("one-off override approval e2e", () => {
 		const replies = await round(h, results, {
 			as: "root",
 			calls: [
-				agent("critic", slot, frontier),
+				agent("review-coherence", slot, frontier),
 				agent("worker", { as: "lane", calls: [agent("review-coherence", slot, frontier)] }),
 				agent("review-coherence", { as: "ordinary-slot" }),
 			],
@@ -343,9 +343,10 @@ describe("one-off override approval e2e", () => {
 
 		expect(replies.map((reply) => reply.isError)).toEqual([false, false, false]);
 		expect(results.get("lane")).toEqual([expect.objectContaining({ isError: true })]);
-		expect(prompts.map((prompt) => [prompt.caller === "root", prompt.target, prompt.model])).toEqual([
-			[true, "critic", "@frontier"],
-			[false, "review-coherence", "@frontier"],
+		expect(ids.get("lane")).toBeDefined();
+		expect(prompts.map((prompt) => [prompt.caller, prompt.target, prompt.model])).toEqual([
+			["root", "review-coherence", "@frontier"],
+			[ids.get("lane"), "review-coherence", "@frontier"],
 		]);
 		for (const prompt of prompts) expect(JSON.stringify(prompt.route)).toContain("once/big");
 		expect(starts.map((start) => [start.as, start.model]).sort()).toEqual(

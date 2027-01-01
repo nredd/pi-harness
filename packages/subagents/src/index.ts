@@ -1650,7 +1650,13 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const registryEntry = {
 		waitForAll: () => manager.waitForAll(),
 		hasRunning: () => manager.hasRunning(),
-		spawn: spawnTopLevel,
+		spawn: (...args: Parameters<typeof spawnTopLevel>) => {
+			// The public registry also accepts calls from children. Their contexts
+			// must not turn a one-off model into an inherited root default.
+			if (manager.overrides.enabled && (args[0] !== pi || args[1] !== currentCtx))
+				throw new Error("Registry spawn requires the active root context. Use subagents:rpc:spawn instead.");
+			return spawnTopLevel(...args);
+		},
 		getRecord: (id: string) => {
 			const record = manager.getRecord(id);
 			return record !== undefined && isTopLevelAgent(record) ? record : undefined;

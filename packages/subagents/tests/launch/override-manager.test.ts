@@ -14,6 +14,16 @@ function protectedStack() {
 	return bootLaunchStack({ globalSettings: { requireOverrideApproval: true } });
 }
 
+it("does not inherit a caller-supplied context through the public registry", async () => {
+	const { registry, pi, context, manager } = await protectedStack();
+	const child = { ...context, model: { provider: "once", id: "big" } };
+	expect(() => registry.spawn(pi, child, "general-purpose", "go", { description: "child" })).toThrow(
+		/active root context/,
+	);
+	expect([...manager.records()]).toHaveLength(0);
+	expect(registry.spawn(pi, context, "general-purpose", "go", { description: "root" })).toBeTruthy();
+});
+
 it("rejects forged selection metadata and direct overrides before creating a record", async () => {
 	const { pi, context, manager } = await protectedStack();
 	const options = { description: "review" };

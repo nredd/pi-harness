@@ -32,6 +32,12 @@ async function finished(enabled = true) {
 	return { ...stack, id, record, overrides, answer, starts, evict, pendingAnswer };
 }
 
+/** The decision fields of the `n`th dialog, below its heading. */
+const shown = (stack: Awaited<ReturnType<typeof finished>>, n = 0) => {
+	const title = stack.select.mock.calls[n]![0];
+	return JSON.parse(title.slice(title.indexOf("\n") + 1));
+};
+
 const resume = (stack: Awaited<ReturnType<typeof finished>>, background: boolean) =>
 	stack.agent({ resume: stack.id, prompt: "next round", run_in_background: background });
 
@@ -55,6 +61,25 @@ describe("live resume", () => {
 		gate.release();
 		expect((await resumed).isError).not.toBe(true);
 		expect(stack.select).toHaveBeenCalledOnce();
+	});
+
+	it("names the conversation, so two of one type are told apart", async () => {
+		const stack = await finished();
+		const gate = stack.holdAt(heldTool);
+		await stack.agent({ run_in_background: true });
+		const other = stack.manager.getRecord(await expectHeld(gate))!;
+		gate.release();
+		await other.promise;
+		other.overrideRequest = { thinking: "max" };
+		stack.answer("Deny");
+		for (const record of [stack.record, other]) {
+			await expect(stack.agent({ resume: record.id, prompt: "next round", run_in_background: true })).rejects.toThrow(
+				/override refused/,
+			);
+		}
+		expect(other.handle).not.toBe(stack.record.handle);
+		expect(shown(stack, 0).conversation).toEqual({ handle: stack.record.handle, id: stack.id });
+		expect(shown(stack, 1).conversation).toEqual({ handle: other.handle, id: other.id });
 	});
 
 	it("keeps the live model after a default change but refuses a retargeted session", async () => {
@@ -100,8 +125,7 @@ describe("live resume", () => {
 		const reply = stack.pendingAnswer();
 		const refused = expect(resume(stack, true)).rejects.toThrow(/override refused/);
 		await vi.waitFor(() => expect(stack.select).toHaveBeenCalledOnce());
-		const title = stack.select.mock.calls[0]![0];
-		expect(JSON.parse(title.slice(title.indexOf("\n") + 1))).toMatchObject({
+		expect(shown(stack)).toMatchObject({
 			thinking: "max",
 			effectiveThinking: "low",
 		});
@@ -170,6 +194,9 @@ describe("evicted reopen", () => {
 		stack.evict();
 		stack.answer("Deny");
 		const result = await resume(stack, true);
+		const { handle } = stack.manager.tombstoneById(stack.id)!;
+		expect(handle).toBe(stack.record.handle);
+		expect(shown(stack).conversation).toEqual({ handle, id: stack.id });
 		expect(result.content[0].text).toMatch(/Could not resume.*override refused/s);
 		expect(stack.manager.latestId(stack.id)).toBe(stack.id);
 		expect(stack.manager.tombstoneById(stack.id)?.overrideRequest).toEqual({ thinking: "max" });

@@ -30,6 +30,7 @@ import {
 	admitModelSelection,
 	definitionInputs,
 	type ModelSelection,
+	modelInputs,
 	selectionInputs,
 	selectModel,
 } from "./model-selection.ts";
@@ -732,10 +733,16 @@ export class SubagentScheduler {
 				return true;
 			} catch (err) {
 				error = err instanceof Error ? err.message : String(err);
-				return false;
+				// Another process on this session may hold the approval: refuse here without consuming its slot.
+				const { enabled } = manager.overrides;
+				const unheld = enabled && !this.claims.has(id) && (job.overrideFields ?? overrideFields(job)).length > 0;
+				return unheld ? undefined : false;
 			}
 		});
-		if (!claim) return false;
+		if (!claim) {
+			if (error) this.emit({ type: "error", jobId: id, error });
+			return false;
+		}
 
 		// A fire that overlaps a pending admission inherits its prior status.
 		const previous = this.pendingRuns.get(id);
@@ -774,7 +781,18 @@ export class SubagentScheduler {
 			registry: ctx.modelRegistry,
 			cwd: ctx.cwd,
 		});
-		if (typeof selection === "string") throw new Error(selection);
+		if (typeof selection === "string") {
+			this.requireManager().overrides.selectionFailed(
+				inputs,
+				{
+					caller: "root",
+					type: dispatch.type,
+					source: modelInputs(dispatch.type, config?.model, inputs.model)[0]!.source,
+				},
+				selection,
+			);
+			throw new Error(selection);
+		}
 		if (inputs.claim)
 			this.requireManager().overrides.validate(inputs.claim, {
 				type: dispatch.type,
@@ -882,7 +900,7 @@ export class SubagentScheduler {
 			}
 			const park = plan ?? (revalidate?.floored ? this.savedFloor(job) : undefined);
 			if (park) {
-				this.repark(store, job, park, token, claimId, rollbackClaim);
+				this.repark(store, job, park, token, claimId, rollbackClaim, failClaim);
 				return;
 			}
 			const updated = store.commitClaim(
@@ -989,12 +1007,14 @@ export class SubagentScheduler {
 		token: string,
 		claimId: string,
 		onLoss: (fires: number) => void,
+		onRefusal: (error: string) => void,
 	): void {
-		// This re-park moves the approval with the job, unless the stored job was edited since it was approved.
+		// This re-park moves the approval with the job. A job edited since it was approved is not re-parked.
 		const held = this.claims.get(job.id);
-		let approved = false;
+		let edited = false;
 		const updated = store.commitClaim(job.id, claimId, job.schedule, (stored) => {
-			approved = held?.call === approvedCall(stored);
+			edited = held !== undefined && held.call !== approvedCall(stored);
+			if (edited) return {};
 			return {
 				enabled: true,
 				schedule: new Date(plan.startAt).toISOString(),
@@ -1004,19 +1024,19 @@ export class SubagentScheduler {
 				quotaParked: true,
 			};
 		});
+		if (updated && edited) {
+			const { request } = (held as HeldClaim).claim;
+			const target = { caller: "root", type: updated.subagent_type };
+			const reason = "scheduled job changed during quota admission";
+			onRefusal(this.requireManager().overrides.refuse(request, reason, target).message);
+			return;
+		}
 		const { fires } = releaseFire(store, job.id, token);
 		if (!updated) {
 			onLoss(fires);
 			return;
 		}
-		if (held) {
-			this.claims.set(
-				job.id,
-				approved
-					? { claim: held.claim as OverrideClaim, call: approvedCall(updated) }
-					: { claim: { request: held.claim.request }, call: undefined },
-			);
-		}
+		if (held) this.claims.set(job.id, { claim: held.claim as OverrideClaim, call: approvedCall(updated) });
 		this.unscheduleJob(job.id);
 		this.scheduleJob(updated, { kind: "wait", waitMs: plan.waitMs });
 		this.emit({ type: "updated", job: updated });
@@ -1142,7 +1162,13 @@ export class SubagentScheduler {
 		});
 	}
 
+	/** Emit, and show a policy refusal to the owner. Other errors can carry untrusted text, so they are only emitted. */
 	private emit(event: ScheduleChangeEvent): void {
+		if (event.type === "error" && event.error.includes(" override refused:"))
+			this.ctx?.ui.notify(
+				"Scheduled override refused: no valid approval for this call. Check /agents audit and recreate the job.",
+				"warning",
+			);
 		if (this.pi) this.pi.events.emit("subagents:scheduled", event);
 	}
 
