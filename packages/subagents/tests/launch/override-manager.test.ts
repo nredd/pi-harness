@@ -274,12 +274,13 @@ it.each([undefined, "@unmapped"])(
 		const type = "general-purpose";
 		setModelTiers({}, { onUnmapped: "error" });
 		const model = { id: "one", provider: "test", name: "one" };
+		const registry = { find: () => model, getAll: () => [model], getAvailable: () => [model] };
 		const selection = selectModel({
 			agentType: type,
 			definitionModel,
 			parentModel: undefined,
 			paramModel: "test/one",
-			registry: { find: () => model, getAll: () => [model], getAvailable: () => [model] },
+			registry,
 			cwd: context.cwd,
 		});
 		if (typeof selection === "string") throw new Error(selection);
@@ -293,7 +294,15 @@ it.each([undefined, "@unmapped"])(
 			modelSelection: selection,
 			overrideClaim,
 		});
-		expect(manager.getRecord(id)?.baselineModel).toBeNull();
+		// A descendant running on the one-off model inherits no model at all.
+		const inherited = selectModel({
+			agentType: type,
+			parentModel: context.model,
+			parentBaseline: manager.getRecord(id)!.baselineModel,
+			registry,
+			cwd: context.cwd,
+		});
+		expect(typeof inherited === "string" ? undefined : inherited.model).toBeUndefined();
 	},
 );
 

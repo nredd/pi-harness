@@ -97,10 +97,8 @@ export interface ModelSelection {
 	tierParent?: Model<Api>;
 	/** Startup-only enabledModels allowlist carried from preflight into tier admission. */
 	tierScope?: Set<string>;
-	/** Startup-only reason the ancestor baseline no longer resolves, refused only on falling back to it. */
-	baselineRefusal?: string;
-	/** Startup-only unadmitted tier selection behind the parent model, when that model is only a preview. */
-	parentBaseline?: ModelSelection;
+	/** Startup-only inherited route, resolved again and admitted if the run ends up on the parent model. */
+	parentBaseline?: ModelSelectionRequest;
 }
 
 /** Inputs in dispatch precedence order, including shadowed defaults; blank strings are unset. */
@@ -158,8 +156,10 @@ export interface ModelSelectionRequest {
 	definitionModel?: string;
 	paramModel?: string | Model<Api> | null;
 	parentModel: Model<Api> | undefined;
-	/** The selection `parentModel` previews, when it is not what the parent runs on. */
-	parentBaseline?: ModelSelection;
+	/** The route to inherit instead of `parentModel`, which is then ignored. */
+	parentBaseline?: ModelSelectionRequest;
+	/** A route already chosen, which a later configuration read resolves again but does not replace. */
+	pinned?: Pick<ModelSelection, "requested" | "source">;
 	registry: ModelRegistry;
 	cwd: string;
 	agentLabel?: string;
@@ -170,17 +170,10 @@ export function definitionInputs(config: AgentConfig | undefined) {
 	return { definitionModel: config?.model, definitionThinking: config?.thinking, agentLabel: config?.displayName };
 }
 
-/** A route already chosen, which a later configuration read resolves again but does not replace. */
-type PinnedInput = Pick<ModelSelection, "requested" | "source">;
-
 /** Shared resolution before scope checking; structural validation must not populate live scope caches. */
-function prepareModelSelection(
-	request: ModelSelectionRequest,
-	allowed?: ReadonlySet<string>,
-	pinned?: PinnedInput,
-): ModelSelection | string {
+function prepareModelSelection(request: ModelSelectionRequest, allowed?: ReadonlySet<string>): ModelSelection | string {
 	const { requested, source } =
-		pinned ?? modelInputs(request.agentType, request.definitionModel, request.paramModel)[0]!;
+		request.pinned ?? modelInputs(request.agentType, request.definitionModel, request.paramModel)[0]!;
 	const input = { requested, source };
 	let selection: ModelSelection = { ...input, model: request.parentModel, outcome: "inherited" };
 	if (input.requested) {
@@ -233,12 +226,6 @@ function prepareModelSelection(
 			}
 		}
 	}
-	// Only a selection that can end up on the parent model needs the parent's admission.
-	const parent = request.parentBaseline;
-	if (parent && selection.outcome !== "resolved")
-		selection.inheritedBinding = parent.tierBinding ?? parent.inheritedBinding;
-	if (parent && needsModelAdmission(parent) && (selection.outcome !== "resolved" || selection.tierBinding))
-		selection.parentBaseline = parent;
 	return selection;
 }
 
@@ -261,26 +248,10 @@ export function selectionInputs(selection: ModelSelection) {
 	return inputsBySelection.get(selection);
 }
 
-/**
- * A stored baseline previews the tier binding it was selected under. Keep it, with its admission,
- * while that binding is unchanged at every depth; otherwise resolve its route again.
- */
-function currentBaseline(baseline: ModelSelection): ModelSelection | string {
-	const inputs = inputsBySelection.get(baseline);
-	if (!inputs) return baseline;
-	if (baseline.tierBinding) {
-		const binding = modelInputBinding(baseline, inputs.agentType);
-		return JSON.stringify(binding) === JSON.stringify(baseline.tierBinding)
-			? baseline
-			: resolveSelection(inputs, baseline);
-	}
-	// A literal route of its own never reaches its ancestors.
-	if (!inputs.parentBaseline || baseline.outcome === "resolved") return baseline;
-	const parent = currentBaseline(inputs.parentBaseline);
-	if (typeof parent === "string") return parent;
-	return parent === inputs.parentBaseline
-		? baseline
-		: resolveSelection({ ...inputs, parentBaseline: parent }, baseline);
+/** What descendants of a one-off `model` inherit: the configured route chosen now, without that model. */
+export function baselineRoute(inputs: ModelSelectionRequest): ModelSelectionRequest {
+	const pinned = modelInputs(inputs.agentType, inputs.definitionModel)[0]!;
+	return { ...inputs, paramModel: undefined, pinned };
 }
 
 /**
@@ -289,24 +260,20 @@ function currentBaseline(baseline: ModelSelection): ModelSelection | string {
  * through admitModelSelection; an already-open resume keeps its existing selection.
  */
 export function selectModel(request: ModelSelectionRequest): ModelSelection | string {
-	return resolveSelection(request);
-}
-
-function resolveSelection(request: ModelSelectionRequest, pinned?: PinnedInput): ModelSelection | string {
-	const ancestor = request.parentBaseline && currentBaseline(request.parentBaseline);
-	const refusal = typeof ancestor === "string" ? ancestor : undefined;
-	const parentBaseline = typeof ancestor === "string" ? undefined : ancestor;
-	// A re-resolved baseline also replaces the model it previewed.
-	const parentModel =
-		parentBaseline && parentBaseline !== request.parentBaseline ? parentBaseline.model : request.parentModel;
-	const inputs = { ...request, parentBaseline, parentModel };
+	const inherited = request.parentBaseline;
+	// Resolved on every use, at every depth, so no ancestor binding can go stale.
+	const ancestor = inherited && selectModel(inherited);
+	const parent = typeof ancestor === "object" ? ancestor : undefined;
+	const parentModel = inherited ? parent?.model : request.parentModel;
 	const allowed = activeModelScope(request.cwd, request.registry, request.homeDir);
-	const selection = prepareModelSelection(inputs, allowed, pinned);
+	const selection = prepareModelSelection({ ...request, parentModel }, allowed);
 	if (typeof selection === "string") return selection;
-	if (refusal !== undefined) {
-		if (selection.outcome !== "resolved") return refusal;
-		if (selection.tierBinding) selection.baselineRefusal = refusal;
+	// A route of its own does not depend on the ancestor; a tier does only once it has to fall back.
+	if (inherited && selection.outcome !== "resolved") {
+		if (typeof ancestor === "string") return ancestor;
+		selection.inheritedBinding = parent!.tierBinding ?? parent!.inheritedBinding;
 	}
+	if (inherited && (selection.outcome !== "resolved" || selection.tierBinding)) selection.parentBaseline = inherited;
 	if (allowed && selection.tierBinding) selection.tierScope = allowed;
 	const scope = checkModelScope({
 		model: selection.model,
@@ -321,8 +288,7 @@ function resolveSelection(request: ModelSelectionRequest, pinned?: PinnedInput):
 	});
 	if (scope.kind === "error") return scope.message;
 	if (scope.kind === "warn") selection.scopeWarning = scope.message;
-	// A failed ancestor stays with the selector, so a no-override baseline still meets it.
-	inputsBySelection.set(selection, refusal === undefined ? inputs : { ...request });
+	inputsBySelection.set(selection, request);
 	return selection;
 }
 
@@ -400,7 +366,7 @@ export function modelSelectionNote(
 		.join("\n");
 }
 
-/** Admit a copy of the pending parent selection, so each descendant gets current quota state. */
+/** Resolve and admit the inherited route now, so each descendant gets current bindings and quota. */
 async function admitParentBaseline(
 	selection: ModelSelection,
 	registry: ModelRegistry,
@@ -408,11 +374,9 @@ async function admitParentBaseline(
 	options: AdmissionOptions,
 	recheckOverride?: () => void,
 	beforeFallback?: () => void,
-) {
-	const parent = { ...selection.parentBaseline! };
-	// The copy keeps its selector, so later launches can still check its binding.
-	const parentInputs = inputsBySelection.get(selection.parentBaseline!);
-	if (parentInputs) inputsBySelection.set(parent, parentInputs);
+): Promise<QuotaBlock | undefined> {
+	const parent = selectModel(selection.parentBaseline!);
+	if (typeof parent === "string") throw new Error(parent);
 	const invalidate = beforeFallback
 		? () => {
 				// Invalidate the approved inherited route at every level before probing a fallback.
@@ -423,14 +387,12 @@ async function admitParentBaseline(
 	const block = await admitModelSelection(parent, registry, events, options, recheckOverride, invalidate);
 	if (block) {
 		selection.tier = parent.tier;
-		return { block, model: parent.model };
+		return block;
 	}
 	delete selection.parentBaseline;
-	// Later rechecks preview from the model the parent was admitted on.
-	const inputs = inputsBySelection.get(selection);
-	if (inputs) inputsBySelection.set(selection, { ...inputs, parentModel: parent.model, parentBaseline: parent });
+	selection.model = parent.model;
 	selection.inheritedBinding = parent.tierBinding ?? parent.inheritedBinding;
-	return { block, model: parent.model };
+	return undefined;
 }
 
 /**
@@ -447,10 +409,9 @@ export async function admitModelSelection(
 	beforeFallback = recheckOverride,
 ): Promise<QuotaBlock | undefined> {
 	if (selection.parentBaseline && !selection.tierBinding) {
-		const parent = await admitParentBaseline(selection, registry, events, options, recheckOverride, beforeFallback);
-		if (parent.block) return parent.block;
-		selection.model = parent.model;
-		if (selection.fallback) selection.fallback = modelFallbackTo(selection.fallback.input, parent.model);
+		const block = await admitParentBaseline(selection, registry, events, options, recheckOverride, beforeFallback);
+		if (block) return block;
+		if (selection.fallback) selection.fallback = modelFallbackTo(selection.fallback.input, selection.model);
 	}
 	if (!selection.tierBinding || selection.tierAdmitted)
 		return selection.tier?.kind === "exhausted" ? selection.tier.block : undefined;
@@ -477,14 +438,11 @@ export async function admitModelSelection(
 		delete selection.tierBinding;
 		// An approved tier cannot silently become the inherited route, even to probe it.
 		beforeFallback?.();
-		if (selection.baselineRefusal !== undefined) throw new Error(selection.baselineRefusal);
 		if (selection.parentBaseline) {
-			const parent = await admitParentBaseline(selection, registry, events, options, recheckOverride, beforeFallback);
-			if (parent.block) return parent.block;
-			selection.tierParent = parent.model;
+			const block = await admitParentBaseline(selection, registry, events, options, recheckOverride, beforeFallback);
+			if (block) return block;
 		}
-		selection.model = selection.tierParent;
-		selection.fallback = modelFallbackTo(selection.requested ?? `@${selection.tier.tier}`, selection.tierParent);
+		selection.fallback = modelFallbackTo(selection.requested ?? `@${selection.tier.tier}`, selection.model);
 	}
 	delete selection.tierParent;
 	delete selection.parentBaseline;

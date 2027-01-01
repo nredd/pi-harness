@@ -2,7 +2,12 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { setAgentModels } from "../src/model-resolver.ts";
-import { admitModelSelection, type ModelSelection, selectModel } from "../src/model-selection.ts";
+import {
+	admitModelSelection,
+	type ModelSelection,
+	type ModelSelectionRequest,
+	selectModel,
+} from "../src/model-selection.ts";
 import { setModelTiers, setRouterTiers } from "../src/model-tiers.ts";
 import { createNestedSubagentTools } from "../src/nested-tools.ts";
 import { resolveStorePath, ScheduleStore } from "../src/schedule-store.ts";
@@ -199,6 +204,19 @@ it.each([
 	},
 );
 
+it("probes no retargeted member of a stale ancestor behind an unchanged tier", async () => {
+	const { parentId, nested, admitted } = await overriddenParent("@pair", { routerTiers: true });
+	setRouterTiers({ portable: [{ model: "test/x" }] });
+	setAgentModels({ [WORKER]: "@portable" });
+	const b = await nested(parentId, { model: "test/one-off" });
+	setAgentModels(undefined);
+	setModelTiers({ pair: ["test/y"] }, { routerTiers: true });
+	setRouterTiers({ portable: [{ model: "test/x" }] });
+	// `@portable` returns no resolved model, so the child falls back to A's route.
+	expect((await nested(b.id)).model).toBe("y");
+	expect(admitted).toEqual(["router/portable", "test/y"]);
+});
+
 it.each(["confirmation", "admission"].flatMap((during) => [0, 1, 2].map((depth) => ({ during, depth }))))(
 	"refuses an inherited tier retargeted during $during (depth: $depth)",
 	async ({ during, depth }) => {
@@ -227,41 +245,35 @@ it.each([0, 1])("admits only the current members of a retargeted inherited tier 
 	expect(admitted).toEqual(["test/y"]);
 });
 
-it("checks only baselines it can resolve again, and refuses one that no longer resolves", async () => {
+it("resolves every ancestor route again, and refuses one that no longer resolves", async () => {
 	const { stack } = await overriddenParent("@pair");
 	const { modelRegistry: registry, cwd, model: parentModel } = stack.context;
-	const select = (definitionModel?: string, parentBaseline?: ModelSelection) => {
-		const selection = selectModel({ agentType: WORKER, definitionModel, parentBaseline, parentModel, registry, cwd });
+	const route = (definitionModel?: string, parentBaseline?: ModelSelectionRequest): ModelSelectionRequest => ({
+		agentType: WORKER,
+		definitionModel,
+		parentBaseline,
+		parentModel,
+		registry,
+		cwd,
+	});
+	const select = (request: ModelSelectionRequest) => {
+		const selection = selectModel(request);
 		if (typeof selection === "string") throw new Error(selection);
 		return selection;
 	};
-	// Without a stored selector there is nothing to resolve again.
-	const bare: ModelSelection = {
-		source: "definition",
-		model: parentModel,
-		outcome: "resolved",
-		tierBinding: { kind: "static", tier: "pair", members: ["test/x"] },
-	};
-	const child = select(undefined, bare);
-	expect(await admitModelSelection(child, registry, stack.pi.events)).toBeUndefined();
-	expect(child.model?.id).toBe("x");
-	const literal = select("test/y");
-	expect(select(undefined, literal).parentBaseline).toBeUndefined();
 	// A removed tier is an error under the strict policy, at every depth.
-	const inherited = select(undefined, select("@pair"));
+	const inherited = route(undefined, route("@pair"));
 	setModelTiers({ own: ["test/y"] }, { onUnmapped: "error" });
 	// A route of its own does not depend on the ancestor, nor does anything inheriting from it.
-	const reviewer = select("test/y", inherited);
-	expect(reviewer.model?.id).toBe("y");
-	expect(select(undefined, reviewer).parentBaseline).toBeUndefined();
+	const reviewer = route("test/y", inherited);
+	expect(select(reviewer).parentBaseline).toBeUndefined();
+	expect(select(route(undefined, reviewer)).model?.id).toBe("y");
 	// A tier of its own depends on the ancestor only once it has to fall back.
-	expect(await admitModelSelection(select("@own", inherited), registry, stack.pi.events)).toBeUndefined();
-	const stranded = select("@own", inherited);
+	expect(await admitModelSelection(select(route("@own", inherited)), registry, stack.pi.events)).toBeUndefined();
+	const stranded = select(route("@own", inherited));
 	const signedOut = { ...registry, getAvailable: () => [] };
 	await expect(admitModelSelection(stranded, signedOut, stack.pi.events)).rejects.toThrow(/@pair is unmapped/);
-	expect(selectModel({ agentType: WORKER, parentBaseline: inherited, parentModel, registry, cwd })).toMatch(
-		/@pair is unmapped/,
-	);
+	expect(selectModel(route(undefined, inherited))).toMatch(/@pair is unmapped/);
 });
 
 it("allows baseline failover for a thinking-only override", async () => {

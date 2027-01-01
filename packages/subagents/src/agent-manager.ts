@@ -1030,8 +1030,7 @@ export class AgentManager {
 			modelFallback: selection.fallback,
 			modelSelection: selection,
 			overrideRequest: claim?.request,
-			baselineModel:
-				baseline === undefined ? undefined : typeof baseline !== "string" && baseline.model ? baseline : null,
+			baselineModel: baseline,
 			modelTier: selection.tier ? tierDisclosure(selection.tier) : undefined,
 			previousModelTier: options.previousModelTier,
 			previousModelFallback: options.previousModelFallback,

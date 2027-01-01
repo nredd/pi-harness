@@ -5,7 +5,7 @@
 import type { ThinkingLevel } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { ModelFallback } from "./model-resolver.ts";
-import type { ModelSelection } from "./model-selection.ts";
+import type { ModelSelection, ModelSelectionRequest } from "./model-selection.ts";
 import type { TierDisclosure } from "./model-tiers.ts";
 import type { OverrideRequest } from "./override-policy.ts";
 import type { PlanGate, PlanToolPolicy } from "./plan-mode-children.ts";
@@ -332,11 +332,8 @@ export interface AgentRecord {
 	modelSelection?: ModelSelection;
 	/** Request provenance only, never a grant. */
 	overrideRequest?: OverrideRequest;
-	/**
-	 * Selection without the one-off model, for unconfigured descendants to inherit. Its tier binding is
-	 * admitted when one launches. Null means no safe baseline.
-	 */
-	baselineModel?: ModelSelection | null;
+	/** The route without the one-off model, which unconfigured descendants resolve and inherit. */
+	baselineModel?: ModelSelectionRequest;
 	/** Actual run's tier provenance, preserved through eviction and replay. */
 	modelTier?: TierDisclosure;
 	/** Prior evicted run's outcome, never the continuation's selection or disclosure. */

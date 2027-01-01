@@ -5,7 +5,14 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { AgentRoster } from "./agent-roster.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
-import { type ModelSelection, type ModelSource, modelInputs, selectionInputs, selectModel } from "./model-selection.ts";
+import {
+	baselineRoute,
+	type ModelSelection,
+	type ModelSource,
+	modelInputs,
+	selectionInputs,
+	selectModel,
+} from "./model-selection.ts";
 import { THINKING_LEVELS } from "./model-tiers.ts";
 import type { AgentRecord } from "./types.ts";
 
@@ -438,7 +445,7 @@ export class OverridePolicy {
 			}
 		}
 		const recheck = claim && this.consume(claim, assignment);
-		const baseline = claim?.request.model ? selectModel({ ...inputs!, paramModel: undefined }) : undefined;
+		const baseline = claim?.request.model ? baselineRoute(inputs!) : undefined;
 		return { baseline, recheck };
 	}
 

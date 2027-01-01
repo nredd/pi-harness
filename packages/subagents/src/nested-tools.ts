@@ -441,8 +441,8 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 				agentType: resolvedType,
 				...definitionInputs(config),
 				paramModel: params.model,
-				parentModel: baseline === null ? undefined : baseline ? baseline.model : ctx.model,
-				parentBaseline: baseline ?? undefined,
+				parentModel: ctx.model,
+				parentBaseline: baseline,
 				registry: ctx.modelRegistry,
 				cwd: context.configCwd,
 			});
@@ -452,7 +452,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 				return textResult(selection, true);
 			}
 			const model = selection.model;
-			if (baseline === null && !model)
+			if (baseline && !model)
 				return textResult(
 					context.manager.overrides?.refuse({ model: "parent" }, "no safe parent fallback", {
 						caller: context.parentAgentId,

@@ -117,7 +117,11 @@ it.each([false, true])(
 		const overrides = new OverridePolicy(true, undefined, roster);
 		overrides.bind({ ...ctx(), sessionManager: { getSessionId: () => "root" } });
 		if (audit) manager = { ...manager, overrides };
-		records.set("parent-1", { baselineModel: null });
+		// A route with no model of its own or above it leaves nothing safe to inherit.
+		const { modelRegistry: registry, cwd: configCwd } = ctx();
+		records.set("parent-1", {
+			baselineModel: { agentType: "scout", parentModel: undefined, registry, cwd: configCwd },
+		});
 		const result = await execute(tools()[0], { subagent_type: "scout", description: "read", prompt: "read" });
 		expect(result.isError).toBe(true);
 		expect(result.content[0].text).toContain("no safe parent fallback");
