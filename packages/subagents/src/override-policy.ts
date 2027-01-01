@@ -321,7 +321,9 @@ export class OverridePolicy {
 			const claim = Object.freeze({ request });
 			this.claims.set(claim, dispatch);
 			this.validate(claim, { type, prompt, selection });
-			this.record(request, "approved once", { caller, type, selection, session: dispatch.session });
+			const target = { caller, type, selection, session: dispatch.session };
+			// A live resume opens no session, so `started` never reports its effort.
+			this.record(request, "approved once", target, undefined, dispatch.liveThinking);
 			return claim;
 		} finally {
 			timer?.cancel();
@@ -397,7 +399,9 @@ export class OverridePolicy {
 		{ type, prompt, selection, thinking, parent }: Assignment & { thinking?: string; parent?: string },
 	): () => void {
 		const dispatch = this.validate(claim, { type, prompt, selection });
-		this.claims.delete(claim);
+		// `bind` replaces the map, even when it keeps the root and session.
+		const claims = this.claims;
+		claims.delete(claim);
 		if (
 			(claim.request.thinking !== undefined && claim.request.thinking !== thinking) ||
 			(parent ?? "root") !== dispatch.caller
@@ -405,7 +409,7 @@ export class OverridePolicy {
 			throw this.refuse(claim.request, "changed dispatch", { caller: dispatch.caller, type, selection });
 		return () => {
 			if (
-				dispatch.root !== this.root ||
+				claims !== this.claims ||
 				dispatch.session !== dispatch.root.sessionManager.getSessionId() ||
 				!routeUnchanged(selection, dispatch)
 			)

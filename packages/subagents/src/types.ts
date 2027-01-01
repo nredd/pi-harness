@@ -529,6 +529,8 @@ export interface ScheduledSubagent {
 	 * the new reset while the model is still blocked. See `quota-admission.ts`.
 	 */
 	quotaParked?: boolean;
+	/** Counts material edits, so an undone one still voids an approval. Grants nothing; absent until the first. */
+	revision?: number;
 	/** Refreshed on every fire and on store load. */
 	nextRun?: string;
 	runCount: number;

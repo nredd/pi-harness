@@ -62,6 +62,7 @@ type HeldClaim = { claim: OverrideClaim; call: string } | { claim: Pick<Override
 /** The fields of a job an approval covers: its timing and everything that reaches the launch. */
 function approvedCall(job: ScheduledSubagent): string {
 	return JSON.stringify([
+		job.revision,
 		job.scheduleType,
 		job.schedule,
 		job.quotaParked,
@@ -413,11 +414,14 @@ export class SubagentScheduler {
 		let timingChanged = false;
 		const updated = store.update(id, (job) => {
 			timingChanged = timing !== undefined || ("quotaParked" in patch && patch.quotaParked !== job.quotaParked);
-			if (patch.schedule !== undefined && patch.schedule !== job.schedule) {
-				scheduleChanged = true;
-				return { ...patch, lastSlot: undefined };
-			}
-			return patch;
+			scheduleChanged = patch.schedule !== undefined && patch.schedule !== job.schedule;
+			const next = { ...patch, ...(scheduleChanged ? { lastSlot: undefined } : {}) };
+			// Stored, so an edit here voids an approval another process holds even after it is undone.
+			const material =
+				timingChanged ||
+				(patch.enabled !== undefined && patch.enabled !== job.enabled) ||
+				approvedCall({ ...job, ...next, revision: job.revision }) !== approvedCall(job);
+			return { ...next, revision: material ? (job.revision ?? 0) + 1 : job.revision };
 		});
 		if (!updated) return undefined;
 		// Only the scheduler's own quota re-park may move an approved launch.

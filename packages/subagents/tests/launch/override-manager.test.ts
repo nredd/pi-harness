@@ -1,9 +1,11 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, expect, it, onTestFinished, vi } from "vitest";
+import { publishLivePi } from "../../src/detached-results.ts";
 import { setScopeModelsEnabled } from "../../src/model-scope.ts";
 import { selectModel } from "../../src/model-selection.ts";
 import { setModelTiers } from "../../src/model-tiers.ts";
+import { OverridePolicy } from "../../src/override-policy.ts";
 import { resetBudgetForTests, setBudgetPolicy } from "../../src/process-budget.ts";
 import { flush } from "../fixtures/boot-extension.ts";
 import { bootLaunchStack, expectHeld, heldTool, warmLaunchStack } from "../fixtures/launch-stack.ts";
@@ -14,14 +16,27 @@ function protectedStack() {
 	return bootLaunchStack({ globalSettings: { requireOverrideApproval: true } });
 }
 
+it("routes fresh requests from surviving workers to the new root policy", async () => {
+	const { pi, manager } = await bootLaunchStack();
+	expect(manager.overrides.enabled).toBe(false);
+	manager.overrides.bind();
+	manager.detach();
+	const policy = new OverridePolicy(true);
+	const withdraw = publishLivePi({ ...pi }, policy);
+	onTestFinished(withdraw);
+	expect(manager.overrides).toBe(policy);
+});
+
 it("does not inherit a caller-supplied context through the public registry", async () => {
 	const { registry, pi, context, manager } = await protectedStack();
-	const child = { ...context, model: { provider: "once", id: "big" } };
+	const external = { ...context, model: { provider: "once", id: "big" } };
+	const child = { ...external, sessionManager: { getSessionId: () => "child" } };
 	expect(() => registry.spawn(pi, child, "general-purpose", "go", { description: "child" })).toThrow(
-		/active root context/,
+		/active root session/,
 	);
 	expect([...manager.records()]).toHaveLength(0);
-	expect(registry.spawn(pi, context, "general-purpose", "go", { description: "root" })).toBeTruthy();
+	const id = registry.spawn({ ...pi }, external, "general-purpose", "go", { description: "root" });
+	expect(manager.getRecord(id)!.modelSelection?.model).toEqual(context.model);
 });
 
 it("rejects forged selection metadata and direct overrides before creating a record", async () => {

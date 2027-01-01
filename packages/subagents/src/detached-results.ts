@@ -17,6 +17,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { EvictedNote } from "./agent-manager.ts";
 import type { SUBAGENT_COMPLETED_EVENT, SUBAGENT_FAILED_EVENT } from "./events.ts";
 import type { NoticeParts } from "./notification-result.ts";
+import type { OverridePolicy } from "./override-policy.ts";
 import type { AgentRecord, AgentTombstone } from "./types.ts";
 import type { AgentActivity } from "./ui/agent-widget.ts";
 import type { ReportedUsage } from "./usage.ts";
@@ -136,12 +137,22 @@ export function livePi(): ExtensionAPI | undefined {
 	return (globalThis as Record<symbol, unknown>)[LIVE_PI_KEY] as ExtensionAPI | undefined;
 }
 
+const LIVE_POLICY_KEY = Symbol.for("pi-subagents:live-override-policy");
+
+/** A survivor requests fresh authority through the current activation, never its old UI. */
+export function liveOverridePolicy(): OverridePolicy | undefined {
+	return (globalThis as Record<symbol, unknown>)[LIVE_POLICY_KEY] as OverridePolicy | undefined;
+}
+
 /** Offer `pi` to orphaned managers until the returned function withdraws it. */
-export function publishLivePi(pi: ExtensionAPI): () => void {
+export function publishLivePi(pi: ExtensionAPI, policy?: OverridePolicy): () => void {
 	const g = globalThis as Record<symbol, unknown>;
 	g[LIVE_PI_KEY] = pi;
+	g[LIVE_POLICY_KEY] = policy;
 	return () => {
-		if (g[LIVE_PI_KEY] === pi) delete g[LIVE_PI_KEY];
+		if (g[LIVE_PI_KEY] !== pi) return;
+		delete g[LIVE_PI_KEY];
+		delete g[LIVE_POLICY_KEY];
 	};
 }
 

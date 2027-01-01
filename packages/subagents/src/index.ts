@@ -1653,9 +1653,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		spawn: (...args: Parameters<typeof spawnTopLevel>) => {
 			// The public registry also accepts calls from children. Their contexts
 			// must not turn a one-off model into an inherited root default.
-			if (manager.overrides.enabled && (args[0] !== pi || args[1] !== currentCtx))
-				throw new Error("Registry spawn requires the active root context. Use subagents:rpc:spawn instead.");
-			return spawnTopLevel(...args);
+			if (!manager.overrides.enabled) return spawnTopLevel(...args);
+			const [, caller, type, prompt, options] = args;
+			if (!currentCtx || caller.sessionManager.getSessionId() !== currentCtx.sessionManager.getSessionId())
+				throw new Error("Registry spawn requires the active root session. Use subagents:rpc:spawn instead.");
+			return spawnTopLevel(pi, currentCtx, type, prompt, options);
 		},
 		getRecord: (id: string) => {
 			const record = manager.getRecord(id);
@@ -1776,7 +1778,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 
 	// After every `session_start` handler: an orphan must not ask a Plan mode that is still restoring its state.
 	pi.on("resources_discover", () => {
-		withdrawPi = publishLivePi(pi);
+		withdrawPi = publishLivePi(pi, manager.overrides);
 	});
 
 	// Capture ctx from session_start for RPC spawn handler + start the scheduler.

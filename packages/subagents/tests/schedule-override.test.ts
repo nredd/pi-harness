@@ -204,6 +204,21 @@ describe("scheduled override approval", () => {
 		expect(owner.errors()).toEqual([]);
 	});
 
+	it.each(["disable", "edit"])("voids another process's approval after an undone %s", async (kind) => {
+		const owner = setup();
+		const { id } = owner.scheduler.addJob(job(explicit), undefined, claim);
+		const other = setup(true, "schedules.json", owner.clock);
+		other.scheduler.updateJob(id, { name: "renamed" });
+		expect(owner.stored(id).revision).toBeUndefined();
+		other.scheduler.updateJob(id, kind === "disable" ? { enabled: false } : { prompt: "other work" });
+		other.scheduler.updateJob(id, kind === "disable" ? { enabled: true } : { prompt: "work" });
+		expect(owner.stored(id).revision).toBe(2);
+		await owner.clock.advance(60_000);
+		expect(owner.spawn).not.toHaveBeenCalled();
+		expect(other.spawn).not.toHaveBeenCalled();
+		expect(owner.errors()).toEqual([expect.stringContaining("override refused")]);
+	});
+
 	it("launches an unknown-provenance job with no stored fields", async () => {
 		const first = setup();
 		first.scheduler.addJob(job());

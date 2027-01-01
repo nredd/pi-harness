@@ -135,7 +135,35 @@ describe("live resume", () => {
 		expect(stack.starts()).toBe(1);
 	});
 
-	it("starts nothing when the live effort changes while an approved resume is queued", async () => {
+	it("records the effective effort of an approved live resume", async () => {
+		const stack = await finished();
+		Object.assign(stack.record.session!, { thinkingLevel: "low" });
+		stack.answer("Approve once");
+		const gate = stack.holdAt(heldTool);
+		await resume(stack, true);
+		await expectHeld(gate);
+		const audit = stack.manager.roster.audit(stack.context.sessionManager.getSessionId());
+		expect(audit.map((event) => event.data)).toContainEqual(
+			expect.objectContaining({ outcome: "approved once", thinking: "max", effectiveThinking: "low" }),
+		);
+		gate.release();
+		await stack.record.promise;
+	});
+
+	it.each([
+		[
+			"the live effort changes",
+			(stack: Awaited<ReturnType<typeof finished>>) => {
+				Object.assign(stack.record.session!, { thinkingLevel: "high" });
+			},
+		],
+		[
+			"the same session is bound again",
+			(stack: Awaited<ReturnType<typeof finished>>) => {
+				stack.overrides.bind(stack.context);
+			},
+		],
+	])("starts nothing when %s while an approved resume is queued", async (_change, change) => {
 		const stack = await finished();
 		const session = stack.record.session!;
 		Object.assign(session, { thinkingLevel: "low" });
@@ -146,7 +174,7 @@ describe("live resume", () => {
 		await expectHeld(gate);
 		await resume(stack, true);
 		expect(stack.record.status).toBe("queued");
-		Object.assign(session, { thinkingLevel: "high" });
+		change(stack);
 		gate.release();
 		await vi.waitFor(() => expect(stack.record.status).toBe("error"));
 		expect(stack.record.error).toMatch(/stale queued dispatch/);

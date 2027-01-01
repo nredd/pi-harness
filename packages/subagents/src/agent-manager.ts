@@ -31,7 +31,7 @@ import { getAgentConfig } from "./agent-types.ts";
 import { type BackgroundWake, createBackgroundWake } from "./background-wake.ts";
 import { shutdownChildSession } from "./child-shutdown.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
-import { livePi } from "./detached-results.ts";
+import { liveOverridePolicy, livePi } from "./detached-results.ts";
 import { emitDiagnostic } from "./diagnostics.ts";
 import { errorMessage } from "./error-message.ts";
 import { assignHandle, handleBase } from "./mention.ts";
@@ -798,7 +798,11 @@ export class AgentManager {
 
 	private readonly clock: Clock;
 	private readonly homeDir?: string;
-	readonly overrides: OverridePolicy;
+	private readonly activationPolicy: OverridePolicy;
+
+	get overrides(): OverridePolicy {
+		return (this.detached && liveOverridePolicy()) || this.activationPolicy;
+	}
 	constructor(
 		onComplete?: OnAgentComplete,
 		maxConcurrent = DEFAULT_MAX_CONCURRENT,
@@ -816,7 +820,7 @@ export class AgentManager {
 	) {
 		this.clock = clock;
 		this.homeDir = homeDir;
-		this.overrides = new OverridePolicy(requireOverrideApproval, clock, this.roster);
+		this.activationPolicy = new OverridePolicy(requireOverrideApproval, clock, this.roster);
 
 		this.onComplete = onComplete;
 		this.onStart = onStart;
