@@ -14,7 +14,6 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { dirname, join } from "node:path";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import { THINKING_LEVELS } from "./model-tiers.ts";
 import type { RunOwner, ScheduledSubagent, ScheduleStoreData } from "./types.ts";
 
 const LOCK_RETRY_MS = 50;
@@ -31,7 +30,7 @@ const jobSchema = Type.Object({
 	subagent_type: Type.String(),
 	prompt: Type.String(),
 	model: Type.Optional(Type.String()),
-	thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((level) => Type.Literal(level)))),
+	thinking: Type.Optional(Type.String()),
 	overrideFields: Type.Optional(Type.Array(Type.Union([Type.Literal("model"), Type.Literal("thinking")]))),
 	max_turns: Type.Optional(Type.Number()),
 	isolated: Type.Optional(Type.Boolean()),
@@ -53,6 +52,11 @@ const storeSchema = Type.Object({
 	version: Type.Optional(Type.Literal(1)),
 	jobs: Type.Optional(Type.Array(jobSchema)),
 });
+
+/** Reject a job that cannot round-trip through the schedule store. */
+export function validateJob(job: unknown): asserts job is ScheduledSubagent {
+	if (!Check(jobSchema, job)) throw new Error("Invalid scheduled job");
+}
 
 /** How long a run claim stays valid without renewal. */
 export const LEASE_MS = 120_000;
@@ -183,7 +187,13 @@ export class ScheduleStore {
 			// Unlike an initially corrupt JSON file, a valid JSON file with invalid rows must never be overwritten.
 			if (!Check(storeSchema, data))
 				throw Object.assign(new Error("Invalid schedule file"), { code: "INVALID_SCHEDULE" });
-			this.jobs = new Map((data.jobs ?? []).map((job) => [job.id, job]));
+			this.jobs = new Map(
+				(data.jobs ?? []).map((job) => {
+					// Legacy effort strings are accepted on disk and clamped by the host.
+					validateJob(job);
+					return [job.id, job];
+				}),
+			);
 		} catch (e) {
 			if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
 			this.jobs.clear();
@@ -204,7 +214,7 @@ export class ScheduleStore {
 	 * Acquire lock → reload → mutate → save → release. An unreadable file aborts before `fn`
 	 * and writes nothing; only a file that was corrupt from the start is rewritten.
 	 */
-	private withLock<T>(jobId: string, fn: () => T): T | undefined {
+	private withLock<T>(jobId: string, fn: () => T, write = true): T | undefined {
 		this.ensureDir();
 		acquireLock(this.lockPath);
 		try {
@@ -220,12 +230,32 @@ export class ScheduleStore {
 					return undefined;
 				}
 			}
-			const result = fn();
-			this.save();
-			return result;
+			if (!write) return fn();
+			const before = new Map(this.jobs);
+			try {
+				const result = fn();
+				for (const job of this.jobs.values()) validateJob(job);
+				this.save();
+				return result;
+			} catch (error) {
+				this.jobs = before;
+				throw error;
+			}
 		} finally {
 			releaseLock(this.lockPath);
 		}
+	}
+
+	/** Re-read a pending fire under the lock without writing or renewing its lease. */
+	currentClaim(id: string, claimId: string): ScheduledSubagent | undefined {
+		return this.withLock(
+			id,
+			() => {
+				const job = this.jobs.get(id);
+				return job?.enabled && job.runOwner?.claimId === claimId ? job : undefined;
+			},
+			false,
+		);
 	}
 
 	/** Read-only — returns a snapshot of the in-memory cache. */
@@ -247,6 +277,7 @@ export class ScheduleStore {
 
 	/** Throws when the file is unreadable, even with `onLoadError` set: a caller must not believe it was added. */
 	add(job: ScheduledSubagent): void {
+		validateJob(job);
 		const added = this.withLock(job.id, () => {
 			this.jobs.set(job.id, job);
 			return true;

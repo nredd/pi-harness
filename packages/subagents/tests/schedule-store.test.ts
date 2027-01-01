@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { isProcessRunning, resolveStorePath, ScheduleStore } from "../src/schedule-store.ts";
+import { isProcessRunning, resolveStorePath, ScheduleStore, validateJob } from "../src/schedule-store.ts";
 import type { ScheduledSubagent } from "../src/types.ts";
 
 function makeJob(overrides: Partial<ScheduledSubagent> = {}): ScheduledSubagent {
@@ -51,6 +51,45 @@ describe("ScheduleStore", () => {
 		// New instance on same file — verifies persistence
 		const fresh = new ScheduleStore(join(tmp, "s.json"));
 		expect(fresh.list()).toEqual([job]);
+	});
+
+	it("round-trips an unsupported legacy thinking string without blocking another job", () => {
+		const file = join(tmp, "s.json");
+		const store = new ScheduleStore(file);
+		const good = makeJob();
+		store.add(good);
+		const legacy = makeJob({ thinking: "unsupported" as ScheduledSubagent["thinking"] });
+		validateJob(legacy);
+		store.add(legacy);
+		const fresh = new ScheduleStore(file);
+		expect(fresh.get(legacy.id)?.thinking).toBe("unsupported");
+		expect(fresh.claim(good.id, { pid: process.pid, leaseUntil: 1 }, 0, { at: 0, schedule: "5m" })?.job.id).toBe(
+			good.id,
+		);
+	});
+
+	it("rejects invalid additions and updates without changing the cache or file", () => {
+		const file = join(tmp, "s.json");
+		const store = new ScheduleStore(file);
+		const good = makeJob();
+		store.add(good);
+		const raw = readFileSync(file, "utf8");
+		const invalid = { ...makeJob(), model: 123 };
+		expect(() => validateJob(invalid)).toThrow(/Invalid scheduled job/);
+		expect(() => store.add(invalid as unknown as ScheduledSubagent)).toThrow(/Invalid scheduled job/);
+		expect(() => store.update(good.id, { model: 123 as unknown as string })).toThrow(/Invalid scheduled job/);
+		expect(store.list()).toEqual([good]);
+		expect(readFileSync(file, "utf8")).toBe(raw);
+		expect(
+			store.claim(good.id, { pid: process.pid, leaseUntil: 1, claimId: "claim" }, 0, { at: 0, schedule: "5m" })?.job.id,
+		).toBe(good.id);
+		const claimed = store.get(good.id);
+		const claimedFile = readFileSync(file, "utf8");
+		expect(() => store.commitClaim(good.id, "claim", "5m", { model: 123 as unknown as string })).toThrow(
+			/Invalid scheduled job/,
+		);
+		expect(store.get(good.id)).toEqual(claimed);
+		expect(readFileSync(file, "utf8")).toBe(claimedFile);
 	});
 
 	it("update returns merged record and persists the patch", () => {
@@ -165,7 +204,7 @@ describe("ScheduleStore", () => {
 		["subagent_type", 1],
 		["prompt", 1],
 		["model", 123],
-		["thinking", "bad"],
+		["thinking", 123],
 		["overrideFields", ["bad"]],
 		["max_turns", "bad"],
 		["isolated", "bad"],

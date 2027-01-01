@@ -45,7 +45,14 @@ import {
 	parkPlan,
 	type QuotaBlock,
 } from "./quota-admission.ts";
-import { type FireSlot, foreignOwnerLive, LEASE_MS, LEASE_RENEW_MS, type ScheduleStore } from "./schedule-store.ts";
+import {
+	type FireSlot,
+	foreignOwnerLive,
+	LEASE_MS,
+	LEASE_RENEW_MS,
+	type ScheduleStore,
+	validateJob,
+} from "./schedule-store.ts";
 import type { IsolationMode, ScheduledSubagent, SubagentType, ThinkingLevel } from "./types.ts";
 
 /** Event emitted on `pi.events` for cross-extension consumers. */
@@ -369,6 +376,7 @@ export class SubagentScheduler {
 		}
 		// Validate before reaping: a rejected add must not delete anything.
 		const job = this.buildJob(input);
+		validateJob(job);
 		const fields = job.overrideFields;
 		const { overrides } = this.requireManager();
 		if (fields.length > 0 && overrides.enabled) {
@@ -971,7 +979,22 @@ export class SubagentScheduler {
 							prompt: job.prompt,
 							selection,
 						},
-						probe,
+						(recheck) =>
+							probe(() => {
+								recheck();
+								// A previous probe can outlive an edit or cancellation in another process.
+								const latest = store.currentClaim(id, claimId);
+								if (!latest || held.call !== approvedCall(latest))
+									throw session.manager.overrides.refuse(
+										held.claim.request,
+										"scheduled job changed during quota admission",
+										{
+											caller: "root",
+											type: job.subagent_type,
+											selection,
+										},
+									);
+							}),
 					)
 					.then(({ result, next }) => {
 						// Updates replace the map entry, so this cannot restore an edited or cancelled job.

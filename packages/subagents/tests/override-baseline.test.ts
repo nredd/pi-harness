@@ -5,6 +5,7 @@ import { setAgentModels } from "../src/model-resolver.ts";
 import { admitModelSelection, type ModelSelection, selectModel } from "../src/model-selection.ts";
 import { setModelTiers, setRouterTiers } from "../src/model-tiers.ts";
 import { createNestedSubagentTools } from "../src/nested-tools.ts";
+import { resolveStorePath, ScheduleStore } from "../src/schedule-store.ts";
 import { bootLaunchStack, expectHeld, heldTool, warmLaunchStack } from "./fixtures/launch-stack.ts";
 import { OWNED_TRANSCRIPT } from "./fixtures/writer-claim.ts";
 
@@ -316,6 +317,24 @@ it.each(["session", "route"])("refuses to park a claim whose %s changes during q
 	const answer = await rootLaunch(stack, { thinking: "low", run_in_background: true });
 	expect(answer).toEqual({ isError: true, text: expect.stringMatching(/override refused/) });
 	expect(stack.scheduler.list()).toEqual([]);
+});
+
+it.each(["edit", "disable", "unchanged"])("rechecks a scheduled tier between probes: %s", async (change) => {
+	const { stack, blocked, admitted } = await overriddenParent("test/session");
+	blocked.add("test/x");
+	const answer = await rootLaunch(stack, { model: "@pair", schedule: "+1s", run_in_background: true });
+	expect(answer.text).toContain("Scheduled");
+	const job = stack.scheduler.list()[0]!;
+	const store = new ScheduleStore(resolveStorePath(stack.context.cwd, stack.context.sessionManager.getSessionId()));
+	const stop = stack.pi.events.on("router:rpc:admit", () => {
+		if (change === "edit") store.update(job.id, { prompt: "changed" });
+		if (change === "disable") store.update(job.id, { enabled: false });
+	});
+	onTestFinished(stop);
+	stack.clock.advance(1000);
+	await new Promise((resolve) => setImmediate(resolve));
+	expect(admitted).toEqual(change === "unchanged" ? ["test/x", "test/y"] : ["test/x"]);
+	expect((await import("../src/agent-runner.ts")).runAgent).toHaveBeenCalledTimes(change === "unchanged" ? 2 : 1);
 });
 
 it("continues a parked background override only after its own quota clears", async () => {
