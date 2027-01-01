@@ -101,7 +101,7 @@ import {
 	type TranscriptClaim,
 	verifySessionWatermark,
 } from "./transcript-claim.ts";
-import type { SubagentType, ThinkingLevel } from "./types.ts";
+import type { EffectiveThinkingLevel, SubagentType, ThinkingLevel } from "./types.ts";
 import type { LifetimeUsage } from "./usage.ts";
 
 /**
@@ -615,7 +615,7 @@ export interface RunOptions {
 	/** Tool names the child must have available; refuses before prompting if any is missing. */
 	requiredTools?: string[];
 	inheritContext?: boolean;
-	thinkingLevel?: ThinkingLevel;
+	thinkingLevel?: EffectiveThinkingLevel;
 	/**
 	 * Reopen this pi session file rather than starting an empty conversation.
 	 * `createAgentSession` seeds itself from whatever its SessionManager holds,

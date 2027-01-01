@@ -1,7 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { AgentRoster, AUDIT_LIMIT } from "../src/agent-roster.ts";
 import { type ModelSelection, selectModel } from "../src/model-selection.ts";
 import { OverridePolicy } from "../src/override-policy.ts";
@@ -151,7 +151,7 @@ it("classifies selection failures without retaining diagnostics and ignores unse
 	const roster = new AgentRoster(() => []);
 	const policy = new OverridePolicy(true, undefined, roster);
 	policy.bind(root());
-	const target = { caller: "root", type: "worker", source: "definition" as const };
+	const target = { caller: "root", type: "worker", definitionModel: "@secret" };
 	policy.selectionFailed({}, target, "private diagnostic");
 	expect(roster.audit("session")).toEqual([]);
 	for (const [error, reason] of [
@@ -317,7 +317,16 @@ it("spends the grant before the router runs, including on failure or a rebind", 
 	expect(() => policy.defer(last, call[0].prompt, request)).toThrow(/stale/);
 });
 
-it("keeps the route and requested fields next to the choices after a long assignment", async () => {
+it.each([
+	[80, 24],
+	[36, 18],
+])("pages the full assignment at %ix%i", async (columns, rows) => {
+	const stdout = process.stdout;
+	const previous = { columns: stdout.columns, rows: stdout.rows };
+	onTestFinished(() => {
+		Object.assign(stdout, previous);
+	});
+	Object.assign(stdout, { columns, rows });
 	const policy = new OverridePolicy(true);
 	const prompt = "x".repeat(8000);
 	const pages: string[] = [];
@@ -325,7 +334,8 @@ it("keeps the route and requested fields next to the choices after a long assign
 	policy.bind(
 		root(async (title, options) => {
 			expect(options[0]).toBe("Deny");
-			expect(title.split("\n").length).toBeLessThanOrEqual(9);
+			expect(title.split("\n").length).toBeLessThanOrEqual(rows - 13);
+			for (const line of title.split("\n")) expect(line.length).toBeLessThanOrEqual(columns - 2);
 			if (back && options.includes("Previous page")) {
 				back = false;
 				pages.pop();
@@ -337,7 +347,26 @@ it("keeps the route and requested fields next to the choices after a long assign
 	);
 	expect(await policy.approve({ ...call[0], prompt }, request)).toBeDefined();
 	expect(pages.join("")).toContain(prompt);
-	for (const field of ["route", "caller", "target", "model", "thinking"]) expect(pages.at(-1)).toContain(`"${field}":`);
+	for (const field of ["route", "caller", "target", "model", "thinking"])
+		expect(pages.join("")).toContain(`"${field}":`);
+});
+
+it("refuses a clipped terminal or a resize during confirmation", async () => {
+	const stdout = process.stdout;
+	const previous = { columns: stdout.columns, rows: stdout.rows };
+	onTestFinished(() => {
+		Object.assign(stdout, previous);
+	});
+	const policy = new OverridePolicy(true);
+	const select = vi.fn(async () => {
+		stdout.rows = 12;
+		return "Approve once";
+	});
+	policy.bind(root(select));
+	Object.assign(stdout, { columns: 80, rows: 24 });
+	await expect(policy.approve(...call)).rejects.toThrow(/denied/);
+	await expect(policy.approve(...call)).rejects.toThrow(/denied/);
+	expect(select).toHaveBeenCalledOnce();
 });
 
 it("cannot approve a hidden page or advance after cancellation", async () => {

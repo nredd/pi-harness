@@ -5,7 +5,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { AgentRoster } from "./agent-roster.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
-import { type ModelSelection, type ModelSource, selectionInputs, selectModel } from "./model-selection.ts";
+import { type ModelSelection, type ModelSource, modelInputs, selectionInputs, selectModel } from "./model-selection.ts";
 import { THINKING_LEVELS } from "./model-tiers.ts";
 import type { AgentRecord } from "./types.ts";
 
@@ -117,12 +117,13 @@ interface Dispatch extends Assignment {
 	signal?: AbortSignal;
 }
 
-// Pi's fullscreen selector does not scroll its title. Leave room for the
-// choices and controls in an 80x24 terminal. Only the final page can grant.
+// Pi's selector doesn't scroll its title. Reserve space for its borders, controls and choices.
 async function askOwner(root: ExtensionContext, title: string, signal: AbortSignal) {
-	const lines = root.mode === "tui" ? wrapTextWithAnsi(title, 72) : [title];
-	const rows = 8;
-	if (lines.length <= rows) return root.ui.select(title, ["Deny", "Approve once"], { signal });
+	if (root.mode !== "tui") return root.ui.select(title, ["Deny", "Approve once"], { signal });
+	const { columns = 80, rows: height = 24 } = process.stdout;
+	if (columns < 32 || height < 16) return undefined;
+	const lines = wrapTextWithAnsi(title, columns - 4);
+	const rows = height - 14;
 	// Fill from the end so the route and requested fields stay together.
 	const pages = Math.ceil(lines.length / rows);
 	let page = 1;
@@ -131,7 +132,9 @@ async function askOwner(root: ExtensionContext, title: string, signal: AbortSign
 		const body = lines.slice(Math.max(0, end - rows), end).join("\n");
 		const choices = ["Deny", page === pages ? "Approve once" : "Next page"];
 		if (page > 1) choices.push("Previous page");
-		const answer = await root.ui.select(`Agent override (${page}/${pages})\n${body}`, choices, { signal });
+		const heading = pages === 1 ? title : `Agent override (${page}/${pages})\n${body}`;
+		const answer = await root.ui.select(heading, choices, { signal });
+		if (process.stdout.columns < columns || process.stdout.rows < height) return undefined;
 		if (answer === "Next page" && page < pages) page++;
 		else if (answer === "Previous page" && page > 1) page--;
 		else return page === pages ? answer : undefined;
@@ -223,7 +226,11 @@ export class OverridePolicy {
 	}
 
 	/** Record a failed launch selection without retaining its untrusted diagnostic. */
-	selectionFailed(request: OverrideRequest, target: DecisionTarget, error: string): void {
+	selectionFailed(
+		request: OverrideRequest,
+		target: Pick<DecisionTarget, "caller" | "type"> & { definitionModel?: string },
+		error: string,
+	): void {
 		if (!overrideFields(request).length) return;
 		const reason = error.startsWith("Model not in scope:")
 			? "model not in scope"
@@ -234,7 +241,8 @@ export class OverridePolicy {
 					: error === "registry unavailable"
 						? "registry unavailable"
 						: "selection error";
-		this.record(request, "selection failed", target, undefined, undefined, reason);
+		const source = modelInputs(target.type, target.definitionModel, request.model)[0]!.source;
+		this.record(request, "selection failed", { ...target, source }, undefined, undefined, reason);
 	}
 
 	/** Record fixed refusal reasons only, never an assignment, arbitrary exception or credential. */

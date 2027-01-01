@@ -58,7 +58,7 @@ describe("ScheduleStore", () => {
 		const store = new ScheduleStore(file);
 		const good = makeJob();
 		store.add(good);
-		const legacy = makeJob({ thinking: "unsupported" as ScheduledSubagent["thinking"] });
+		const legacy = makeJob({ thinking: "unsupported" });
 		validateJob(legacy);
 		store.add(legacy);
 		const fresh = new ScheduleStore(file);

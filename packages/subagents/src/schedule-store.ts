@@ -54,7 +54,7 @@ const storeSchema = Type.Object({
 });
 
 /** Reject a job that cannot round-trip through the schedule store. */
-export function validateJob(job: unknown): asserts job is ScheduledSubagent {
+export function validateJob(job: unknown): void {
 	if (!Check(jobSchema, job)) throw new Error("Invalid scheduled job");
 }
 
@@ -187,13 +187,7 @@ export class ScheduleStore {
 			// Unlike an initially corrupt JSON file, a valid JSON file with invalid rows must never be overwritten.
 			if (!Check(storeSchema, data))
 				throw Object.assign(new Error("Invalid schedule file"), { code: "INVALID_SCHEDULE" });
-			this.jobs = new Map(
-				(data.jobs ?? []).map((job) => {
-					// Legacy effort strings are accepted on disk and clamped by the host.
-					validateJob(job);
-					return [job.id, job];
-				}),
-			);
+			this.jobs = new Map((data.jobs ?? []).map((job) => [job.id, job]));
 		} catch (e) {
 			if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
 			this.jobs.clear();

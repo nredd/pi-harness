@@ -178,7 +178,6 @@ import {
 	definitionInputs,
 	describeSelection,
 	modelIdentityNote,
-	modelInputs,
 	modelSelectionNote,
 	modelShadowNote,
 	proposeModelTiers,
@@ -1927,23 +1926,11 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		// fires once per activation, but a double-bind must not leak listeners.
 		if (!rpcHandle) {
 			rpcHandle = registerRpcHandlers({
-				homeDir: options.homeDir,
-				selectionFailed: (request, type, error) =>
-					manager.overrides.selectionFailed(
-						request,
-						{
-							caller: `rpc/anonymous/${nanoid()}`,
-							type: typeof type === "string" ? type : "unknown",
-							source: "param",
-						},
-						error,
-					),
 				events: pi.events,
 				pi,
 				getCtx: () => currentCtx,
 				manager: {
 					spawn: launchTopLevel,
-					awaitStartup: (id) => manager.awaitStartup(id),
 					resolve: (id) => resolveSessionRef(id, "none"),
 					hasRecord: (id) => manager.getRecord(id) !== undefined,
 					// Unguarded on purpose: the stop handler runs the ownership check itself
@@ -3256,15 +3243,8 @@ Terse command-style prompts produce shallow, generic work.
 						cwd: ctx.cwd,
 					});
 			if (typeof selection === "string") {
-				manager.overrides.selectionFailed(
-					params,
-					{
-						caller: "root",
-						type: subagentType,
-						source: modelInputs(subagentType, customConfig?.model, params.model)[0]!.source,
-					},
-					selection,
-				);
+				const target = { caller: "root", type: subagentType, definitionModel: customConfig?.model };
+				manager.overrides.selectionFailed(params, target, selection);
 				return { ...textResult(selection), isError: true };
 			}
 			let overrideClaim: OverrideClaim | undefined;

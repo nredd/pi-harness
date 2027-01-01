@@ -134,6 +134,20 @@ describe("awaitable top-level launch", () => {
 		expect(spawned(manager).requiredTools).toEqual(["read"]);
 	});
 
+	it("rejects a start that fails after the spawn", async () => {
+		const { manager, launchTopLevel } = setup();
+		manager.awaitStartup.mockRejectedValue(new Error('Cannot run with isolation: "worktree"'));
+		await expect(launchTopLevel(pi, ctx, "general-purpose", "x", {})).rejects.toThrow(/isolation: "worktree"/);
+	});
+
+	it("selects a route without asking when the policy is off", async () => {
+		const { manager, launchTopLevel } = setup(false);
+		await launchTopLevel(pi, ctx, "general-purpose", "x", { thinkingLevel: "max", isolated: 0 });
+		expect(manager.overrides.approve).not.toHaveBeenCalled();
+		expect(spawned(manager)).toMatchObject({ isolated: false, modelSelection: { model } });
+		expect(spawned(manager)).not.toHaveProperty("overrideClaim");
+	});
+
 	it.each([
 		["a refusal", { thinkingLevel: "max" }, /denied/],
 		["an unresolved model", { model: "nope/missing" }, /not found/i],
@@ -149,7 +163,7 @@ describe("awaitable top-level launch", () => {
 		if (_name === "an unresolved model") {
 			expect(manager.overrides.selectionFailed).toHaveBeenCalledWith(
 				{ model: "nope/missing" },
-				{ caller: expect.stringMatching(/^rpc\/anonymous\//), type: "general-purpose", source: "param" },
+				{ caller: expect.stringMatching(/^rpc\/anonymous\//), type: "general-purpose", definitionModel: undefined },
 				expect.stringContaining("Model not found"),
 			);
 		}
@@ -172,7 +186,6 @@ describe("awaitable top-level launch", () => {
 			getCtx: () => ctx,
 			manager: {
 				spawn: launchTopLevel,
-				awaitStartup: manager.awaitStartup,
 				resolve: vi.fn(),
 				abort: vi.fn(),
 				steer: vi.fn(),

@@ -242,7 +242,7 @@ describe("evicted reopen", () => {
 		expect(stack.manager.getRecord(next)?.overrideRequest).toBeUndefined();
 		const rows = stack.pi.appendEntry.mock.calls
 			.map((call: unknown[]) => call[1])
-			.filter((row: any) => row.id === next);
+			.filter((row: unknown) => row !== null && typeof row === "object" && "id" in row && row.id === next);
 		expect(rows.length).toBeGreaterThan(0);
 		for (const row of rows) expect(row).not.toHaveProperty("overrideRequest");
 		gate.release();

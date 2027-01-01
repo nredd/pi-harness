@@ -362,7 +362,7 @@ describe("scheduled override approval", () => {
 		expect(errors()).toEqual([expect.stringContaining("absent/missing")]);
 		expect(selectionFailed).toHaveBeenCalledExactlyOnceWith(
 			{ model: "absent/missing", thinking: undefined },
-			{ caller: "root", type: "general-purpose", source: "param" },
+			{ caller: "root", type: "general-purpose", definitionModel: undefined },
 			errors()[0],
 		);
 		expect(notify).not.toHaveBeenCalled();
@@ -463,12 +463,18 @@ describe("scheduled override approval", () => {
 		});
 	});
 
-	it("keeps the stored values and behaviour when approval is off, and refuses them once it is on", async () => {
+	it.each([
+		["max", "max"],
+		["off", "off"],
+		["legacy", "off"],
+	])("keeps stored effort %s when approval is off, and refuses it once on", async (thinking, expected) => {
 		const off = setup(false);
 		const { id } = off.scheduler.addJob(job({ ...explicit, schedule: "5m" }));
+		off.scheduler.updateJob(id, { thinking });
+		expect(off.stored(id).thinking).toBe(thinking);
 		await off.clock.advance(300_000);
 		expect(off.spawn.mock.calls[0]?.[4]).toMatchObject({
-			thinkingLevel: "max",
+			thinkingLevel: expected,
 			modelSelection: { source: "param" },
 		});
 		await new Promise((resolve) => setImmediate(resolve));

@@ -30,10 +30,10 @@ import {
 	admitModelSelection,
 	definitionInputs,
 	type ModelSelection,
-	modelInputs,
 	selectionInputs,
 	selectModel,
 } from "./model-selection.ts";
+import { THINKING_LEVELS } from "./model-tiers.ts";
 import { type OverrideClaim, type OverrideRequest, overrideFields } from "./override-policy.ts";
 import {
 	type AdmissionOptions,
@@ -518,6 +518,12 @@ export class SubagentScheduler {
 			} else if (job.scheduleType === "once") {
 				const target = new Date(job.schedule).getTime();
 				const fire = (revalidate?: Revalidation): void => {
+					// Only an approved UTC assignment must recheck wall time after an elapsed wait.
+					const remaining = target - this.clock.now();
+					if (remaining > 0 && !job.quotaParked && this.claims.has(job.id)) {
+						this.intervals.set(job.id, this.armRelative(remaining, fire));
+						return;
+					}
 					const claimed = this.executeJob(job.id, { at: target, schedule: job.schedule }, revalidate);
 					// Auto-disable one-shots after they fire (mirrors pi-cron-schedule). Only the claimant may
 					// disable it, and a fire still waiting on admission is disabled when it concludes instead:
@@ -800,15 +806,8 @@ export class SubagentScheduler {
 			cwd: ctx.cwd,
 		});
 		if (typeof selection === "string") {
-			this.requireManager().overrides.selectionFailed(
-				inputs,
-				{
-					caller: "root",
-					type: dispatch.type,
-					source: modelInputs(dispatch.type, config?.model, inputs.model)[0]!.source,
-				},
-				selection,
-			);
+			const target = { caller: "root", type: dispatch.type, definitionModel: config?.model };
+			this.requireManager().overrides.selectionFailed(inputs, target, selection);
 			throw new Error(selection);
 		}
 		if (inputs.claim)
@@ -827,11 +826,7 @@ export class SubagentScheduler {
 	 * to configuration. Throws when an explicit field, or one of unknown source, has no
 	 * approval for exactly this call; clearing fields on an approved job changes the call.
 	 */
-	private launchInputs(job: ScheduledSubagent): {
-		model?: string;
-		thinking?: ThinkingLevel;
-		claim?: OverrideClaim;
-	} {
+	private launchInputs(job: ScheduledSubagent): OverrideRequest & { claim?: OverrideClaim } {
 		const { overrides } = this.requireManager();
 		if (!overrides.enabled) return { model: job.model, thinking: job.thinking };
 		const fields = job.overrideFields ?? overrideFields(job);
@@ -844,11 +839,7 @@ export class SubagentScheduler {
 				{ caller: "root", type: job.subagent_type },
 			);
 		}
-		return {
-			...requestOf(job, fields),
-			thinking: fields.includes("thinking") ? job.thinking : undefined,
-			claim: held.claim,
-		};
+		return { ...requestOf(job, fields), claim: held.claim };
 	}
 
 	/** Hand a resolved fire to admission or straight to spawn. */
@@ -1100,11 +1091,10 @@ export class SubagentScheduler {
 			const inputs = this.launchInputs(job);
 			const { claim } = inputs;
 			// Keep effort and route from the same fire-time snapshot, even across an admission wait.
-			const thinking =
-				inputs.thinking ??
-				(manager.overrides.enabled
-					? (selectionInputs(selection)?.definitionThinking as ThinkingLevel | undefined)
-					: undefined);
+			const raw =
+				inputs.thinking ?? (manager.overrides.enabled ? selectionInputs(selection)?.definitionThinking : undefined);
+			// Pi clamps unknown legacy values to its lowest supported level.
+			const thinking = raw === undefined ? undefined : (THINKING_LEVELS.find((level) => level === raw) ?? "off");
 			this.claims.delete(id);
 			agentId = manager.spawn(pi, ctx, dispatch.type, job.prompt, {
 				description: job.description,

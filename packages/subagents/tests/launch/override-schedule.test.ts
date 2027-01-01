@@ -63,14 +63,18 @@ describe("scheduled override at the launch seam", () => {
 		}
 	});
 
-	it("starts an approved level even after the scheduling call is aborted", async () => {
+	it("waits for the approved UTC time even after cancellation and clock rollback", async () => {
 		const stack = await protectedStack();
 		const call = new AbortController();
 		const gate = stack.holdAt(heldTool);
 		const result = await stack.schedule({ thinking: "max" }, call.signal);
 		expect(result.content[0].text).toContain("Scheduled");
 		call.abort();
+		stack.clock.rollBackWall(500);
 		stack.clock.advance(1000);
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(stack.launched()).toEqual([]);
+		stack.clock.advance(500);
 		await expectHeld(gate);
 		expect(stack.launched()).toEqual(["max"]);
 		expect(stack.select).toHaveBeenCalledOnce();
