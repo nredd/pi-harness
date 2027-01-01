@@ -51,7 +51,6 @@ import {
 	type ModelSelection,
 	modelSelectionNote,
 	needsModelAdmission,
-	selectionInputs,
 	selectModel,
 } from "./model-selection.ts";
 import { type TierDisclosure, tierDisclosure } from "./model-tiers.ts";
@@ -969,38 +968,15 @@ export class AgentManager {
 		if (typeof selection === "string") throw new Error(selection);
 		if (!options.modelSelection) notifyScopeWarning(ctx, selection.scopeWarning, this.warnedScopeMessages);
 		const claim = options.overrideClaim;
-		const inputs = selectionInputs(selection);
-		if (this.overrides.enabled) {
-			if (!inputs || inputs.agentType !== type || (!claim && selection.source === "param")) {
-				throw this.overrides.refuse({ model: selection.requested ?? "unknown" }, "unverified selection", {
-					caller: options.parentAgentId ?? "root",
-					type,
-					selection,
-				});
-			}
-			if (
-				claim?.request.thinking === undefined &&
-				options.thinkingLevel != null &&
-				options.thinkingLevel !== inputs.definitionThinking
-			) {
-				throw this.overrides.refuse({ thinking: options.thinkingLevel }, "unverified effort", {
-					caller: options.parentAgentId ?? "root",
-					type,
-					selection,
-				});
-			}
-		}
-		// A reopen confirms before spawning and passes its own recheck instead of a claim.
-		const recheckOverride = claim
-			? this.overrides.consume(claim, {
-					type,
-					prompt,
-					selection,
-					thinking: options.thinkingLevel,
-					parent: options.parentAgentId,
-				})
-			: options.recheckOverride;
-		const baseline = claim?.request.model ? selectModel({ ...inputs!, paramModel: undefined }) : undefined;
+		const { baseline, recheck } = this.overrides.prepareSpawn(claim, {
+			type,
+			prompt,
+			selection,
+			thinking: options.thinkingLevel,
+			parent: options.parentAgentId,
+		});
+		// Reopens have already spent their confirmation.
+		const recheckOverride = recheck ?? options.recheckOverride;
 		options = { ...options, model: selection.model, modelSelection: selection, recheckOverride };
 		pi = this.survivingPi(pi);
 

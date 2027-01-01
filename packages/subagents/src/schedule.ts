@@ -26,7 +26,13 @@ import { getAgentConfig, resolveSpawnType } from "./agent-types.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
 import { resolveTurnCap } from "./invocation-config.ts";
 import { notifyScopeWarning } from "./model-scope.ts";
-import { admitModelSelection, definitionInputs, type ModelSelection, selectModel } from "./model-selection.ts";
+import {
+	admitModelSelection,
+	definitionInputs,
+	type ModelSelection,
+	selectionInputs,
+	selectModel,
+} from "./model-selection.ts";
 import { type OverrideClaim, type OverrideRequest, overrideFields } from "./override-policy.ts";
 import {
 	type AdmissionOptions,
@@ -925,11 +931,30 @@ export class SubagentScheduler {
 			},
 			{ once: true },
 		);
-		const admission = !asks
-			? Promise.resolve(undefined)
-			: selection.tierBinding
-				? admitModelSelection(selection, ctx.modelRegistry, pi.events, options)
-				: checkAdmission(pi.events, modelRef(admissionModel), options);
+		const probe = () =>
+			!asks
+				? Promise.resolve(undefined)
+				: selection.tierBinding
+					? admitModelSelection(selection, ctx.modelRegistry, pi.events, options)
+					: checkAdmission(pi.events, modelRef(admissionModel), options);
+		const held = this.claims.get(id);
+		const admission = held
+			? session.manager.overrides
+					.admit(
+						held.claim,
+						{
+							type: selectionInputs(selection)!.agentType,
+							prompt: job.prompt,
+							selection,
+						},
+						probe,
+					)
+					.then(({ result, next }) => {
+						// Updates replace the map entry, so this cannot restore an edited or cancelled job.
+						held.claim = next;
+						return result;
+					})
+			: probe();
 		const settle = (): void => {
 			if (this.pendingRuns.get(id)?.token === controller) this.pendingRuns.delete(id);
 		};

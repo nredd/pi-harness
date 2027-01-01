@@ -224,7 +224,7 @@ import {
 } from "./package-resources.ts";
 import { answerPlanGateQueries, PLAN_PARK_REFUSAL, PLAN_SCHEDULE_REFUSAL, planningNow } from "./plan-mode-children.ts";
 import { getBudgetPolicy, setBudgetPolicy } from "./process-budget.ts";
-import { checkAdmission, describeBlock, modelRef, parkPlan } from "./quota-admission.ts";
+import { checkAdmission, describeBlock, modelRef, parkPlan, type QuotaBlock } from "./quota-admission.ts";
 import { normalizeRequiredTools, validateResumeTools, validateStaticChildTools } from "./required-tools.ts";
 import { rowlessMarker, savedAgentNote } from "./saved-agent-record.ts";
 import { canonicalChildPath, canonicalPaths, checkSavedChild, sameSavedChild } from "./saved-child-session.ts";
@@ -3250,10 +3250,24 @@ Terse command-style prompts produce shallow, generic work.
 				}
 			}
 
-			const tierBlock =
-				selection?.tierBinding && !params.schedule
-					? await admitModelSelection(selection, ctx.modelRegistry, pi.events)
-					: undefined;
+			const admit = async (probe: () => Promise<QuotaBlock | undefined>) => {
+				if (!overrideClaim) return probe();
+				const { result, next } = await manager.overrides.admit(
+					overrideClaim,
+					{ type: subagentType, prompt: params.prompt, selection: selection! },
+					probe,
+				);
+				overrideClaim = next;
+				return result;
+			};
+			let tierBlock: QuotaBlock | undefined;
+			if (selection?.tierBinding && !params.schedule) {
+				try {
+					tierBlock = await admit(() => admitModelSelection(selection, ctx.modelRegistry, pi.events));
+				} catch (err) {
+					return errorResult(errorMessage(err));
+				}
+			}
 			const model = selection?.model;
 			const modelFallback = selection?.fallback;
 
@@ -3724,7 +3738,7 @@ Terse command-style prompts produce shallow, generic work.
 			const quotaBlock = selection?.tierBinding
 				? tierBlock
 				: dispatchModel
-					? await checkAdmission(pi.events, modelRef(dispatchModel), { clock })
+					? await admit(() => checkAdmission(pi.events, modelRef(dispatchModel), { clock }))
 					: undefined;
 			if (quotaBlock) {
 				// A parked job is a scheduled job, which has no `cwd` to carry.
@@ -5314,7 +5328,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 	}
 
 	/** Explicit inspection output only: headless hosts have no notification UI. */
-	function presentRoster(
+	function presentInspection(
 		ctx: ExtensionCommandContext,
 		content: string,
 		level: "info" | "error",
@@ -5389,7 +5403,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 		handler: async (args, ctx) => {
 			const action = args.trim();
 			if (action === "overrides") {
-				presentRoster(
+				presentInspection(
 					ctx,
 					manager.overrides.decisions().join("\n") || "No override decisions.",
 					"info",
@@ -5405,9 +5419,9 @@ Write the file using the write tool. Only write the file, nothing else.`;
 				try {
 					const root = ctx.sessionManager?.getSessionId?.() ?? "";
 					const data = args.trim() === "roster" ? manager.roster.parent(root) : manager.roster.auditView(root);
-					presentRoster(ctx, rosterJson(data), "info");
+					presentInspection(ctx, rosterJson(data), "info");
 				} catch (error) {
-					presentRoster(ctx, String(error), "error");
+					presentInspection(ctx, String(error), "error");
 				}
 				return;
 			}

@@ -67,6 +67,37 @@ it("treats a design critic like any other call, binds the route and never logs a
 	expect(() => policy.validate(second, call[0])).toThrow(/stale/);
 });
 
+it("logs only requested and known override fields", async () => {
+	const policy = new OverridePolicy(true);
+	policy.bind(root());
+	await policy.approve(call[0], { thinking: "off" });
+	expect(JSON.parse(policy.decisions().at(-1)!)).toEqual({
+		caller: "root",
+		target: "review-coherence",
+		source: selected.source,
+		thinking: "off",
+		effective: "test/explicit",
+		outcome: "approved once",
+	});
+	await policy.approve(call[0], { model: request.model });
+	expect(JSON.parse(policy.decisions().at(-1)!)).toEqual({
+		caller: "root",
+		target: "review-coherence",
+		source: selected.source,
+		model: "test/explicit",
+		effective: "test/explicit",
+		outcome: "approved once",
+	});
+	policy.started({ type: call[0].type, overrideRequest: request, modelSelection: undefined }, undefined, "low");
+	expect(JSON.parse(policy.decisions().at(-1)!)).toMatchObject({
+		model: "test/explicit",
+		thinking: "off",
+		effective: "session default",
+		effectiveThinking: "low",
+		outcome: "started",
+	});
+});
+
 it("rejects changed effort, changed caller, cancellation and activation switch", async () => {
 	const policy = new OverridePolicy(true);
 	policy.bind(root());
@@ -140,6 +171,25 @@ it("serializes owner decisions without blocking default routes", async () => {
 	const held = policy.defer(claim, "assignment B", request);
 	policy.consume(held, { type: "worker", prompt: "assignment B", selection: selected, thinking: "off" });
 	expect(() => policy.defer(claim, "assignment B", request)).toThrow(/spent/);
+});
+
+it("spends the grant before the router runs, including on failure or a rebind", async () => {
+	const ctx = root();
+	const policy = new OverridePolicy(true);
+	policy.bind(ctx);
+	const claim = (await policy.approve(...call))!;
+	await expect(
+		policy.admit(claim, call[0], async () => {
+			expect(() => policy.validate(claim, call[0])).toThrow(/spent/);
+			throw new Error("router failed");
+		}),
+	).rejects.toThrow("router failed");
+	expect(() => policy.defer(claim, call[0].prompt, request)).toThrow(/spent/);
+	const retry = (await policy.approve(...call))!;
+	await expect(policy.admit(retry, call[0], async () => policy.bind(ctx))).rejects.toThrow(/stale/);
+	const last = (await policy.approve(...call))!;
+	ctx.sessionManager.getSessionId = () => "switched";
+	expect(() => policy.defer(last, call[0].prompt, request)).toThrow(/stale/);
 });
 
 it("keeps the route and requested fields next to the choices after a long assignment", async () => {

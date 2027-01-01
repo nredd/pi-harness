@@ -47,12 +47,10 @@ interface DecisionTarget {
 	selection?: ModelSelection;
 }
 
-interface Dispatch {
+interface Dispatch extends Assignment {
 	root: ExtensionContext;
 	session: string;
 	caller: string;
-	type: string;
-	prompt: string;
 	route: string;
 	signal?: AbortSignal;
 }
@@ -113,10 +111,10 @@ export class OverridePolicy {
 				caller: safeRef(caller),
 				target: safeRef(type),
 				source: selection?.source,
-				model: safeRef(request.model),
-				thinking: safeRef(request.thinking),
+				model: request.model && safeRef(request.model),
+				thinking: request.thinking && safeRef(request.thinking),
 				effective: safeRef(selected && `${selected.provider}/${selected.id}`),
-				effectiveThinking: safeRef(thinking),
+				effectiveThinking: thinking && safeRef(thinking),
 				outcome,
 			}),
 		);
@@ -137,12 +135,12 @@ export class OverridePolicy {
 		const dispatch = this.claims.get(claim);
 		if (
 			!dispatch ||
-			dispatch.signal?.aborted ||
 			dispatch.prompt !== prompt ||
 			request.model !== claim.request.model ||
 			request.thinking !== claim.request.thinking
 		)
 			throw this.refuse(request, "missing, changed or spent confirmation", { caller: "schedule", type: "unknown" });
+		this.validate(claim, dispatch);
 		this.claims.delete(claim);
 		delete dispatch.signal;
 		const held = Object.freeze({ request: claim.request });
@@ -173,6 +171,7 @@ export class OverridePolicy {
 			caller,
 			type,
 			prompt,
+			selection,
 			route: route(selection),
 			signal,
 		};
@@ -200,7 +199,11 @@ export class OverridePolicy {
 			// Keep the decision fields beside the choices even when the assignment fills the viewport.
 			const title = `Agent override (one ${action})\n${JSON.stringify({
 				assignment: prompt,
-				route: selection.tierBinding ?? (selected && `${selected.provider}/${selected.id}`) ?? "session default",
+				route:
+					selection.tierBinding ??
+					selection.parentBaseline?.tierBinding ??
+					(selected && `${selected.provider}/${selected.id}`) ??
+					"session default",
 				caller,
 				target: type,
 				...(action === "reopen"
@@ -246,6 +249,44 @@ export class OverridePolicy {
 			});
 		}
 		return dispatch;
+	}
+
+	/** Spend before contacting the router. Only a still-matching result can continue this run. */
+	async admit<T>(claim: OverrideClaim, assignment: Assignment, probe: () => Promise<T>) {
+		const dispatch = this.validate(claim, assignment);
+		const claims = this.claims;
+		claims.delete(claim);
+		const result = await probe();
+		const next = Object.freeze({ request: claim.request });
+		// A rebind replaces the map, even if it binds the same root and session again.
+		claims.set(next, { ...dispatch, selection: assignment.selection });
+		this.validate(next, assignment);
+		return { result, next };
+	}
+
+	/** Verify explicit inputs and preserve the configured fallback before the manager queues a run. */
+	prepareSpawn(claim: OverrideClaim | undefined, assignment: Assignment & { thinking?: string; parent?: string }) {
+		const { selection, type, parent, thinking } = assignment;
+		const inputs = selectionInputs(selection);
+		if (this.enabled) {
+			if (!inputs || inputs.agentType !== type || (!claim && selection.source === "param")) {
+				throw this.refuse({ model: selection.requested ?? "unknown" }, "unverified selection", {
+					caller: parent ?? "root",
+					type,
+					selection,
+				});
+			}
+			if (claim?.request.thinking === undefined && thinking != null && thinking !== inputs.definitionThinking) {
+				throw this.refuse({ thinking }, "unverified effort", {
+					caller: parent ?? "root",
+					type,
+					selection,
+				});
+			}
+		}
+		const recheck = claim && this.consume(claim, assignment);
+		const baseline = claim?.request.model ? selectModel({ ...inputs!, paramModel: undefined }) : undefined;
+		return { baseline, recheck };
 	}
 
 	/** Consume synchronously before queueing. Keep only a recheck for this exact run. */

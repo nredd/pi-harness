@@ -29,7 +29,9 @@ async function overriddenParent(route: string, resolution = {}) {
 	const stop = pi.events.on("router:rpc:admit", (data: unknown) => {
 		const { requestId, model } = data as { requestId: string; model: string };
 		admitted.push(model);
-		pi.events.emit(`router:rpc:admit:reply:${requestId}`, { success: true, data: { ok: !blocked.has(model) } });
+		// A known reset lets a blocked background launch park.
+		const reply = blocked.has(model) ? { ok: false, resetAt: stack.clock.now() + 60_000 } : { ok: true };
+		pi.events.emit(`router:rpc:admit:reply:${requestId}`, { success: true, data: reply });
 	});
 	setModelTiers({ pair: ["test/x", "test/y"], gone: ["test/missing"] }, resolution);
 	setAgentModels({ [WORKER]: route });
@@ -142,9 +144,72 @@ it("allows member failover within both approved and configured tiers", async () 
 });
 
 it("allows baseline failover for a thinking-only override", async () => {
-	const { parentId, nested, blocked } = await overriddenParent("@pair");
+	const { parentId, nested, blocked, stack } = await overriddenParent("@pair");
 	blocked.add("test/x");
 	expect((await nested(parentId, { thinking: "low" })).model).toBe("y");
+	// The dialog discloses every member the inherited tier may fail over to.
+	const title = stack.select.mock.lastCall![0];
+	expect(JSON.parse(title.slice(title.indexOf("\n") + 1))).toMatchObject({
+		route: { tier: "pair", members: ["test/x", "test/y"] },
+	});
+});
+
+/** Launch from the root `Agent` tool; a refusal may be an error result or a thrown failure. */
+async function rootLaunch(stack: Awaited<ReturnType<typeof bootLaunchStack>>, params: object) {
+	try {
+		const result = await stack.agent(params);
+		return { isError: Boolean(result.isError), text: result.content[0].text as string };
+	} catch (err) {
+		return { isError: true, text: (err as Error).message };
+	}
+}
+
+it.each([true, false])(
+	"refuses a root tier that becomes unavailable before probing its fallback (background: %s)",
+	async (background) => {
+		const { stack, blocked, admitted } = await overriddenParent("test/session", { routerTiers: true });
+		setRouterTiers({ portable: [{ model: "test/x" }] });
+		blocked.add("test/session");
+		const answer = await rootLaunch(stack, { model: "@portable", run_in_background: background });
+		expect(answer).toEqual({ isError: true, text: expect.stringMatching(/override refused: .*stale/) });
+		expect(admitted).toEqual(["router/portable"]);
+		expect(stack.scheduler.list()).toEqual([]);
+		expect((await import("../src/agent-runner.ts")).runAgent).toHaveBeenCalledTimes(1);
+	},
+);
+
+it.each(["session", "route"])("refuses to park a claim whose %s changes during quota admission", async (change) => {
+	const { stack, blocked } = await overriddenParent("test/session");
+	setAgentModels({ [WORKER]: "test/session" });
+	blocked.add("test/session");
+	const { sessionManager } = stack.context;
+	const { getSessionId } = sessionManager;
+	onTestFinished(() => {
+		sessionManager.getSessionId = getSessionId;
+	});
+	// Registered after the fixture's responder; the caller resumes only once both have run.
+	const stop = stack.pi.events.on("router:rpc:admit", () => {
+		if (change === "session") sessionManager.getSessionId = () => "another-session";
+		else setAgentModels({ [WORKER]: "test/y" });
+	});
+	onTestFinished(stop);
+	const answer = await rootLaunch(stack, { thinking: "low", run_in_background: true });
+	expect(answer).toEqual({ isError: true, text: expect.stringMatching(/override refused/) });
+	expect(stack.scheduler.list()).toEqual([]);
+});
+
+it("continues a parked background override only after its own quota clears", async () => {
+	const { stack, blocked, admitted } = await overriddenParent("test/session");
+	blocked.add("test/x");
+	const result = await rootLaunch(stack, { model: "test/x", run_in_background: true });
+	expect(result.text).toContain("Queued");
+	const gate = stack.holdAt(heldTool);
+	blocked.clear();
+	stack.clock.advance(Date.parse(stack.scheduler.list()[0]!.schedule) - stack.clock.now());
+	const id = await expectHeld(gate);
+	expect(stack.manager.getRecord(id)?.modelSelection?.model?.id).toBe("x");
+	expect(admitted).toEqual(["test/x", "test/x"]);
+	gate.release();
 });
 
 it("admits the baseline tier when an unconfigured child launches", async () => {
