@@ -760,6 +760,27 @@ test("review-coherence ships read-only git tools, round binding, refute-before-r
 	}
 	assert.ok(body.includes("`[blocking]`"));
 	assert.ok(body.includes("`[advisory]`"));
+	for (const clause of [
+		"map each substantial new responsibility",
+		"assess how the review-base-to-HEAD delta affects the accepted design",
+		"Inspect changed tests and fixtures",
+		"Recover truncated diffs by path",
+		"trace changed call paths",
+		"`Whole change:` and `Local design:`",
+		"Do not impose line limits or finding quotas",
+	]) {
+		assert.ok(body.includes(clause), `review-coherence missing clause: ${clause}`);
+	}
+	const handoff = readText("skills/code-review/SKILL.md");
+	for (const clause of [
+		"owner decisions, and applicable prior dispositions",
+		"this critic cannot fetch the issue itself",
+		"A material unread surface or other material gap leaves the slot `PENDING`",
+		"a truncated diff recovered by path is not itself a gap",
+		"Name the gap when retrying",
+	]) {
+		assert.ok(handoff.includes(clause), `review handoff missing clause: ${clause}`);
+	}
 });
 
 test("review-coherence prompt enforces misplaced package ownership with mutation negative controls", () => {
