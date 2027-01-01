@@ -29,6 +29,45 @@ const call = [
 	request,
 ] as const;
 
+it("recognizes survivor selections after reload without transferring an approval", async () => {
+	const before = new OverridePolicy(true);
+	before.bind(root());
+	const old = (await before.approve(...call))!;
+	vi.resetModules();
+	const { OverridePolicy: Reloaded } = await import("../src/override-policy.ts");
+	expect(Reloaded).not.toBe(OverridePolicy);
+	const select = vi.fn(async () => "Approve once");
+	const roster = new AgentRoster(() => []);
+	const policy = new Reloaded(true, undefined, roster);
+	policy.bind(root(select));
+	expect(() => policy.validate(old, call[0])).toThrow(/missing/);
+	const nested = { ...call[0], caller: "survivor", callerRoot: "session" };
+	const ordinary = selectModel({
+		agentType: nested.type,
+		cwd: process.cwd(),
+		parentModel: undefined,
+		registry: { find: () => model, getAll: () => [model] },
+	});
+	if (typeof ordinary === "string") throw new Error(ordinary);
+	policy.prepareSpawn(undefined, { ...nested, selection: ordinary });
+	await expect(policy.approve({ ...nested, callerRoot: "elsewhere" }, request)).rejects.toThrow(/different root/);
+	expect(select).not.toHaveBeenCalled();
+	const claim = await policy.approve(nested, request);
+	const { recheck } = policy.prepareSpawn(claim, { ...nested, parent: nested.caller, thinking: "off" });
+	recheck!();
+	policy.started(
+		{ type: nested.type, parentAgentId: nested.caller, overrideRequest: request, modelSelection: selected },
+		selected.model,
+		"off",
+	);
+	expect(
+		roster
+			.audit("session")
+			.slice(-2)
+			.map((event) => event.data),
+	).toMatchObject([{ outcome: "approved once" }, { outcome: "started", effectiveThinking: "off" }]);
+});
+
 it("treats a design critic like any other call, binds the route and never logs assignments", async () => {
 	const roster = new AgentRoster(() => []);
 	const policy = new OverridePolicy(true, undefined, roster);

@@ -7,8 +7,15 @@ import { selectModel } from "../../src/model-selection.ts";
 import { setModelTiers } from "../../src/model-tiers.ts";
 import { OverridePolicy } from "../../src/override-policy.ts";
 import { resetBudgetForTests, setBudgetPolicy } from "../../src/process-budget.ts";
+import { cleanupWorktree, createWorktree } from "../../src/worktree.ts";
 import { flush } from "../fixtures/boot-extension.ts";
 import { bootLaunchStack, expectHeld, heldTool, warmLaunchStack } from "../fixtures/launch-stack.ts";
+
+vi.mock("../../src/worktree.ts", async (original) => ({
+	...(await original<typeof import("../../src/worktree.ts")>()),
+	createWorktree: vi.fn(),
+	cleanupWorktree: vi.fn(),
+}));
 
 beforeAll(() => warmLaunchStack());
 
@@ -304,3 +311,83 @@ it.each([undefined, "@unmapped"])(
 		expect(manager.getRecord(id)?.baselineModel).toBeNull();
 	},
 );
+
+it.each([
+	["immediate", false, false],
+	["immediate", false, true],
+	["queued background", true, false],
+	["queued background", true, true],
+] as const)("rechecks an approved %s start after its worktree copy (queued: %s, switched: %s)", async (...args) => {
+	const [, queued, switched] = args;
+	const stack = await protectedStack();
+	const { manager, pi, context, select } = stack;
+	const { runAgent } = await import("../../src/agent-runner.ts");
+	const type = "general-purpose";
+	const selection = selectModel({
+		agentType: type,
+		parentModel: context.model,
+		registry: context.modelRegistry,
+		cwd: context.cwd,
+	});
+	if (typeof selection === "string") throw new Error(selection);
+	select.mockResolvedValue("Approve once");
+	const overrideClaim = await manager.overrides.approve(
+		{ caller: "root", type, prompt: "go", selection },
+		{ thinking: "low" },
+	);
+
+	onTestFinished(() => {
+		vi.mocked(createWorktree).mockReset();
+		vi.mocked(cleanupWorktree).mockReset();
+	});
+	const copy = { path: context.cwd, workPath: context.cwd, branch: "b", baseSha: "a", repoRoot: context.cwd };
+	vi.mocked(createWorktree).mockImplementation(async () => {
+		if (switched) context.sessionManager.getSessionId = () => "another";
+		return copy;
+	});
+	vi.mocked(cleanupWorktree).mockResolvedValue({ hasChanges: false });
+	manager.setMaxConcurrent(1);
+	const busy = stack.holdAt(heldTool);
+	if (queued) {
+		await stack.agent({ run_in_background: true });
+		await expectHeld(busy);
+	}
+	const launched = queued ? 1 : 0;
+	const next = queued ? undefined : busy;
+
+	const id = manager.spawn(pi, context, type, "go", {
+		description: "isolated",
+		thinkingLevel: "low",
+		overrideClaim,
+		modelSelection: selection,
+		isolation: "worktree",
+		isBackground: true,
+	});
+	const record = manager.getRecord(id)!;
+	const startup = manager.awaitStartup(id);
+	const gate = queued ? stack.holdAt(heldTool) : next!;
+	if (queued) busy.release();
+
+	if (switched) {
+		if (queued) {
+			await vi.waitFor(() => expect(record.status).toBe("error"));
+		} else {
+			await expect(startup).rejects.toThrow(/stale queued dispatch/);
+			expect(manager.getRecord(id)).toBeUndefined();
+		}
+		if (queued) expect(record.error).toMatch(/stale queued dispatch/);
+		expect(cleanupWorktree).toHaveBeenCalledExactlyOnceWith(expect.anything(), context.cwd, copy, "isolated");
+		expect(record.budgetLease).toBeUndefined();
+		expect(runAgent).toHaveBeenCalledTimes(launched);
+	} else {
+		expect(await expectHeld(gate)).toBe(id);
+		// The runner asks again once its own setup is done.
+		const recheck = vi.mocked(runAgent).mock.calls.at(-1)![3].recheckOverride!;
+		expect(recheck).not.toThrow();
+		context.sessionManager.getSessionId = () => "another";
+		expect(recheck).toThrow(/stale queued dispatch/);
+		gate.release();
+		await record.promise;
+		expect(record.status).toBe("completed");
+	}
+});

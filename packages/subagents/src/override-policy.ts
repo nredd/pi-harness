@@ -31,7 +31,10 @@ export function overrideFields(params: OverrideRequest) {
 	return (["model", "thinking"] as const).filter((field) => params[field]?.trim());
 }
 
-type ResumeRecord = Pick<AgentRecord, "id" | "handle" | "type" | "overrideRequest" | "modelSelection" | "session">;
+type ResumeRecord = Pick<
+	AgentRecord,
+	"id" | "handle" | "rosterRootId" | "type" | "overrideRequest" | "modelSelection" | "session"
+>;
 
 function routeUnchanged(selection: ModelSelection, { route: expected, live, liveThinking }: Dispatch): boolean {
 	const inputs = selectionInputs(selection);
@@ -72,6 +75,7 @@ const outcomes = new Set([
 	"started",
 	"missing, changed or spent confirmation",
 	"no trusted root UI",
+	"caller belongs to a different root session",
 	"cancelled",
 	"cancelled while waiting",
 	"denied, cancelled or timed out",
@@ -244,7 +248,8 @@ export class OverridePolicy {
 			prompt,
 			selection,
 			conversation,
-		}: Assignment & { caller: string; conversation?: Pick<AgentRecord, "id" | "handle"> },
+			callerRoot,
+		}: Assignment & { caller: string; callerRoot?: string; conversation?: Pick<AgentRecord, "id" | "handle"> },
 		params: OverrideRequest,
 		signal?: AbortSignal,
 		action: "launch" | "resume" | "reopen" = "launch",
@@ -260,6 +265,7 @@ export class OverridePolicy {
 		const session = root?.sessionManager?.getSessionId?.();
 		const deny = (reason: string) => this.refuse(request, reason, { caller, type, selection, session });
 		if (!root?.hasUI) throw deny("no trusted root UI");
+		if (callerRoot !== undefined && callerRoot !== session) throw deny("caller belongs to a different root session");
 		if (signal?.aborted) throw deny("cancelled");
 		const dispatch = {
 			root,
@@ -436,7 +442,14 @@ export class OverridePolicy {
 		if (!record.modelSelection)
 			throw this.refuse(record.overrideRequest, "saved route unavailable", { caller, type: record.type });
 		const claim = await this.approve(
-			{ caller, type: record.type, prompt, selection: record.modelSelection, conversation: record },
+			{
+				caller,
+				callerRoot: record.rosterRootId,
+				type: record.type,
+				prompt,
+				selection: record.modelSelection,
+				conversation: record,
+			},
 			record.overrideRequest,
 			signal,
 			action,

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentManager } from "../src/agent-manager.ts";
 import { registerAgents } from "../src/agent-types.ts";
 import type { OverrideClaim } from "../src/override-policy.ts";
+import { QUOTA_RESTART_GRACE_MS } from "../src/quota-admission.ts";
 import { type NewJobInput, type ScheduleChangeEvent, SubagentScheduler } from "../src/schedule.ts";
 import { ScheduleStore } from "../src/schedule-store.ts";
 import type { ScheduledSubagent } from "../src/types.ts";
@@ -260,17 +261,31 @@ describe("scheduled override approval", () => {
 	});
 
 	it("keeps the approval across its own re-park and starts once", async () => {
-		const { scheduler, clock, spawn, errors, overrides } = setup();
-		overrides.admit.mockResolvedValueOnce(refusal(clock.now()));
-		scheduler.addJob(job(parked), undefined, claim);
-		await clock.advance(60_000);
-		// Let the admission settle at the time of the fire.
+		const { scheduler, clock, spawn, errors, overrides, stored } = setup();
+		const blocked = refusal(clock.now());
+		const retryAt = blocked.result.resetAt + QUOTA_RESTART_GRACE_MS;
+		overrides.admit.mockResolvedValueOnce(blocked);
+		const { id } = scheduler.addJob(job(parked), undefined, claim);
+		clock.advance(60_000);
 		await new Promise((resolve) => setImmediate(resolve));
-		await clock.advance(10 * DAY);
+		expect(overrides.admit).toHaveBeenCalledOnce();
+		expect(spawn).not.toHaveBeenCalled();
+		expect(stored(id)).toMatchObject({ enabled: true, schedule: new Date(retryAt).toISOString() });
+
+		// Stop at the retry so the admission settles before the clock can renew its lease.
+		clock.advance(retryAt - clock.now());
 		await new Promise((resolve) => setImmediate(resolve));
 		expect(errors()).toEqual([]);
 		expect(overrides.admit).toHaveBeenCalledTimes(2);
-		expect(spawn).toHaveBeenCalledOnce();
+		expect(spawn).toHaveBeenCalledExactlyOnceWith(
+			expect.anything(),
+			expect.anything(),
+			"general-purpose",
+			"work",
+			expect.objectContaining({ overrideClaim: claim }),
+		);
+		expect(stored(id)).toMatchObject({ enabled: false, lastStatus: "success", runCount: 1 });
+		expect(clock.pending).toBe(0);
 	});
 
 	it.each(Object.keys(edits))("neither re-parks nor reauthorizes after an on-disk `%s` edit", async (field) => {

@@ -1458,6 +1458,30 @@ describe("agent-runner session persistence", () => {
 		expect(existsSync(claimPath)).toBe(false);
 	});
 
+	it("never prompts a child whose approval went stale during setup, and shuts it down", async () => {
+		const { session } = createSession("OK");
+		const dispose = vi.fn();
+		createAgentSession.mockResolvedValue({ session: Object.assign(session, { dispose }) });
+		let stale = false;
+		session.bindExtensions.mockImplementationOnce(async () => {
+			stale = true;
+		});
+		const onSessionCreated = vi.fn();
+
+		await expect(
+			runAgent(ctx, "Explore", "carry on", {
+				pi,
+				onSessionCreated,
+				recheckOverride: () => {
+					if (stale) throw new Error("stale approval");
+				},
+			}),
+		).rejects.toThrow("stale approval");
+		expect(session.prompt).not.toHaveBeenCalled();
+		expect(onSessionCreated).not.toHaveBeenCalled();
+		expect(dispose).toHaveBeenCalledOnce();
+	});
+
 	it("replaces a saved virtual override before the reopened child answers", async () => {
 		const { SessionManager } = await vi.importActual<typeof import("@earendil-works/pi-coding-agent")>(
 			"@earendil-works/pi-coding-agent",

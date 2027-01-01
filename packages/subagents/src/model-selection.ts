@@ -238,7 +238,12 @@ export function needsModelAdmission(selection: ModelSelection): boolean {
 
 // A preview isn't authority. Keep its inputs out of records, so a launch can
 // recompute both the binding and the no-override fallback without trusting metadata.
-const inputsBySelection = new WeakMap<ModelSelection, ModelSelectionRequest>();
+// Surviving workers still use their original selector after Pi reloads modules.
+// Share only selector inputs by object identity. Claims stay with their issuing activation.
+const inputsKey = Symbol.for("pi-subagents:selection-inputs");
+const globals = globalThis as typeof globalThis & { [inputsKey]?: WeakMap<ModelSelection, ModelSelectionRequest> };
+const inputsBySelection = globals[inputsKey] ?? new WeakMap<ModelSelection, ModelSelectionRequest>();
+globals[inputsKey] = inputsBySelection;
 
 /** Recover a local selector request, never one from serialized selection metadata. */
 export function selectionInputs(selection: ModelSelection) {
@@ -373,6 +378,7 @@ export async function admitModelSelection(
 	registry: ModelRegistry,
 	events: AdmissionEvents,
 	options: AdmissionOptions = {},
+	recheckOverride?: () => void,
 ): Promise<QuotaBlock | undefined> {
 	if (selection.parentBaseline && !selection.tierBinding) {
 		const parent = await admitParentBaseline(selection, registry, events, options);
@@ -396,15 +402,18 @@ export async function admitModelSelection(
 	if (selection.tier.kind === "unavailable") {
 		if (getModelResolution().onUnavailable === "error")
 			throw new Error(`Model tier @${selection.tier.tier} is unavailable.`);
+		selection.model = selection.tierParent;
+		selection.outcome = "fallback";
+		delete selection.tierBinding;
+		// An approved tier cannot silently become the inherited route, even to probe it.
+		recheckOverride?.();
 		if (selection.parentBaseline) {
 			const parent = await admitParentBaseline(selection, registry, events, options);
 			if (parent.block) return parent.block;
 			selection.tierParent = parent.model;
 		}
 		selection.model = selection.tierParent;
-		selection.outcome = "fallback";
 		selection.fallback = modelFallbackTo(selection.requested ?? `@${selection.tier.tier}`, selection.tierParent);
-		delete selection.tierBinding;
 	}
 	delete selection.tierParent;
 	delete selection.parentBaseline;

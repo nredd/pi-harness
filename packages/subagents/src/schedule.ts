@@ -1070,11 +1070,11 @@ export class SubagentScheduler {
 			// Re-checked after any admission wait, then spent: one start, no refund.
 			const inputs = this.launchInputs(job);
 			const { claim } = inputs;
-			// A protected fire reads only explicit values, so the definition's current level applies otherwise.
+			// Keep effort and route from the same fire-time snapshot, even across an admission wait.
 			const thinking =
 				inputs.thinking ??
 				(manager.overrides.enabled
-					? (getAgentConfig(dispatch.type)?.thinking as ThinkingLevel | undefined)
+					? (selectionInputs(selection)?.definitionThinking as ThinkingLevel | undefined)
 					: undefined);
 			this.claims.delete(id);
 			agentId = manager.spawn(pi, ctx, dispatch.type, job.prompt, {

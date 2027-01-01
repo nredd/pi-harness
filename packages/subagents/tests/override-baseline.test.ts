@@ -135,6 +135,19 @@ it.each(["nested", "rpc", "reopen"])("refuses a %s tier that becomes unavailable
 	expect((await import("../src/agent-runner.ts")).runAgent).toHaveBeenCalledTimes(1);
 });
 
+it.each([true, false])(
+	"refuses an approved nested tier before probing its inherited baseline (baseline blocked: %s)",
+	async (baselineBlocked) => {
+		const { parentId, nested, blocked, admitted, stack } = await overriddenParent("@pair", { routerTiers: true });
+		setRouterTiers({ portable: [{ model: "test/x" }] });
+		if (baselineBlocked) blocked.add("test/x").add("test/y");
+		expect((await nested(parentId, { model: "@portable" })).text).toMatch(/stale queued dispatch/);
+		expect(admitted).toEqual(["router/portable"]);
+		expect(stack.scheduler.list()).toEqual([]);
+		expect((await import("../src/agent-runner.ts")).runAgent).toHaveBeenCalledTimes(1);
+	},
+);
+
 it("allows member failover within both approved and configured tiers", async () => {
 	const { parentId, nested, blocked } = await overriddenParent("test/session");
 	blocked.add("test/x");

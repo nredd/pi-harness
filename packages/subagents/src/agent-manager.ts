@@ -1339,7 +1339,7 @@ export class AgentManager {
 			options.recheckOverride?.();
 			const selected = options.modelSelection;
 			if (selected && needsModelAdmission(selected)) {
-				const block = await admitModelSelection(selected, ctx.modelRegistry, pi.events);
+				const block = await admitModelSelection(selected, ctx.modelRegistry, pi.events, {}, options.recheckOverride);
 				// Every router wait can outlive the root, including inherited tier admission.
 				options.recheckOverride?.();
 				// A child that only inherits an admitted parent has no tier of its own to disclose.
@@ -1432,10 +1432,12 @@ export class AgentManager {
 			}
 		}
 
-		// A throwing `onStart` fails the startup like a worktree failure: hand the
-		// slot back and remove the copy, since nothing will ever settle this run.
-		// The lease goes back in `launch`, after the cleanup.
+		// A stale override or a throwing `onStart` fails the startup like a worktree
+		// failure: hand the slot back and remove the copy, since nothing will ever
+		// settle this run. The lease goes back in `launch`, after the cleanup.
 		try {
+			// The root session can change while the copy is being made.
+			options.recheckOverride?.();
 			this.onStart?.(record);
 		} catch (err) {
 			this.chargePool(record.chargedPool, -1);
@@ -1480,6 +1482,7 @@ export class AgentManager {
 			resumeSessionFile: options.resumeSessionFile,
 			verifyResumeFile: options.verifyResumeFile,
 			restoreConfiguredRoute: options.restoreConfiguredRoute,
+			recheckOverride: options.recheckOverride,
 			nested: options.parentAgentId !== undefined,
 			// Worktree wins for the working dir (the agent must run in the copy —
 			// which, with a custom cwd, was created from that target). Config stays

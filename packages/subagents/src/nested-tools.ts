@@ -555,7 +555,13 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			try {
 				if (context.manager.overrides?.enabled) {
 					options.overrideClaim = await context.manager.overrides.approve(
-						{ caller: context.parentAgentId, type: resolvedType, prompt: params.prompt, selection },
+						{
+							caller: context.parentAgentId,
+							callerRoot: parent?.rosterRootId,
+							type: resolvedType,
+							prompt: params.prompt,
+							selection,
+						},
 						params,
 						signal,
 					);
