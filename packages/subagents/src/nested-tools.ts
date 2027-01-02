@@ -23,6 +23,7 @@ import { loadCustomAgents } from "./custom-agents.ts";
 import { errorMessage } from "./error-message.ts";
 import {
 	isolationParam,
+	OVERRIDE_GUIDANCE,
 	requiredToolsParam,
 	resolveAgentInvocationConfig,
 	resolveTurnCap,
@@ -276,13 +277,12 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			}),
 			model: Type.Optional(
 				Type.String({
-					description:
-						"Optional configured @tier or provider/model override; explicit values win over agentModels and the definition. Omit by default; may require owner confirmation for this call only.",
+					description: `Optional configured @tier or provider/model override; explicit values win over agentModels and the definition. ${OVERRIDE_GUIDANCE}`,
 				}),
 			),
 			thinking: Type.Optional(
 				Type.String({
-					description: "Optional thinking level. Omit by default; may require owner confirmation for this call only.",
+					description: `Optional thinking level. ${OVERRIDE_GUIDANCE}`,
 				}),
 			),
 			max_turns: Type.Optional(Type.Number({ minimum: 1 })),

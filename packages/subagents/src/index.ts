@@ -154,6 +154,7 @@ import { openInspector } from "./inspector-client.ts";
 import {
 	cwdParam,
 	isolationParam,
+	OVERRIDE_GUIDANCE,
 	requiredToolsParam,
 	resolveAgentInvocationConfig,
 	resolveCwdParam,
@@ -2841,8 +2842,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const modelParamDescription = (): string => {
 		const tiers = tierGuidance();
 		return tiers
-			? `Optional model override. ${tiers} "provider/modelId" is also accepted. Explicit values win over agentModels and the agent definition. Omit by default; may require owner confirmation for this call only.`
-			: 'Optional model override. Accepts a configured tier (e.g. "@cheap"), "provider/modelId", or fuzzy name (e.g. "haiku"). Explicit values win over agentModels and the agent definition. Omit by default; may require owner confirmation for this call only.';
+			? `Optional model override. ${tiers} "provider/modelId" is also accepted. Explicit values win over agentModels and the agent definition. ${OVERRIDE_GUIDANCE}`
+			: `Optional model override. Accepts a configured tier (e.g. "@cheap"), "provider/modelId", or fuzzy name (e.g. "haiku"). Explicit values win over agentModels and the agent definition. ${OVERRIDE_GUIDANCE}`;
 	};
 
 	// Compact Agent tool description (#91, `toolDescriptionMode: "compact"`) —
@@ -2995,7 +2996,7 @@ Terse command-style prompts produce shallow, generic work.
 			),
 			thinking: Type.Optional(
 				Type.String({
-					description: `Thinking level: ${THINKING_LEVELS.join(", ")}. Overrides agent default. Omit by default; may require owner confirmation for this call only.`,
+					description: `Thinking level: ${THINKING_LEVELS.join(", ")}. Overrides agent default. ${OVERRIDE_GUIDANCE}`,
 				}),
 			),
 			max_turns: Type.Optional(

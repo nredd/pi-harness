@@ -2,17 +2,13 @@
  * The one-off `model`/`thinking` gate (#2120) at each launch and continuation path.
  * `scenarios/override-approval-e2e.test.ts` covers the real root -> worker -> reviewer chain.
  */
-import { utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setAgentModels } from "../src/model-resolver.ts";
 import { setModelTiers } from "../src/model-tiers.ts";
 import { createNestedSubagentTools } from "../src/nested-tools.ts";
 import { OverridePolicy } from "../src/override-policy.ts";
-import { bootPi } from "./fixtures/boot-extension.ts";
 import { bootLaunchStack, expectHeld, heldTool, warmLaunchStack } from "./fixtures/launch-stack.ts";
-import { OWNED_TRANSCRIPT } from "./fixtures/writer-claim.ts";
 
 beforeAll(() => warmLaunchStack());
 
@@ -20,8 +16,8 @@ const WORKER = "general-purpose";
 const models = ["session", "x", "one-off"].map((id) => ({ provider: "test", id, name: id }));
 
 /** A launch stack that requires approval, over a synthetic registry whose availability a test can change. */
-async function gated(enabled = true, rememberAgents = false) {
-	const stack = await bootLaunchStack({ rememberAgents, globalSettings: { requireOverrideApproval: enabled } });
+async function gated(enabled = true) {
+	const stack = await bootLaunchStack({ globalSettings: { requireOverrideApproval: enabled } });
 	// Imported here: the launch stack's runner double must register before anything loads the runner.
 	const { resumeAgent, runAgent } = await import("../src/agent-runner.ts");
 	const available = [...models];
@@ -123,38 +119,6 @@ describe("a finished overridden run", () => {
 		expect(stack.starts()).toBe(1);
 	});
 
-	it("is not reopened by a new manager restored from the saved record", async () => {
-		const stack = await gated(true, true);
-		stack.approve();
-		const record = await stack.finished({ thinking: "max" });
-		await stack.lifecycle.get("session_shutdown")!({ type: "session_shutdown", reason: "quit" }, stack.context);
-		// Make the runner double's transcript one a restart accepts, so only the override stops the reopen.
-		const cwd = stack.context.cwd;
-		const parentFile = join(cwd, "parent.jsonl");
-		writeFileSync(parentFile, "");
-		const header = JSON.stringify({ type: "session", parentSession: parentFile, cwd });
-		writeFileSync(record.sessionFile!, OWNED_TRANSCRIPT.replace('{"type":"session"}', header));
-		utimesSync(record.sessionFile!, new Date(0), new Date(0));
-		const rows = vi.mocked(stack.pi.appendEntry).mock.calls.map(([customType, data]: unknown[]) => ({
-			type: "custom",
-			customType,
-			data: { ...(data as object), sessionCwd: cwd, sessionDir: cwd },
-		}));
-		const { createSubagentsExtension } = await import("../src/index.ts");
-		const next = bootPi({}, { deliverEvents: true });
-		createSubagentsExtension({ clock: stack.clock })(next.pi);
-		const sessionManager = { ...stack.context.sessionManager, getBranch: () => rows, getSessionFile: () => parentFile };
-		const context = { ...stack.context, sessionManager };
-		await next.lifecycle.get("session_start")!({ type: "session_start", reason: "startup" }, context);
-		onTestFinished(() => next.lifecycle.get("session_shutdown")!({ reason: "quit" }, context));
-		const params = { resume: record.id, prompt: "next", description: "d", subagent_type: WORKER };
-		const result = await next.tools
-			.get("Agent")
-			.execute("restart", { ...params, run_in_background: true }, undefined, undefined, context);
-		expect(result.content[0].text).toMatch(continuation);
-		expect(stack.starts()).toBe(1);
-	});
-
 	it.each([false, true])("is continued as usual when approval is off (evicted: %s)", async (evicted) => {
 		const stack = await gated(false);
 		const record = await stack.finished();
@@ -192,29 +156,34 @@ describe("what asks", () => {
 		expect(stack.starts()).toBe(2);
 	});
 
-	it.each(["", " "])("is not a blank `thinking` %j, which no launch path forwards", async (thinking) => {
-		const stack = await gated();
-		const registry = (globalThis as any)[Symbol.for("pi-subagents:manager")];
-		const root = await stack.finished({ thinking });
-		await stack.child(root.id, { thinking });
-		for (const launch of [
-			() => registry.spawn(stack.pi, stack.context, WORKER, "x", { thinkingLevel: thinking }),
-			() =>
-				stack.busHandlers.get("subagents:rpc:spawn")!({
-					requestId: "blank",
-					type: WORKER,
-					prompt: "x",
-					options: { thinkingLevel: thinking },
-				}),
-		]) {
-			const gate = stack.holdAt(heldTool);
-			await launch();
-			await expectHeld(gate);
-			gate.release();
-		}
-		expect(vi.mocked(stack.runAgent).mock.calls.map((call) => call[3].thinkingLevel)).toEqual(Array(4).fill(undefined));
-		expect(stack.select).not.toHaveBeenCalled();
-	});
+	it.each(["", " ", false, 0])(
+		"is not a blank or absent `thinking` %j, which no launch path forwards",
+		async (thinking) => {
+			const stack = await gated();
+			const registry = (globalThis as any)[Symbol.for("pi-subagents:manager")];
+			const root = await stack.finished({ thinking });
+			await stack.child(root.id, { thinking });
+			for (const launch of [
+				() => registry.spawn(stack.pi, stack.context, WORKER, "x", { thinkingLevel: thinking }),
+				() =>
+					stack.busHandlers.get("subagents:rpc:spawn")!({
+						requestId: "blank",
+						type: WORKER,
+						prompt: "x",
+						options: { thinkingLevel: thinking },
+					}),
+			]) {
+				const gate = stack.holdAt(heldTool);
+				await launch();
+				await expectHeld(gate);
+				gate.release();
+			}
+			expect(vi.mocked(stack.runAgent).mock.calls.map((call) => call[3].thinkingLevel)).toEqual(
+				Array(4).fill(undefined),
+			);
+			expect(stack.select).not.toHaveBeenCalled();
+		},
+	);
 });
 
 describe("paths that can't carry an approval", () => {

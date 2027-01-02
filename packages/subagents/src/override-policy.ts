@@ -2,6 +2,7 @@
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Clock } from "./clock.ts";
+import { passed } from "./invocation-config.ts";
 import { type ModelSelection, type ModelSelectionRequest, selectModel } from "./model-selection.ts";
 import type { AgentRecord } from "./types.ts";
 
@@ -40,12 +41,10 @@ export class OverridePolicy {
 		this.root = ctx;
 	}
 
-	/** The fields that need approval: those explicitly passed. Blank is unset; `thinking: "off"` is a request. */
+	/** The fields that need approval: those explicitly passed. Blank is unset (`passed`); `thinking: "off"` is a request. */
 	needed({ model, thinking }: { model?: unknown; thinking?: unknown }): string[] {
 		if (!this.enabled) return [];
-		return Object.entries({ model, thinking }).flatMap(([field, value]) =>
-			(typeof value === "string" ? value.trim() : value) ? [field] : [],
-		);
+		return Object.entries({ model, thinking }).flatMap(([field, value]) => (passed(value) ? [field] : []));
 	}
 
 	/**

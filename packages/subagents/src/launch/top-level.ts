@@ -6,7 +6,7 @@ import { getAgentConfig, getConfig, resolveSpawnType } from "../agent-types.ts";
 import type { Clock } from "../clock.ts";
 import { errorMessage } from "../error-message.ts";
 import { SUBAGENT_CREATED_EVENT } from "../events.ts";
-import { resolveTurnCap } from "../invocation-config.ts";
+import { passed, resolveTurnCap } from "../invocation-config.ts";
 import {
 	appendModelFallbackEntry,
 	appendModelTierEntry,
@@ -178,9 +178,8 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		delete safeOptions.baselineModel;
 		delete safeOptions.previousModelTier;
 		delete safeOptions.previousModelFallback;
-		// As in `resolveAgentInvocationConfig`: a blank level is not passed.
-		if (typeof safeOptions.thinkingLevel === "string" && !safeOptions.thinkingLevel.trim())
-			delete safeOptions.thinkingLevel;
+		safeOptions.model = passed(safeOptions.model);
+		safeOptions.thinkingLevel = passed(safeOptions.thinkingLevel);
 		// This spawn returns its id at once, so it can't wait for the owner.
 		const fields = manager.overrides.needed({ model: safeOptions.model, thinking: safeOptions.thinkingLevel });
 		if (fields.length)

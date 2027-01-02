@@ -905,11 +905,13 @@ it("refuses a fresh transcript whose resume start was never journaled, from anot
 });
 
 /** A completed saved child, its transcript past the write-age window, and a host restarted on its parent. */
-async function restartedWithSavedChild() {
-	fixture = new ScenarioSession({ rememberAgents: true, agentModels: { "general-purpose": "kid/child" } });
+async function restartedWithSavedChild(settings: Record<string, unknown> = {}) {
+	fixture = new ScenarioSession({ rememberAgents: true, agentModels: { "general-purpose": "kid/child" }, ...settings });
+	// Only asked when `settings` require approval: `spawn` passes `model`.
+	const ui = { select: async () => "Approve once" };
 	const child = fixture.physical("kid", "child", [answer("FIRST DONE"), answer("NEVER REOPENED")]);
 	const parent = SessionManager.create(fixture.cwd, join(fixture.root, "parents"));
-	const h = await fixture.start({ harness: { sessionManager: parent } });
+	const h = await fixture.start({ harness: { sessionManager: parent }, ui });
 	h.setResponses([toolCalls(spawn("recheck probe")), answer("SPAWNED")]);
 	await h.session.prompt("spawn");
 	const first = fixture.record(agentId(outcomes(h, "Agent")[0]?.text));
@@ -921,7 +923,7 @@ async function restartedWithSavedChild() {
 	Reflect.deleteProperty(globalThis, Symbol.for("pi-subagents:manager"));
 	const parentFile = parent.getSessionFile();
 	if (!parentFile || !file) throw new Error("Missing session path");
-	const next = await fixture.start({ harness: { sessionManager: SessionManager.open(parentFile) } });
+	const next = await fixture.start({ harness: { sessionManager: SessionManager.open(parentFile) }, ui });
 	const resume = async () => {
 		next.setResponses([toolCalls(spawn("resume", { resume: first.id, prompt: "CONTINUE" })), answer("CHECKED")]);
 		await next.session.prompt("resume");
@@ -929,6 +931,19 @@ async function restartedWithSavedChild() {
 	};
 	return { child, file, next, resume };
 }
+
+it("does not reopen an overridden child from the records a restart restores (#2120)", { timeout: 30_000 }, async () => {
+	const { child, next, resume } = await restartedWithSavedChild({ requireOverrideApproval: true });
+	try {
+		expect(await resume()).toMatchObject({
+			isError: true,
+			text: expect.stringContaining("model or thinking override refused: an overridden run can't be continued"),
+		});
+		expect(child.state.callCount).toBe(1);
+	} finally {
+		next.cleanup();
+	}
+});
 
 it("rechecks a saved transcript under its writer claim before reopening it", { timeout: 30_000 }, async () => {
 	const { child, file, next, resume } = await restartedWithSavedChild();
