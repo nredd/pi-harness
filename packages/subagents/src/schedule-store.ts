@@ -12,6 +12,8 @@
 
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { emitDiagnostic } from "./diagnostics.ts";
+import { errorMessage } from "./error-message.ts";
 import type { RunOwner, ScheduledSubagent, ScheduleStoreData } from "./types.ts";
 
 const LOCK_RETRY_MS = 50;
@@ -130,15 +132,16 @@ export class ScheduleStore {
 		mkdirSync(dirname(this.filePath), { recursive: true });
 	}
 
-	/** Load from disk into the in-memory cache. Silent on parse errors. */
-	private load(): void {
-		if (!existsSync(this.filePath)) return;
+	/** Load from disk into the cache. An unreadable file is reported, keeps the cache and returns false. */
+	private load(): boolean {
+		if (!existsSync(this.filePath)) return true;
 		try {
 			const data: ScheduleStoreData = JSON.parse(readFileSync(this.filePath, "utf-8"));
-			this.jobs.clear();
-			for (const j of data.jobs ?? []) this.jobs.set(j.id, j);
-		} catch {
-			/* corrupt — start fresh, next save rewrites */
+			this.jobs = new Map((data.jobs ?? []).map((j) => [j.id, j]));
+			return true;
+		} catch (err) {
+			emitDiagnostic(`Unreadable schedule file ${this.filePath}, left as it is: ${errorMessage(err)}`);
+			return false;
 		}
 	}
 
@@ -150,12 +153,12 @@ export class ScheduleStore {
 		renameSync(tmp, this.filePath);
 	}
 
-	/** Acquire lock → reload → mutate → save → release. */
-	private withLock<T>(fn: () => T): T {
+	/** Acquire lock → reload → mutate → save → release. Undefined, with nothing written, if the file is unreadable. */
+	private withLock<T>(fn: () => T): T | undefined {
 		this.ensureDir();
 		acquireLock(this.lockPath);
 		try {
-			this.load();
+			if (!this.load()) return undefined;
 			const result = fn();
 			this.save();
 			return result;
@@ -181,10 +184,10 @@ export class ScheduleStore {
 		return this.jobs.get(id);
 	}
 
+	/** Throws when the job could not be saved. */
 	add(job: ScheduledSubagent): void {
-		this.withLock(() => {
-			this.jobs.set(job.id, job);
-		});
+		const saved = this.withLock(() => this.jobs.set(job.id, job));
+		if (!saved) throw new Error(`Schedule not saved, ${this.filePath} is unreadable.`);
 	}
 
 	/** `patch` may be a function of the freshly reloaded job, evaluated under the lock. */
@@ -280,12 +283,12 @@ export class ScheduleStore {
 	remove(id: string): boolean {
 		// No-op fast path — see update().
 		if (!this.jobs.has(id)) return false;
-		return this.withLock(() => this.jobs.delete(id));
+		return this.withLock(() => this.jobs.delete(id)) ?? false;
 	}
 
 	/** Delete the backing file (used when no jobs remain, optional cleanup). */
 	deleteFileIfEmpty(): void {
-		if (this.jobs.size === 0 && existsSync(this.filePath)) {
+		if (this.load() && this.jobs.size === 0 && existsSync(this.filePath)) {
 			try {
 				unlinkSync(this.filePath);
 			} catch {

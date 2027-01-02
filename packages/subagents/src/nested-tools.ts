@@ -320,6 +320,8 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 				}
 				if (ref.resume.mode === "none") return textResult(`Failed to resume nested agent "${params.resume}".`, true);
 				const existing = ref.record;
+				const spent = context.manager.overrides?.continuationRefusal(existing);
+				if (spent !== undefined) return textResult(spent, true);
 				const resumeConfig = getAgentConfigIn(loadRegistry(), existing.type);
 				const requiredTools = normalizeRequiredTools(params.required_tools);
 				const resumeToolRefusal = validateResumeTools({

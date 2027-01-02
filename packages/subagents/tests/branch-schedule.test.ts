@@ -671,12 +671,12 @@ describe("schedule menu rendering", () => {
 	});
 
 	function menu(jobs: ScheduledSubagent[], next: Record<string, string | undefined>, pick: number) {
-		const removeJob = vi.fn();
+		const removeJob = vi.fn(() => true);
 		const scheduler = { isActive: () => true, list: () => jobs, getNextRun: (id: string) => next[id], removeJob };
 		const select = vi.fn(async (_title: string, labels: string[]) => labels[pick]);
 		const confirm = vi.fn(async (_title: string, _body: string) => false);
 		const ctx = { ui: { select, confirm, notify: vi.fn() } };
-		return { run: () => showSchedulesMenu(ctx as never, scheduler as never), select, confirm, removeJob };
+		return { run: () => showSchedulesMenu(ctx as never, scheduler as never), ctx, select, confirm, removeJob };
 	}
 
 	it("formats relative times and status icons for every range", async () => {
@@ -704,6 +704,14 @@ describe("schedule menu rendering", () => {
 		expect(labels[2]).toMatch(/^3\. ! +hours .*next in 3h +last 3h ago/);
 		expect(labels[3]).toMatch(/^4\. ⋯ +days .*next in 2d +last 2d ago/);
 		expect(labels[4]).toMatch(/^5\. ✓ +garbled .*next — +last —/);
+	});
+
+	it("says when the cancellation was not saved", async () => {
+		const m = menu([job({})], {}, 0);
+		m.confirm.mockResolvedValue(true);
+		m.removeJob.mockReturnValue(false);
+		await m.run();
+		expect(m.ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/Could not cancel "job"/), "warning");
 	});
 
 	it("truncates a long prompt and shows a missing next run in the cancel details", async () => {

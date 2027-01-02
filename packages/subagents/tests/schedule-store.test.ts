@@ -2,13 +2,14 @@
  * schedule-store.test.ts — Persistence + concurrency for ScheduleStore.
  *
  * Mirrors the patterns from pi-chonky-tasks's task-store testing: round-trip
- * load/save, parse-error self-heal, stale-lock recovery.
+ * load/save, unreadable files, stale-lock recovery.
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { attachDiagnosticContext, detachDiagnosticContext, resetDiagnostics } from "../src/diagnostics.ts";
 import { isProcessRunning, resolveStorePath, ScheduleStore } from "../src/schedule-store.ts";
 import type { ScheduledSubagent } from "../src/types.ts";
 
@@ -98,18 +99,46 @@ describe("ScheduleStore", () => {
 		expect(existsSync(`${file}.tmp`)).toBe(false);
 	});
 
-	it("self-heals from a corrupt JSON file — load silently empties, next save rewrites", () => {
-		const file = join(tmp, "s.json");
-		writeFileSync(file, "{ this is not valid JSON");
-		const store = new ScheduleStore(file);
-		expect(store.list()).toEqual([]);
+	it.each(["{ this is not valid JSON", "null", '{"jobs":5}'])(
+		"keeps an unreadable file %j, reports it and never writes over it",
+		(content) => {
+			const file = join(tmp, "s.json");
+			const notify = vi.fn();
+			const owner = Symbol();
+			resetDiagnostics();
+			attachDiagnosticContext(owner, { hasUI: true, ui: { notify } } as never);
+			onTestFinished(() => detachDiagnosticContext(owner));
+			writeFileSync(file, content);
 
-		// Next mutation overwrites the broken file with healthy JSON
-		store.add(makeJob({ id: "fresh" }));
-		const data = JSON.parse(readFileSync(file, "utf-8"));
-		expect(data.version).toBe(1);
-		expect(data.jobs).toHaveLength(1);
-		expect(data.jobs[0].id).toBe("fresh");
+			const store = new ScheduleStore(file);
+			expect(store.list()).toEqual([]);
+			expect(notify).toHaveBeenCalledExactlyOnceWith(
+				expect.stringContaining(`Unreadable schedule file ${file}`),
+				"warning",
+			);
+			expect(() => store.add(makeJob())).toThrow(`Schedule not saved, ${file} is unreadable`);
+			store.deleteFileIfEmpty();
+			expect(readFileSync(file, "utf-8")).toBe(content);
+		},
+	);
+
+	it("changes nothing once the file turns unreadable, and keeps the jobs it had loaded", () => {
+		const file = join(tmp, "s.json");
+		const store = new ScheduleStore(file);
+		const owner = { pid: process.pid, leaseUntil: Date.now() + 1000, claimId: "c" };
+		const job = makeJob({ runOwner: owner });
+		store.add(job);
+		writeFileSync(file, "{");
+
+		store.reload();
+		expect(store.update(job.id, { name: "after" })).toBeUndefined();
+		expect(store.claim(job.id, owner, Date.now(), { at: 1, schedule: job.schedule })).toBeUndefined();
+		expect(store.commitClaim(job.id, "c", job.schedule, { enabled: false })).toBeUndefined();
+		store.renewLease(job.id, owner);
+		expect(store.remove(job.id)).toBe(false);
+		expect(store.list()).toEqual([job]);
+		expect(readFileSync(file, "utf-8")).toBe("{");
+		expect(existsSync(`${file}.lock`)).toBe(false);
 	});
 
 	it("recovers from a stale lock left by a dead process", () => {

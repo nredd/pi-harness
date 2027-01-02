@@ -102,6 +102,20 @@ describe("a finished overridden run", () => {
 		expect(stack.select).toHaveBeenCalledOnce();
 	});
 
+	it("is an error result, not a throw, for the parent that resumes its child", async () => {
+		const stack = await gated();
+		stack.approve();
+		const parent = await stack.finished();
+		await stack.child(parent.id, { thinking: "max" });
+		const id = vi.mocked(stack.runAgent).mock.calls.at(-1)![3].agentId!;
+		const starts = stack.starts();
+		for (const run_in_background of [false, true]) {
+			const result = await stack.nested(parent.id, { resume: id, run_in_background });
+			expect(result).toMatchObject({ isError: true, content: [{ text: expect.stringMatching(continuation) }] });
+		}
+		expect(stack.starts()).toBe(starts);
+	});
+
 	it("is not reopened after eviction, and stays marked for a restart", async () => {
 		const stack = await gated();
 		stack.approve();
@@ -111,8 +125,10 @@ describe("a finished overridden run", () => {
 			expect.objectContaining({ id: record.id, overridden: true }),
 		);
 		stack.clock.advance(61 * 60_000);
-		const result = await stack.agent({ resume: record.id, prompt: "next", run_in_background: true });
-		expect(result.content[0].text).toMatch(continuation);
+		for (const run_in_background of [false, true]) {
+			const result = await stack.agent({ resume: record.id, prompt: "next", run_in_background });
+			expect(result.content[0].text).toMatch(continuation);
+		}
 		await stack.mention(`@${record.handle} again`);
 		expect(stack.context.ui.notify).toHaveBeenCalledWith(expect.stringMatching(continuation), "warning");
 		expect(stack.manager.tombstoneById(record.id)?.overridden).toBe(true);
@@ -332,8 +348,8 @@ describe("the question", () => {
 		const select = vi.fn<(title: string, choices: string[], opts: object) => Promise<string | undefined>>();
 		const root = { hasUI: true, ui: { select } } as never;
 		overrides.bind(root);
-		const ask = (signal?: AbortSignal, prompt = "review") =>
-			overrides.approve({ caller: "root", prompt, selection: selection(), route }, { thinking: "max" }, signal);
+		const ask = (signal?: AbortSignal, prompt = "review", params: object = { thinking: "max" }) =>
+			overrides.approve({ caller: "root", prompt, selection: selection(), route }, params, signal);
 		return { clock, overrides, select, root, ask };
 	}
 	const refused = /thinking override refused: denied, cancelled or timed out/;
@@ -342,8 +358,9 @@ describe("the question", () => {
 		const { select, ask } = policy();
 		select.mockResolvedValue("Approve once");
 		await ask(undefined, "a".repeat(1000));
-		const [title, choices] = select.mock.calls[0]!;
+		const [title, choices, options] = select.mock.calls[0]!;
 		expect(choices).toEqual(["Deny", "Approve once"]);
+		expect(options).toMatchObject({ blockedKind: "permission" });
 		expect(JSON.parse(title.slice(title.indexOf("\n") + 1))).toEqual({
 			assignment: `${"a".repeat(400)} [truncated, 600 more characters]`,
 			caller: "root",
@@ -352,6 +369,17 @@ describe("the question", () => {
 			model: null,
 			thinking: "max",
 		});
+	});
+
+	it.each([
+		[{ model: "test/x", thinking: " " }, "test/x", null],
+		[{ model: "", thinking: "low" }, null, "low"],
+	])("shows a blank field of %j as null", async (params, model, thinking) => {
+		const { select, ask } = policy();
+		select.mockResolvedValue("Approve once");
+		await ask(undefined, "review", params);
+		const title = select.mock.calls[0]![0];
+		expect(JSON.parse(title.slice(title.indexOf("\n") + 1))).toMatchObject({ model, thinking });
 	});
 
 	it("refuses on denial, a failed dialog and without a UI", async () => {
