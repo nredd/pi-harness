@@ -197,6 +197,40 @@ it.each([false, true])(
 	20_000,
 );
 
+it("stops a child background bash on settle without stopping the parent's task", async () => {
+	const home = isolateStackHome();
+	const processes = new ControlledProcesses(new FakeClock());
+	const kitOptions = {
+		config: configFor("tasks"),
+		spawnMonitor: processes.spawn,
+		agentDir: join(home.root, "agent"),
+		monitorRoot: join(home.root, "monitors"),
+	};
+	(globalThis as Record<symbol, unknown>)[OPTIONS] = kitOptions;
+	const kitPackage = fileURLToPath(new URL("fixtures/pi-session-kit", import.meta.url));
+	const subagentsPackage = join(ROOT, "packages/subagents");
+	jsonFile(join(home.root, "agent/settings.json"), {
+		packages: [join(ROOT, "packages/preset"), subagentsPackage, kitPackage],
+	});
+	const h = await agentStack(home.root, {
+		factories: [createSessionKit(kitOptions)],
+		packages: [subagentsPackage, kitPackage],
+	});
+	try {
+		h.setResponses([toolCall("bash", { command: "parent", waitMsBeforeAsync: 500 }), report]);
+		await h.session.prompt("start a parent task");
+		const parentProc = processes.last;
+		await ask(h, "general-purpose", [toolCall("bash", { command: "child", waitMsBeforeAsync: 500 }), report]);
+		expect(processes.calls).toHaveLength(2);
+		expect(processes.last.alive).toBe(false);
+		expect(parentProc.alive).toBe(true);
+	} finally {
+		await closeAgentStack(h);
+		delete (globalThis as Record<symbol, unknown>)[OPTIONS];
+		home.cleanup();
+	}
+}, 20_000);
+
 describe("real child monitor process reaping", () => {
 	function isAlive(pid: number): boolean {
 		try {

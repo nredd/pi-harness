@@ -175,7 +175,6 @@ export function createChildMonitorTracker(): MonitorTracker {
 	let expectedSessionId: string | undefined;
 	let events: ExtensionAPI["events"] | undefined;
 	let liveRun = false;
-	let startAttempted = false;
 	let pendingWake = false;
 	let wakeSawStreaming = false;
 	let authorizedCwd: string | undefined;
@@ -250,7 +249,6 @@ export function createChildMonitorTracker(): MonitorTracker {
 					callCwd: typeof msg.cwd === "string" ? msg.cwd : undefined,
 				});
 				if (decision.ok) {
-					startAttempted = true;
 					reply({
 						version: CHILD_MONITOR_GATE_VERSION,
 						admitted: true,
@@ -345,11 +343,9 @@ export function createChildMonitorTracker(): MonitorTracker {
 			}
 		},
 		async stopActive() {
-			const shouldStop = active.size > 0 || startAttempted;
 			active.clear();
-			startAttempted = false;
 			notify();
-			if (!shouldStop || !events || expectedSessionId === undefined) return;
+			if (!events || expectedSessionId === undefined) return;
 			const pending: Promise<unknown>[] = [];
 			events.emit(CHILD_MONITOR_STOP_ALL_EVENT, {
 				sessionId: expectedSessionId,
