@@ -762,20 +762,10 @@ test("review-coherence ships read-only git tools, round binding, refute-before-r
 	assert.ok(body.includes("`[advisory]`"));
 	for (const clause of [
 		"No praise, no summary, no restating the diff.",
-		"`Whole change:` and `Local design:` conclusions with evidence, including tests and fixtures",
+		"After the findings or `No findings.`, always give short `Whole change:` and `Local design:` conclusions with evidence, including tests and fixtures",
 		"any material gaps",
 	]) {
 		assert.ok(body.includes(clause), `review-coherence missing clause: ${clause}`);
-	}
-	const handoff = readText("skills/code-review/SKILL.md");
-	for (const clause of [
-		"owner decisions, and applicable prior dispositions",
-		"this critic cannot fetch the issue itself",
-		"A material unread surface or other material gap leaves the slot `PENDING`",
-		"a truncated diff recovered by path is not itself a gap",
-		"Name the gap when retrying",
-	]) {
-		assert.ok(handoff.includes(clause), `review handoff missing clause: ${clause}`);
 	}
 });
 
@@ -1456,6 +1446,17 @@ test("code-review step 4 holds the slot table, independent per-slot retry, and s
 		ship.includes("Follow `code-review` step 4 for who may review, the design triggers that add `review-coherence`"),
 	);
 	assert.ok(!ship.includes("code-reviewer"));
+	for (const clause of [
+		"For `review-coherence`, check its native binding and findings instead of the axis format.",
+		"Verify both `Whole change:` and `Local design:` conclusions against the evidence, including changed tests and fixtures.",
+		"owner decisions, and applicable prior dispositions",
+		"this critic cannot fetch the issue itself",
+		"A material unread surface or other material gap leaves the slot `PENDING`",
+		"a truncated diff recovered by path is not itself a gap",
+		"Name the gap when retrying",
+	]) {
+		assert.ok(review.includes(clause), `review handoff missing clause: ${clause}`);
+	}
 });
 
 for (const status of STATUS_LITERALS) {

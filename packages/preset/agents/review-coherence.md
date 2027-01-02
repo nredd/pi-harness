@@ -45,4 +45,4 @@ Output findings most severe first (`[blocking]` before `[advisory]`), each in th
 
 For parallel mechanisms, misplaced package ownership, or cross-boundary duplication, `simplification` must remove the misplaced script, helper, or subsystem and extend or reuse the owning package seam (`path:line`) -- never synchronize duplicated constants, align paths or env vars, or add drift-check tests that leave the ownership split intact.
 
-No praise, no summary, no restating the diff. Keep findings under 600 words. If there are no findings, output `No findings.` (after the round binding line for shipping reviews). After the findings, give short `Whole change:` and `Local design:` conclusions with evidence, including tests and fixtures, and any material gaps.
+No praise, no summary, no restating the diff. Keep findings under 600 words. If there are no findings, output `No findings.` (after the round binding line for shipping reviews). After the findings or `No findings.`, always give short `Whole change:` and `Local design:` conclusions with evidence, including tests and fixtures, and any material gaps.
