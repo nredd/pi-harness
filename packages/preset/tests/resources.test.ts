@@ -324,7 +324,7 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 			"Implement routine in-scope safety work directly",
 			"invariants and adversarial-cases note before safety implementation",
 			"only when safety boundaries or tradeoffs are genuinely ambiguous or disputed",
-			"Turn each critic scenario into a failing test",
+			"Turn each confirmed critic scenario into a failing test, extending an existing test first",
 			"Mutation-check the tests",
 			"Self-review before dispatching reviewers",
 			"Before committing each green step, run the repo's full gate",
@@ -2627,7 +2627,9 @@ test("two-tier Safety escalation keeps forward progress autonomous and gives par
 		),
 		"retired blanket owner-escalation rule must not return",
 	);
-	assert.ok(ship.includes("including in-scope structural hardening when reviews surface distinct new edge cases"));
+	assert.ok(
+		contract.includes("(5) a fix would add persistence, validation or lifecycle machinery the issue did not ask for"),
+	);
 	assert.ok(ship.includes("escalate to the parent only when a worker escalation trigger fires"));
 	assert.ok(
 		merge.includes(
