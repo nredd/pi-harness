@@ -67,7 +67,7 @@ export function missingCoherenceOwnershipClauses(prompt: string): string[] {
 	const clauses: Record<string, boolean> = {
 		"description mentions misplaced package ownership": /^description:[^\n]*misplaced package ownership/m.test(prompt),
 		"refute inspects owning package setup and entrypoint paths":
-			/Refute before reporting:[^\n]*Before accepting any new helper, root script \(e\.g\. under `scripts\/`\), CLI, or subsystem, identify which package or module owns the domain, state, or configuration and inspect its existing setup, lifecycle, command, and entrypoint paths \(`find`, `grep`, `read`\)/m.test(
+			/Before accepting any new helper, root script \(e\.g\. under `scripts\/`\), CLI, or subsystem, identify which package or module owns the domain, state, or configuration and inspect its existing setup, lifecycle, command, and entrypoint paths \(`find`, `grep`, `read`\)/m.test(
 				prompt,
 			),
 		"eight falsifiable structural checks": prompt.includes("eight falsifiable structural checks"),
