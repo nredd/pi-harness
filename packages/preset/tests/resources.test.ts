@@ -735,6 +735,7 @@ test("review-coherence ships read-only git tools, round binding, refute-before-r
 		"ext:pi-dev-tools/git_status",
 	]);
 	assert.deepEqual(list(frontmatter.extensions), ["pi-dev-tools"]);
+	assert.equal(frontmatter.allowed_subagents, "review-coherence");
 	assert.equal(frontmatter.skills, false);
 	assert.equal(frontmatter.max_turns, 40);
 	assert.equal(frontmatter.prompt_mode, "replace");
@@ -743,6 +744,7 @@ test("review-coherence ships read-only git tools, round binding, refute-before-r
 	assert.ok(body.includes("`Mode: <mode>; Original base: <sha>; Review base: <sha>; HEAD: <sha>`"));
 	assert.ok(body.includes("Refute before reporting"));
 	assert.ok(body.includes("No findings."));
+	assert.ok(!body.includes("is the expected good outcome"));
 	for (const check of [
 		"Single-adapter seam",
 		"Shallow pass-through",
@@ -750,7 +752,7 @@ test("review-coherence ships read-only git tools, round binding, refute-before-r
 		"Complected concerns",
 		"Stacked implicit micro-assumptions",
 		"Chesterton's Fence",
-		"Copy-paste script/infra bloat",
+		"Copy-paste script/infra or test/fixture bloat",
 		"Misplaced package ownership / cross-boundary duplication",
 	]) {
 		assert.ok(body.includes(check), `review-coherence missing check: ${check}`);
@@ -761,6 +763,15 @@ test("review-coherence ships read-only git tools, round binding, refute-before-r
 	assert.ok(body.includes("`[blocking]`"));
 	assert.ok(body.includes("`[advisory]`"));
 	for (const clause of [
+		"Map the touched packages before reading hunks.",
+		"Isolate large diffs by slice",
+		"Sub-pass: whole-change",
+		"Sub-pass: local-design",
+		"Sub-pass: tests-and-fixtures",
+		"Evaluate additions per distinct capability, never per file alone",
+		"unasked persistence, validation, or lifecycle machinery",
+		"the interface is the test surface",
+		"substantial duplicated test/fixture/infra harnesses",
 		"No praise, no summary, no restating the diff.",
 		"Output `No findings.` only for a clean and complete review.",
 		"After the binding and findings or `No findings.`, give short `Whole change:` and `Local design:` conclusions with evidence, including tests and fixtures",
@@ -1484,9 +1495,16 @@ test("code-review step 4 holds the slot table, independent per-slot retry, and s
 		"a truncated diff recovered by path is not itself a gap",
 		"Retry a materially incomplete slot once per pinned round, whatever the gap or holder, naming the gap; a handoff says the retry is spent.",
 		"Then keep it `PENDING`: a worker hands it to its parent; a parent parks it for the owner with the exact gap.",
+		"except a slot whose gap retry is spent",
 	]) {
 		assert.ok(step4.includes(clause), `review handoff missing clause: ${clause}`);
 	}
+	const spentRetryHandback = (reviewText: string, shipText: string): boolean =>
+		reviewText.includes("except a slot whose gap retry is spent") &&
+		shipText.includes("or one whose gap retry is spent");
+	assert.ok(spentRetryHandback(review, ship));
+	assert.ok(!spentRetryHandback(mutate(review, "except a slot whose gap retry is spent", ""), ship));
+	assert.ok(!spentRetryHandback(review, mutate(ship, "or one whose gap retry is spent", "")));
 	assert.ok(
 		readText("skills/shipping-contract/SKILL.md").includes(
 			"(verify `review-coherence` reports per `code-review` step 4)",
@@ -1934,7 +1952,8 @@ test("checkout defaults leave providers, models, credentials and machine policy 
 		JSON.stringify(defaults),
 		/enabledModels|apiKey|httpProxy|externalEditor|shellPath|trackingId|deviceId|https?:|\b(?:claude-|gpt-)/i,
 	);
-	assert.equal(subagents.maxSubagentDepth, 3);
+	assert.equal(subagents.maxSubagentDepth, 4);
+	assert.equal(subagents.maxActiveSubagents, 36);
 	const roles = personal.agentModels as Record<string, string>;
 	for (const [role, tier] of Object.entries(roles)) {
 		assert.ok(["*", ...AGENTS].includes(role), role);

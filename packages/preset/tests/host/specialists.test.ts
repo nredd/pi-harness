@@ -44,7 +44,7 @@ const SURFACES: Record<string, { required: string[]; forbidden: string[] }> = {
 		forbidden: [...GH_CONTEXT, GH_DIFF, ...MUTATIONS],
 	},
 	"review-coherence": {
-		required: [...READS, ...GIT_READS],
+		required: [...READS, ...GIT_READS, "Agent"],
 		forbidden: [...GH_CONTEXT, GH_DIFF, ...MUTATIONS, ...WEB],
 	},
 	"memory-sleep": {

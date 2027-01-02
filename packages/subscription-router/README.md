@@ -462,7 +462,7 @@ specialist suffixes, and never borrows a different tier to fill a gap.
 | `review` | Sonnet | Sol | Neon, xhigh | |
 | `review-standards` | Sonnet | Sol | Neon, xhigh | |
 | `review-spec` | Sonnet | Sol | Neon, xhigh | |
-| `review-coherence` | Opus | Sol | Neon, xhigh | |
+| `review-coherence` | Opus, high | Sol, xhigh | Neon, xhigh | |
 
 All eight use `policy: { version: 1, kind: "diversity-balanced", stickiness: "continuation" }` and `exhaustionPolicy: "wait"`, so they take the [default margin](#defaults-open-to-change). See the [routing policy](#routing-policy)
 for selection and `/router explain cheap` for a fresh forecast.

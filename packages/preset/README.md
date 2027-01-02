@@ -260,8 +260,9 @@ under Node and Bun. Run `make -C packages/preset check` from the root for the pa
   Personal role assignments reference tiers only. Restricted children use the physical
   candidates the router selects from Pi's current catalog. `general-purpose`, `debugger`,
   `orchestrator`, and `principal-investigator` load the router in the child (`extensions: true`
-  with `exclude_extensions: pi-memory`), and `maxSubagentDepth` is `3` so `@orchestrator` can
-  dispatch `general-purpose` workers that run nested `review-*` and `critic` subagents.
+  with `exclude_extensions: pi-memory`), and `maxSubagentDepth` is `4` (with `maxActiveSubagents`:
+  `36`) so `@orchestrator` can dispatch `general-purpose` workers that run nested `review-*` and
+  `critic` subagents, including `review-coherence`'s internal sub-passes on large diffs.
   Search tries configured SearXNG, Exa, DuckDuckGo and Keenable in order. Explicit provider
   selection wins. The preset keeps raw results and disables the browser and curator.
   The installer puts every `alwaysActive` tool into `neverDefer` too (including `update_steps`,

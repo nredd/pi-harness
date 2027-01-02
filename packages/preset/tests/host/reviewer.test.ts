@@ -2,7 +2,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getCurrentSystemPrompt } from "@earendil-works/pi-ai/utils/transcript";
-import { toolCall } from "@nredd/pi-test-lib/faux";
+import { toolCall, toolCalls } from "@nredd/pi-test-lib/faux";
 import { git, makeGitFixture } from "@nredd/pi-test-lib/git";
 import type { Harness } from "@nredd/pi-test-lib/harness";
 import { fauxAssistantMessage, getMessageText } from "@nredd/pi-test-lib/harness";
@@ -79,18 +79,95 @@ it.each(["review-standards", "review-spec"])(
 	},
 );
 
-it("reviewer review-coherence exposes read-only file and git tools without web, edit, write, or shell", async () => {
+it("reviewer review-coherence exposes read-only file, git, and nested review tools without web, edit, write, or shell", async () => {
 	const answer = await ask(h, "review-coherence", [listTools]);
 	expect(answer.startsWith("TOOLS "), answer).toBe(true);
 	expect(answer.slice(6).trim().split(",").sort()).toEqual([
+		"Agent",
 		"find",
+		"get_subagent_result",
 		"git_diff",
 		"git_log",
 		"git_show",
 		"git_status",
 		"grep",
 		"read",
+		"steer_subagent",
+		"stop_subagent",
 	]);
+});
+
+it("depth-3 review-coherence fans out parallel review-coherence sub-passes whose depth-4 leaves have only the 7 read-only tools", async () => {
+	const nestedHome = isolateStackHome();
+	const nested = await agentStack(nestedHome.root, {
+		subagents: { maxSubagentDepth: 4, maxActiveSubagents: 36, nestedSubagentReserve: 2 },
+	});
+	try {
+		const model = `${nested.getModel().provider}/${nested.getModel().id}`;
+		const answer = await ask(nested, "orchestrator", [
+			toolCall("Agent", {
+				subagent_type: "general-purpose",
+				description: "depth-2 worker",
+				prompt: "run coherence review",
+				model,
+				run_in_background: false,
+			}),
+			toolCall("Agent", {
+				subagent_type: "review-coherence",
+				description: "depth-3 lead",
+				prompt: "review large diff",
+				model,
+				run_in_background: false,
+			}),
+			toolCalls(
+				{
+					name: "Agent",
+					args: {
+						subagent_type: "review-coherence",
+						description: "whole-change sub-pass",
+						prompt: "Sub-pass: whole-change",
+						run_in_background: false,
+					},
+				},
+				{
+					name: "Agent",
+					args: {
+						subagent_type: "review-coherence",
+						description: "local-design sub-pass",
+						prompt: "Sub-pass: local-design",
+						run_in_background: false,
+					},
+				},
+				{
+					name: "Agent",
+					args: {
+						subagent_type: "review-coherence",
+						description: "tests sub-pass",
+						prompt: "Sub-pass: tests-and-fixtures",
+						run_in_background: false,
+					},
+				},
+			),
+			listTools,
+			listTools,
+			listTools,
+			report,
+			report,
+			report,
+		]);
+		const leafMatches = [...answer.matchAll(/TOOLS ([^\n]+)/g)].map((m) => m[1]?.trim());
+		expect(leafMatches).toEqual([
+			"find,git_diff,git_log,git_show,git_status,grep,read",
+			"find,git_diff,git_log,git_show,git_status,grep,read",
+			"find,git_diff,git_log,git_show,git_status,grep,read",
+		]);
+	} finally {
+		try {
+			await closeAgentStack(nested);
+		} finally {
+			nestedHome.cleanup();
+		}
+	}
 });
 
 it("reviewer executes read-only file and git inspection tools", async () => {
