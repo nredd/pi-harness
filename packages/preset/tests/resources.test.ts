@@ -760,6 +760,15 @@ test("review-coherence ships read-only git tools, round binding, refute-before-r
 	}
 	assert.ok(body.includes("`[blocking]`"));
 	assert.ok(body.includes("`[advisory]`"));
+	for (const clause of [
+		"No praise, no summary, no restating the diff.",
+		"Output `No findings.` only for a clean and complete review.",
+		"After the binding and findings or `No findings.`, give short `Whole change:` and `Local design:` conclusions with evidence, including tests and fixtures",
+		"any material gaps",
+		"Scope `Whole change:` to the prompt's review range (in `corrective`, how the delta affects the accepted design).",
+	]) {
+		assert.ok(body.includes(clause), `review-coherence missing clause: ${clause}`);
+	}
 });
 
 test("review-coherence prompt enforces misplaced package ownership with mutation negative controls", () => {
@@ -1466,6 +1475,23 @@ test("code-review step 4 holds the slot table, independent per-slot retry, and s
 		ship.includes("Follow `code-review` step 4 for who may review, the design triggers that add `review-coherence`"),
 	);
 	assert.ok(!ship.includes("code-reviewer"));
+	for (const clause of [
+		"For `review-coherence`, check its native binding and findings instead of the axis format.",
+		"Verify both `Whole change:` and `Local design:` conclusions against the evidence, including changed tests and fixtures.",
+		"the issue or spec, owner decisions, and applicable prior dispositions",
+		"this critic cannot fetch the issue itself",
+		"A material unread surface or other material gap leaves the slot `PENDING`",
+		"a truncated diff recovered by path is not itself a gap",
+		"Retry a materially incomplete slot once per pinned round, whatever the gap or holder, naming the gap; a handoff says the retry is spent.",
+		"Then keep it `PENDING`: a worker hands it to its parent; a parent parks it for the owner with the exact gap.",
+	]) {
+		assert.ok(step4.includes(clause), `review handoff missing clause: ${clause}`);
+	}
+	assert.ok(
+		readText("skills/shipping-contract/SKILL.md").includes(
+			"(verify `review-coherence` reports per `code-review` step 4)",
+		),
+	);
 });
 
 for (const status of STATUS_LITERALS) {

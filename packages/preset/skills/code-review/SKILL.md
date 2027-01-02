@@ -75,7 +75,7 @@ For every invocation, record axis, mode, original base, review base, HEAD, ident
 Every reviewer prompt includes the repository path, the selected mode, the full `Original base`, `Review base`, and `Reviewed HEAD` SHAs, and the selected mode's diff command and commit list from step 1.
 
 - **Standards prompt** (`Axis: Standards`): include the standards file paths/excerpts, the `codebase-design` path, the list of additions and any repo overrides, all from step 3.
-- **Design critic prompt** (`review-coherence`): include the `codebase-design` path and the same list.
+- **Design critic prompt** (`review-coherence`): include the `codebase-design` path and the same list, the issue or spec, owner decisions, and applicable prior dispositions. Paste the context: this critic cannot fetch the issue itself.
 - **Spec prompt** (`Axis: Spec`): include the spec text or issue details with clear line/section references.
 
 Always run the Spec review. When absence is verified in step 2, explicitly supply "No spec available." and the full SHAs so it returns the no-spec receipt. An unlocated spec without confirmation is not verified absence; ask before dispatch (a delegated worker asks its parent).
@@ -84,7 +84,8 @@ Verify each returned report on substance before accepting. Never accept a self-r
 - `HEAD` matches `<reviewed-head>`, or `<reviewed-head>` remains an ancestor of current `HEAD` with only a minimal/mechanical follow-up in `<reviewed-head>..<current-head>` (carried forward with the delta noted, or covered by a `corrective` delta); never accept a report from rewritten non-ancestor history or across an unreviewed substantive change.
 - The report states the matching `Axis`, `Mode`, full `Original base`, `Review base`, and `Reviewed HEAD` (40 or 64 lowercase hex characters; never abbreviated).
 - `Checked:` is non-empty and covers the changed files / rules, and `Findings:` lists structured findings or `None.` without unreported gaps. Do not abort or guess on a gap; report any unreadable file or diff explicitly.
-- If one slot fails, is incomplete, or targets the wrong SHA/range, retry **only that slot** on the pinned round; do not discard or invalidate another healthy slot.
+- For `review-coherence`, check its native binding and findings instead of the axis format. Verify both `Whole change:` and `Local design:` conclusions against the evidence, including changed tests and fixtures. A material unread surface or other material gap leaves the slot `PENDING`; a truncated diff recovered by path is not itself a gap.
+- If one slot fails, is incomplete, or targets the wrong SHA/range, retry **only that slot** on the pinned round; do not discard or invalidate another healthy slot. Retry a materially incomplete slot once per pinned round, whatever the gap or holder, naming the gap; a handoff says the retry is spent. Then keep it `PENDING`: a worker hands it to its parent; a parent parks it for the owner with the exact gap.
 
 **Review roles & required slots:**
 
