@@ -97,7 +97,7 @@ describe("createChildMonitorTracker", () => {
 			);
 		});
 
-		// Calling stopActive before bind, binding a mock without an event bus, or stopping with no monitors is a clean no-op.
+		// Calling stopActive before a session and event bus are bound is a clean no-op.
 		tracker.setSessionId(undefined);
 		tracker.bind({} as never);
 		await tracker.stopActive();
@@ -133,7 +133,7 @@ describe("createChildMonitorTracker", () => {
 		expect(stopAllSessions).toEqual(["child-1"]);
 		expect(tracker.hasActive()).toBe(false);
 		await tracker.stopActive();
-		expect(stopAllSessions).toEqual(["child-1"]);
+		expect(stopAllSessions).toEqual(["child-1", "child-1"]);
 	});
 
 	it("attaches to a session and resolves waitForEvent on monitor lifecycle, session events, or abort", async () => {
@@ -432,7 +432,7 @@ describe("createChildMonitorTracker", () => {
 			session.emitEvent({ type: "agent_settled" } as never);
 			expect(tracker.hasActive()).toBe(false);
 
-			// endRun revokes live wake permission; stopActive runs stop-all if startAttempted is set even with active=0.
+			// endRun revokes live wake permission.
 			tracker.endRun();
 			bus.emit(CHILD_MONITOR_GATE_EVENT, {
 				version: CHILD_MONITOR_GATE_VERSION,
@@ -456,7 +456,7 @@ describe("createChildMonitorTracker", () => {
 			expect(replies.at(-1)).toEqual({ version: CHILD_MONITOR_GATE_VERSION, allowed: true });
 			expect(bare.hasActive()).toBe(false);
 		});
-		// Check stopActive emits stop-all when gate start ran even if active is empty, while pure admitToolCall does not arm it.
+		// Stop all session-owned tasks whether or not a monitor start was attempted.
 		const midSpawn = createChildMonitorTracker();
 		const midBus = fakeBus();
 		const stoppedMid: string[] = [];
@@ -471,7 +471,7 @@ describe("createChildMonitorTracker", () => {
 		midSpawn.beginRun({ authorizedCwd: midDir, isPlanning: () => false });
 		expect(midSpawn.admitToolCall("monitor_start", { argv: ["make", "check"] }, midDir)).toBeUndefined();
 		await midSpawn.stopActive();
-		expect(stoppedMid).toEqual([]);
+		expect(stoppedMid).toEqual(["s-mid"]);
 
 		midBus.emit(CHILD_MONITOR_GATE_EVENT, {
 			version: CHILD_MONITOR_GATE_VERSION,
@@ -482,7 +482,7 @@ describe("createChildMonitorTracker", () => {
 			reply: () => {},
 		});
 		await midSpawn.stopActive();
-		expect(stoppedMid).toEqual(["s-mid"]);
+		expect(stoppedMid).toEqual(["s-mid", "s-mid"]);
 	});
 });
 
