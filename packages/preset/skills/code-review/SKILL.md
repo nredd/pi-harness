@@ -85,7 +85,7 @@ Verify each returned report on substance before accepting. Never accept a self-r
 - The report states the matching `Axis`, `Mode`, full `Original base`, `Review base`, and `Reviewed HEAD` (40 or 64 lowercase hex characters; never abbreviated).
 - `Checked:` is non-empty and covers the changed files / rules, and `Findings:` lists structured findings or `None.` without unreported gaps. Do not abort or guess on a gap; report any unreadable file or diff explicitly.
 - For `review-coherence`, check its native binding and findings instead of the axis format. Verify both `Whole change:` and `Local design:` conclusions against the evidence, including changed tests and fixtures. A material unread surface or other material gap leaves the slot `PENDING`; a truncated diff recovered by path is not itself a gap.
-- If one slot fails, is incomplete, or targets the wrong SHA/range, retry **only that slot** on the pinned round; do not discard or invalidate another healthy slot. Retry a materially incomplete review only once, naming the gap. If it repeats, stop and keep the slot `PENDING`: a worker hands it to its parent, and a parent parks it for the owner with the exact gap.
+- If one slot fails, is incomplete, or targets the wrong SHA/range, retry **only that slot** on the pinned round; do not discard or invalidate another healthy slot. Retry a materially incomplete slot once per pinned round, whatever the gap or holder, naming the gap; a handoff says the retry is spent. Then keep it `PENDING`: a worker hands it to its parent; a parent parks it for the owner with the exact gap.
 
 **Review roles & required slots:**
 
