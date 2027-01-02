@@ -1,5 +1,5 @@
 /** Scheduler, schedule store and schedule menu branches: real stores, owned clock, stub manager/pi/ctx. */
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionAPI, type ExtensionContext, ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
@@ -129,10 +129,9 @@ describe("scheduler branches", () => {
 	it("keeps a job armed when its removal cannot be saved", () => {
 		const f = setup();
 		const job = f.scheduler.addJob(input);
-		const saved = readFileSync(f.path, "utf-8");
-		writeFileSync(f.path, "{");
+		mkdirSync(`${f.path}.tmp`);
 		expect(f.scheduler.removeJob(job.id)).toBe(false);
-		writeFileSync(f.path, saved);
+		rmdirSync(`${f.path}.tmp`);
 		f.clock.advance(1000);
 		expect(f.spawn).toHaveBeenCalledOnce();
 	});
@@ -682,7 +681,7 @@ describe("schedule menu rendering", () => {
 	});
 
 	function menu(jobs: ScheduledSubagent[], next: Record<string, string | undefined>, pick: number) {
-		const removeJob = vi.fn(() => true);
+		const removeJob = vi.fn();
 		const scheduler = { isActive: () => true, list: () => jobs, getNextRun: (id: string) => next[id], removeJob };
 		const select = vi.fn(async (_title: string, labels: string[]) => labels[pick]);
 		const confirm = vi.fn(async (_title: string, _body: string) => false);
@@ -717,24 +716,18 @@ describe("schedule menu rendering", () => {
 		expect(labels[4]).toMatch(/^5\. ✓ +garbled .*next — +last —/);
 	});
 
-	it("says when the cancellation was not saved", async () => {
-		const m = menu([job({})], {}, 0);
-		m.confirm.mockResolvedValue(true);
-		m.removeJob.mockReturnValue(false);
-		await m.run();
-		expect(m.ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/Could not cancel "job"/), "warning");
-	});
-
-	it("calls a job that is already gone cancelled", async () => {
+	it.each([
+		["Cancelled", "info", true],
+		["Could not cancel", "warning", false],
+	])("reports %s by whether the job is still listed", async (text, level, gone) => {
 		const jobs = [job({})];
 		const m = menu(jobs, {}, 0);
 		m.confirm.mockResolvedValue(true);
 		m.removeJob.mockImplementation(() => {
-			jobs.length = 0;
-			return false;
+			if (gone) jobs.length = 0;
 		});
 		await m.run();
-		expect(m.ctx.ui.notify).toHaveBeenCalledExactlyOnceWith('Cancelled "job".', "info");
+		expect(m.ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`${text} "job"`), level);
 	});
 
 	it("truncates a long prompt and shows a missing next run in the cancel details", async () => {

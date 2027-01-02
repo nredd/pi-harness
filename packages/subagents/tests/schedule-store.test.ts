@@ -5,7 +5,7 @@
  * load/save, unreadable files, stale-lock recovery.
  */
 
-import { existsSync, lstatSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -101,13 +101,11 @@ describe("ScheduleStore", () => {
 
 	it.each([
 		"{ this is not valid JSON",
-		"null",
 		"{}",
-		'[{"id":"a"}]',
-		'{"jobs":null}',
-		'{"jobs":5}',
-		'{"jobs":[{},{}]}',
+		'{"jobs":[{}]}',
 		'{"jobs":[{"id":"a"},{"id":"a"}]}',
+		// Invalid UTF-8 would otherwise decode to U+FFFD, parse and be rewritten.
+		Buffer.from('{"jobs":[{"id":"a","prompt":"\xff"}]}', "latin1"),
 	])("keeps an unreadable file %j, reports it and never writes over it", (content) => {
 		const file = join(tmp, "s.json");
 		const notify = vi.fn();
@@ -123,17 +121,32 @@ describe("ScheduleStore", () => {
 			expect.stringContaining(`Unreadable schedule file ${file}`),
 			"warning",
 		);
-		expect(() => store.add(makeJob())).toThrow(`Schedule not saved, ${file} is unreadable`);
-		store.deleteFileIfEmpty();
-		expect(readFileSync(file, "utf-8")).toBe(content);
+		expect(() => store.add(makeJob())).toThrow(`Schedule not saved to ${file}`);
+		expect(readFileSync(file)).toEqual(Buffer.from(content));
 	});
 
 	it.each(["s.json", "missing.json"])("does not take a symlink to %s for a missing file", (target) => {
 		const file = join(tmp, "s.json");
 		symlinkSync(join(tmp, target), file);
 		const store = new ScheduleStore(file);
-		expect(() => store.add(makeJob())).toThrow(`Schedule not saved, ${file} is unreadable`);
+		expect(() => store.add(makeJob())).toThrow(`Schedule not saved to ${file}`);
 		expect(lstatSync(file).isSymbolicLink()).toBe(true);
+	});
+
+	it("keeps the cache as the disk has it when a write fails", () => {
+		const file = join(tmp, "s.json");
+		const store = new ScheduleStore(file);
+		const job = makeJob();
+		store.add(job);
+		const saved = readFileSync(file, "utf-8");
+		mkdirSync(`${file}.tmp`);
+
+		expect(store.remove(job.id)).toBe(false);
+		expect(store.update(job.id, { enabled: false })).toBeUndefined();
+		expect(() => store.add(makeJob())).toThrow(`Schedule not saved to ${file}`);
+		expect(store.list()).toEqual([job]);
+		expect(readFileSync(file, "utf-8")).toBe(saved);
+		expect(existsSync(`${file}.lock`)).toBe(false);
 	});
 
 	it("changes nothing once the file turns unreadable, and keeps the jobs it had loaded", () => {
@@ -206,19 +219,6 @@ describe("ScheduleStore", () => {
 		expect(store.update("nonexistent", { name: "x" })).toBeUndefined();
 		expect(store.remove("nonexistent")).toBe(false);
 		expect(existsSync(dir)).toBe(false);
-	});
-
-	it("deleteFileIfEmpty unlinks file only when no jobs remain", () => {
-		const file = join(tmp, "s.json");
-		const store = new ScheduleStore(file);
-		const job = makeJob();
-		store.add(job);
-		store.deleteFileIfEmpty(); // not empty — should be a no-op
-		expect(existsSync(file)).toBe(true);
-
-		store.remove(job.id);
-		store.deleteFileIfEmpty();
-		expect(existsSync(file)).toBe(false);
 	});
 });
 

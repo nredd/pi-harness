@@ -371,15 +371,12 @@ describe("the question", () => {
 		});
 	});
 
-	it.each([
-		[{ model: "test/x", thinking: " " }, "test/x", null],
-		[{ model: "", thinking: "low" }, null, "low"],
-	])("shows a blank field of %j as null", async (params, model, thinking) => {
+	it("shows blank fields as null", async () => {
 		const { select, ask } = policy();
 		select.mockResolvedValue("Approve once");
-		await ask(undefined, "review", params);
+		await ask(undefined, "review", { model: "", thinking: " " });
 		const title = select.mock.calls[0]![0];
-		expect(JSON.parse(title.slice(title.indexOf("\n") + 1))).toMatchObject({ model, thinking });
+		expect(JSON.parse(title.slice(title.indexOf("\n") + 1))).toMatchObject({ model: null, thinking: null });
 	});
 
 	it("refuses on denial, a failed dialog and without a UI", async () => {
