@@ -2627,7 +2627,9 @@ test("two-tier Safety escalation keeps forward progress autonomous and gives par
 		),
 		"retired blanket owner-escalation rule must not return",
 	);
-	assert.ok(contract.includes("Ask the parent before adding persistence, validation or lifecycle machinery"));
+	assert.ok(
+		contract.includes("(5) a fix would add persistence, validation or lifecycle machinery the issue did not ask for"),
+	);
 	assert.ok(ship.includes("escalate to the parent only when a worker escalation trigger fires"));
 	assert.ok(
 		merge.includes(
