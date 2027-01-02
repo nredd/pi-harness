@@ -73,8 +73,8 @@ export class OverridePolicy {
 			caller,
 			target: route.agentType,
 			route: selection.tierBinding ?? (model ? `${model.provider}/${model.id}` : "session default"),
-			model: params.model ?? null,
-			thinking: params.thinking ?? null,
+			model: passed(params.model) ?? null,
+			thinking: passed(params.thinking) ?? null,
 		})}`;
 		if ((await this.ask(root, title, signal)) !== "Approve once")
 			throw new Error(overrideRefusal(fields, "denied, cancelled or timed out"));
@@ -101,7 +101,10 @@ export class OverridePolicy {
 			const timer = this.clock.setTimeout(cancel, 60_000);
 			try {
 				const choices = ["Deny", "Approve once"];
-				return await Promise.race([aborted, root.ui.select(title, choices, { signal: question.signal })]);
+				return await Promise.race([
+					aborted,
+					root.ui.select(title, choices, { signal: question.signal, blockedKind: "permission" }),
+				]);
 			} catch {
 				return undefined;
 			} finally {

@@ -10,8 +10,10 @@
  * from disk, applies the change, atomic-writes via temp+rename, releases.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { emitDiagnostic } from "./diagnostics.ts";
+import { errorMessage } from "./error-message.ts";
 import type { RunOwner, ScheduledSubagent, ScheduleStoreData } from "./types.ts";
 
 const LOCK_RETRY_MS = 50;
@@ -108,6 +110,8 @@ export class ScheduleStore {
 	private filePath: string;
 	private lockPath: string;
 	private jobs = new Map<string, ScheduledSubagent>();
+	/** The last load or save error, the `cause` of a refused `add`. */
+	private failure: unknown;
 
 	constructor(filePath: string) {
 		this.filePath = filePath;
@@ -130,15 +134,27 @@ export class ScheduleStore {
 		mkdirSync(dirname(this.filePath), { recursive: true });
 	}
 
-	/** Load from disk into the in-memory cache. Silent on parse errors. */
-	private load(): void {
-		if (!existsSync(this.filePath)) return;
+	/** Load from disk into the cache. An unreadable file is reported, keeps the cache and returns false. */
+	private load(): boolean {
 		try {
-			const data: ScheduleStoreData = JSON.parse(readFileSync(this.filePath, "utf-8"));
-			this.jobs.clear();
-			for (const j of data.jobs ?? []) this.jobs.set(j.id, j);
-		} catch {
-			/* corrupt — start fresh, next save rewrites */
+			const text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(this.filePath));
+			const data: ScheduleStoreData = JSON.parse(text);
+			if (!Array.isArray(data.jobs)) throw new Error("no jobs array");
+			const jobs = new Map(data.jobs.map((j) => [j.id, j]));
+			// A save writes the map back, so records without an id of their own would be dropped.
+			if (jobs.size !== data.jobs.length || ![...jobs.keys()].every((id) => typeof id === "string"))
+				throw new Error("jobs without a unique id");
+			this.jobs = jobs;
+			return true;
+		} catch (err) {
+			// A dangling symlink reads as ENOENT too, and a save would replace it.
+			const missing = (err as NodeJS.ErrnoException).code === "ENOENT";
+			if (missing && !lstatSync(this.filePath, { throwIfNoEntry: false })) return true;
+			this.failure = err;
+			emitDiagnostic(
+				`Unreadable schedule file ${this.filePath}, left as it is. Repair or move it, then /reload: ${errorMessage(err)}`,
+			);
+			return false;
 		}
 	}
 
@@ -150,14 +166,27 @@ export class ScheduleStore {
 		renameSync(tmp, this.filePath);
 	}
 
-	/** Acquire lock → reload → mutate → save → release. */
-	private withLock<T>(fn: () => T): T {
+	/**
+	 * Acquire lock → reload → mutate → save → release. Undefined, with the file and cache unchanged,
+	 * if the file is unreadable or the save fails: every mutation, claims included, then answers as
+	 * for a job it does not hold.
+	 */
+	private withLock<T>(fn: () => T): T | undefined {
 		this.ensureDir();
 		acquireLock(this.lockPath);
 		try {
-			this.load();
+			if (!this.load()) return undefined;
+			const onDisk = this.jobs;
+			this.jobs = new Map(onDisk);
 			const result = fn();
-			this.save();
+			try {
+				this.save();
+			} catch (err) {
+				this.jobs = onDisk;
+				this.failure = err;
+				emitDiagnostic(`Schedule file ${this.filePath} not saved: ${errorMessage(err)}`);
+				return undefined;
+			}
 			return result;
 		} finally {
 			releaseLock(this.lockPath);
@@ -181,10 +210,10 @@ export class ScheduleStore {
 		return this.jobs.get(id);
 	}
 
+	/** Throws when the job could not be saved. */
 	add(job: ScheduledSubagent): void {
-		this.withLock(() => {
-			this.jobs.set(job.id, job);
-		});
+		const saved = this.withLock(() => this.jobs.set(job.id, job));
+		if (!saved) throw new Error(`Schedule not saved to ${this.filePath}.`, { cause: this.failure });
 	}
 
 	/** `patch` may be a function of the freshly reloaded job, evaluated under the lock. */
@@ -280,17 +309,6 @@ export class ScheduleStore {
 	remove(id: string): boolean {
 		// No-op fast path — see update().
 		if (!this.jobs.has(id)) return false;
-		return this.withLock(() => this.jobs.delete(id));
-	}
-
-	/** Delete the backing file (used when no jobs remain, optional cleanup). */
-	deleteFileIfEmpty(): void {
-		if (this.jobs.size === 0 && existsSync(this.filePath)) {
-			try {
-				unlinkSync(this.filePath);
-			} catch {
-				/* ignore */
-			}
-		}
+		return this.withLock(() => this.jobs.delete(id)) ?? false;
 	}
 }

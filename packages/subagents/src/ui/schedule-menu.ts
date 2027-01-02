@@ -98,5 +98,8 @@ export async function showSchedulesMenu(ctx: ExtensionCommandContext, scheduler:
 	if (!ok) return;
 
 	scheduler.removeJob(job.id);
-	ctx.ui.notify(`Cancelled "${job.name}".`, "info");
+	// Still listed means it was not saved. Gone counts, also when another process cancelled it first.
+	if (scheduler.list().some((other) => other.id === job.id))
+		ctx.ui.notify(`Could not cancel "${job.name}" in the schedule file.`, "warning");
+	else ctx.ui.notify(`Cancelled "${job.name}".`, "info");
 }

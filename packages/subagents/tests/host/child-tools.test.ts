@@ -224,6 +224,25 @@ it("stops a child background bash on settle without stopping the parent's task",
 		expect(processes.calls).toHaveLength(2);
 		expect(processes.last.alive).toBe(false);
 		expect(parentProc.alive).toBe(true);
+
+		const [first] = h.eventsOfType("tool_execution_end").filter((e) => e.toolName === "Agent");
+		const resume = (first as { result: { details: { agentId: string } } }).result.details.agentId;
+		h.setResponses([
+			toolCall("Agent", {
+				subagent_type: "general-purpose",
+				description: "resume",
+				prompt: "again",
+				resume,
+				run_in_background: false,
+			}),
+			toolCall("bash", { command: "again", waitMsBeforeAsync: 500 }),
+			report,
+			fauxAssistantMessage("PARENT DONE"),
+		]);
+		await h.session.prompt("resume the child");
+		expect(processes.calls).toHaveLength(3);
+		expect(processes.last.alive).toBe(false);
+		expect(parentProc.alive).toBe(true);
 	} finally {
 		await closeAgentStack(h);
 		delete (globalThis as Record<symbol, unknown>)[OPTIONS];

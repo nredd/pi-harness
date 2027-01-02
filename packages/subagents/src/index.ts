@@ -3503,6 +3503,9 @@ Terse command-style prompts produce shallow, generic work.
 							: agentNotFound(latest);
 						return errorResult(`${continued}${why}`);
 					}
+					// Before either refusal below, which would send the caller to another way to reopen it.
+					const spent = manager.overrides.continuationRefusal(entry);
+					if (spent !== undefined) return errorResult(`${continued}${spent}`);
 					// The reopen is a fresh detached spawn: nothing can block on it here.
 					if (manager.inlineOnly) {
 						return errorResult(

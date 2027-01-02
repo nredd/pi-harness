@@ -331,9 +331,11 @@ export class SubagentScheduler {
 	removeJob(id: string): boolean {
 		const store = this.requireStore();
 		if (!store.get(id)) return false;
+		const ok = store.remove(id);
+		// Still listed means the removal was not saved: the job stays armed.
+		if (store.get(id)) return false;
 		this.unscheduleJob(id);
 		this.parkBudgets.delete(id);
-		const ok = store.remove(id);
 		if (ok) this.emit({ type: "removed", jobId: id });
 		return ok;
 	}
@@ -602,9 +604,8 @@ export class SubagentScheduler {
 	/** The deadline passed: stop timers and disable without firing. */
 	private expireJob(job: ScheduledSubagent): void {
 		this.unscheduleJob(job.id);
-		const patch = { enabled: false, nextRun: undefined };
-		this.requireStore().update(job.id, patch);
-		this.emit({ type: "updated", job: { ...job, ...patch } });
+		const updated = this.requireStore().update(job.id, { enabled: false, nextRun: undefined });
+		if (updated) this.emit({ type: "updated", job: updated });
 	}
 
 	private unscheduleJob(id: string): void {

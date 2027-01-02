@@ -1,5 +1,5 @@
 /** Scheduler, schedule store and schedule menu branches: real stores, owned clock, stub manager/pi/ctx. */
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ExtensionAPI, type ExtensionContext, ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
@@ -122,6 +122,25 @@ describe("scheduler branches", () => {
 		const job = f.scheduler.addJob(input);
 		new ScheduleStore(f.path).remove(job.id);
 		expect(f.scheduler.removeJob(job.id)).toBe(false);
+		expect(f.events.map((e) => e.type)).toEqual(["added"]);
+		expect(f.clock.pending).toBe(0);
+	});
+
+	it("keeps a job armed when its removal cannot be saved", () => {
+		const f = setup();
+		const job = f.scheduler.addJob(input);
+		mkdirSync(`${f.path}.tmp`);
+		expect(f.scheduler.removeJob(job.id)).toBe(false);
+		rmdirSync(`${f.path}.tmp`);
+		f.clock.advance(1000);
+		expect(f.spawn).toHaveBeenCalledOnce();
+	});
+
+	it("does not announce an expiry that was not saved", () => {
+		const f = setup();
+		f.scheduler.addJob({ ...input, schedule: "1h until +90s" });
+		mkdirSync(`${f.path}.tmp`);
+		f.clock.advance(90_000);
 		expect(f.events.map((e) => e.type)).toEqual(["added"]);
 		expect(f.clock.pending).toBe(0);
 	});
@@ -676,7 +695,7 @@ describe("schedule menu rendering", () => {
 		const select = vi.fn(async (_title: string, labels: string[]) => labels[pick]);
 		const confirm = vi.fn(async (_title: string, _body: string) => false);
 		const ctx = { ui: { select, confirm, notify: vi.fn() } };
-		return { run: () => showSchedulesMenu(ctx as never, scheduler as never), select, confirm, removeJob };
+		return { run: () => showSchedulesMenu(ctx as never, scheduler as never), ctx, select, confirm, removeJob };
 	}
 
 	it("formats relative times and status icons for every range", async () => {
@@ -704,6 +723,20 @@ describe("schedule menu rendering", () => {
 		expect(labels[2]).toMatch(/^3\. ! +hours .*next in 3h +last 3h ago/);
 		expect(labels[3]).toMatch(/^4\. ⋯ +days .*next in 2d +last 2d ago/);
 		expect(labels[4]).toMatch(/^5\. ✓ +garbled .*next — +last —/);
+	});
+
+	it.each([
+		["Cancelled", "info", true],
+		["Could not cancel", "warning", false],
+	])("reports %s by whether the job is still listed", async (text, level, gone) => {
+		const jobs = [job({})];
+		const m = menu(jobs, {}, 0);
+		m.confirm.mockResolvedValue(true);
+		m.removeJob.mockImplementation(() => {
+			if (gone) jobs.length = 0;
+		});
+		await m.run();
+		expect(m.ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`${text} "job"`), level);
 	});
 
 	it("truncates a long prompt and shows a missing next run in the cancel details", async () => {
