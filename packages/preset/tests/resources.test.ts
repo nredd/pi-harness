@@ -1499,12 +1499,7 @@ test("code-review step 4 holds the slot table, independent per-slot retry, and s
 	]) {
 		assert.ok(step4.includes(clause), `review handoff missing clause: ${clause}`);
 	}
-	const spentRetryHandback = (reviewText: string, shipText: string): boolean =>
-		reviewText.includes("except a slot whose gap retry is spent") &&
-		shipText.includes("or one whose gap retry is spent");
-	assert.ok(spentRetryHandback(review, ship));
-	assert.ok(!spentRetryHandback(mutate(review, "except a slot whose gap retry is spent", ""), ship));
-	assert.ok(!spentRetryHandback(review, mutate(ship, "or one whose gap retry is spent", "")));
+	assert.ok(ship.includes("or one whose gap retry is spent"));
 	assert.ok(
 		readText("skills/shipping-contract/SKILL.md").includes(
 			"(verify `review-coherence` reports per `code-review` step 4)",

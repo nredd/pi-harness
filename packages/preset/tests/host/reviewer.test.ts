@@ -98,9 +98,16 @@ it("reviewer review-coherence exposes read-only file, git, and nested review too
 });
 
 it("depth-3 review-coherence fans out parallel review-coherence sub-passes whose depth-4 leaves have only the 7 read-only tools", async () => {
+	const defaults = JSON.parse(readFileSync(join(packageDir("preset"), "settings/defaults.json"), "utf8")) as {
+		subagents: { maxSubagentDepth: number; maxActiveSubagents: number; nestedSubagentReserve: number };
+	};
 	const nestedHome = isolateStackHome();
 	const nested = await agentStack(nestedHome.root, {
-		subagents: { maxSubagentDepth: 4, maxActiveSubagents: 36, nestedSubagentReserve: 2 },
+		subagents: {
+			maxSubagentDepth: defaults.subagents.maxSubagentDepth,
+			maxActiveSubagents: defaults.subagents.maxActiveSubagents,
+			nestedSubagentReserve: defaults.subagents.nestedSubagentReserve,
+		},
 	});
 	try {
 		const model = `${nested.getModel().provider}/${nested.getModel().id}`;

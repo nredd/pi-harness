@@ -316,7 +316,7 @@ scoped selector.
 
 Grant changes in `0.5.0`: `architect` gained the four `pi-web-access` research tools (`web_search`,
 `fetch_content`, `get_search_content`, `source_check`; fetch tools may cache material, so read-only
-is not a filesystem sandbox), and `general-purpose` was narrowed from `all` to explicit read-only review leaves (currently `review-standards`, `review-spec`, `review-coherence`, and `critic`). Passive waits and post-merge worktree cleanup stay with the continuing parent; workers never remove worktrees or branches. Workers remove only their own verified disposable artifacts by exact path when no longer needed, never worktrees, others' files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. The parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks. Never follow links to delete their targets or sweep shared directories. See the shipping contract's `Workspace hygiene` rule.
+is not a filesystem sandbox), and `general-purpose` was narrowed from `all` to explicit read-only review agents (currently `review-standards`, `review-spec`, `review-coherence`, and `critic`; `review-coherence` can nest only its own read-only sub-passes). Passive waits and post-merge worktree cleanup stay with the continuing parent; workers never remove worktrees or branches. Workers remove only their own verified disposable artifacts by exact path when no longer needed, never worktrees, others' files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. The parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks. Never follow links to delete their targets or sweep shared directories. See the shipping contract's `Workspace hygiene` rule.
 
 Use `architect` for architecture reviews and web research. It preloads `codebase-design`
 and ranks cited survey cards by payoff and migration cost (`S`, `M`, `L`). It treats
@@ -346,7 +346,7 @@ pins what a real child is offered.
 | `researcher` | `read`, `grep`, `find` | none | all eight | yes | no | no |
 | `review-standards` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | yes | no | no |
 | `review-spec` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | yes | no | no |
-| `review-coherence` | `read`, `grep`, `find` | `git_status`, `git_log`, `git_diff`, `git_show` | none | no | no | no |
+| `review-coherence` | `read`, `grep`, `find` (+ nested `Agent`/subagent tools for `review-coherence` sub-passes) | `git_status`, `git_log`, `git_diff`, `git_show` | none | no | no | no |
 | `memory-sleep` | `read` (+ `pi-memory` reads: `memory_read`, `memory_search`, `memory_status`) | none | none | no | no | no |
 | `Explore`, `Plan` | `read`, `grep`, `find`, `ls` | none | none | yes | no | no |
 
@@ -364,7 +364,7 @@ Scope choices (owner may reverse):
 - `researcher` has no git reads: it studies external sources, not the local checkout
 - `Explore` and `Plan` ship packaged overrides that add the four `pi-web-access` research tools on top of `read`, `grep`, `find` and `ls` without `gh_*` or shell access
 - `review-standards` and `review-spec` have read-only file, Git and web tools (`read`, `grep`, `find`, `git_status`, `git_log`, `git_diff`, `git_show`, `web_*`), no `gh_*`, no shell, and no edit/write tools
-- `review-coherence` has read-only file and Git tools (`read`, `grep`, `find`, `git_status`, `git_log`, `git_diff`, `git_show`), no `gh_*`, no shell, no web tools, and no edit/write tools
+- `review-coherence` has read-only file and Git tools (`read`, `grep`, `find`, `git_status`, `git_log`, `git_diff`, `git_show`) plus nested subagent tools scoped only to `review-coherence` sub-passes, no `gh_*`, no shell, no web tools, and no edit/write tools
 - `critic` has `gh_*` for issue, PR, checks and run context alongside read-only Git tools (`git_status`, `git_log`, `git_diff`, `git_show`) and test runners (`js_test`, `py_test`, `cargo_test`). `gh_pr_diff` is withheld as a nudge, though `gh_api` and `gh_pr_view` are read-only too
 
 Threat notes:
