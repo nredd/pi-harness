@@ -155,7 +155,7 @@ export interface ChildMonitorState {
 	admitToolCall(toolName: string, input: unknown, callCwd: string | undefined): string | undefined;
 	/** Wait until a monitor stops, the session starts or finishes a monitor-triggered run, or `signal` aborts. */
 	waitForEvent(session: Pick<AgentSession, "subscribe">, signal?: AbortSignal): Promise<void>;
-	/** Stop every tracked running or starting monitor in this child session before the run settles. */
+	/** Stop every session-kit task owned by this child session before the run settles. */
 	stopActive(): Promise<void>;
 }
 
