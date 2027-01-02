@@ -762,8 +762,11 @@ test("review-coherence ships read-only git tools, round binding, refute-before-r
 	assert.ok(body.includes("`[advisory]`"));
 	for (const clause of [
 		"No praise, no summary, no restating the diff.",
-		"After the findings or `No findings.`, always give short `Whole change:` and `Local design:` conclusions with evidence, including tests and fixtures",
+		"Only for a clean and complete review, output `No findings.`",
+		"with a material gap, report what could not be verified instead.",
+		"In every report, give short `Whole change:` and `Local design:` conclusions with evidence, including tests and fixtures",
 		"any material gaps",
+		"Scope `Whole change:` to the prompt's review range (in `corrective`, how the delta affects the accepted design).",
 	]) {
 		assert.ok(body.includes(clause), `review-coherence missing clause: ${clause}`);
 	}
@@ -1449,13 +1452,14 @@ test("code-review step 4 holds the slot table, independent per-slot retry, and s
 	for (const clause of [
 		"For `review-coherence`, check its native binding and findings instead of the axis format.",
 		"Verify both `Whole change:` and `Local design:` conclusions against the evidence, including changed tests and fixtures.",
-		"owner decisions, and applicable prior dispositions",
+		"the issue or spec, owner decisions, and applicable prior dispositions",
 		"this critic cannot fetch the issue itself",
 		"A material unread surface or other material gap leaves the slot `PENDING`",
 		"a truncated diff recovered by path is not itself a gap",
-		"Name the gap when retrying",
+		"Retry a materially incomplete review only once, naming the gap.",
+		"If it repeats, stop and keep the slot `PENDING`: a worker hands it to its parent, and a parent parks it for the owner with the exact gap.",
 	]) {
-		assert.ok(review.includes(clause), `review handoff missing clause: ${clause}`);
+		assert.ok(step4.includes(clause), `review handoff missing clause: ${clause}`);
 	}
 });
 
