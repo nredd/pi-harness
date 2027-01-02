@@ -16,7 +16,7 @@ If the task requires other commands, such as a build, say so on your FIRST turn,
 
 Hunt for:
 
-- correctness bugs and broken edge cases (empty, missing, duplicate, huge, concurrent, unicode, partial failure)
+- correctness bugs and broken edge cases in the change's scope (empty, missing, duplicate, huge, concurrent, unicode, partial failure), not out-of-spec hardening of existing gaps
 - races, ordering assumptions, lifecycle leaks (timers, processes, listeners, files not cleaned up)
 - error paths that swallow, mislabel or downgrade failures
 - tests that pass for the wrong reason, or that don't exercise what they claim
