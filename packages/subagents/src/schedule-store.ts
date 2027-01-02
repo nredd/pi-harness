@@ -110,6 +110,8 @@ export class ScheduleStore {
 	private filePath: string;
 	private lockPath: string;
 	private jobs = new Map<string, ScheduledSubagent>();
+	/** The last load or save error, the `cause` of a refused `add`. */
+	private failure: unknown;
 
 	constructor(filePath: string) {
 		this.filePath = filePath;
@@ -148,6 +150,7 @@ export class ScheduleStore {
 			// A dangling symlink reads as ENOENT too, and a save would replace it.
 			const missing = (err as NodeJS.ErrnoException).code === "ENOENT";
 			if (missing && !lstatSync(this.filePath, { throwIfNoEntry: false })) return true;
+			this.failure = err;
 			emitDiagnostic(
 				`Unreadable schedule file ${this.filePath}, left as it is. Repair or move it, then /reload: ${errorMessage(err)}`,
 			);
@@ -180,6 +183,7 @@ export class ScheduleStore {
 				this.save();
 			} catch (err) {
 				this.jobs = onDisk;
+				this.failure = err;
 				emitDiagnostic(`Schedule file ${this.filePath} not saved: ${errorMessage(err)}`);
 				return undefined;
 			}
@@ -209,7 +213,7 @@ export class ScheduleStore {
 	/** Throws when the job could not be saved. */
 	add(job: ScheduledSubagent): void {
 		const saved = this.withLock(() => this.jobs.set(job.id, job));
-		if (!saved) throw new Error(`Schedule not saved to ${this.filePath}.`);
+		if (!saved) throw new Error(`Schedule not saved to ${this.filePath}.`, { cause: this.failure });
 	}
 
 	/** `patch` may be a function of the freshly reloaded job, evaluated under the lock. */

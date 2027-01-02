@@ -136,6 +136,15 @@ describe("scheduler branches", () => {
 		expect(f.spawn).toHaveBeenCalledOnce();
 	});
 
+	it("does not announce an expiry that was not saved", () => {
+		const f = setup();
+		f.scheduler.addJob({ ...input, schedule: "1h until +90s" });
+		mkdirSync(`${f.path}.tmp`);
+		f.clock.advance(90_000);
+		expect(f.events.map((e) => e.type)).toEqual(["added"]);
+		expect(f.clock.pending).toBe(0);
+	});
+
 	it("skips a fire for a job another process disabled once the cache reloads", () => {
 		const f = setup();
 		const job = f.scheduler.addJob(input);

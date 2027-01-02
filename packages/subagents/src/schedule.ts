@@ -604,9 +604,8 @@ export class SubagentScheduler {
 	/** The deadline passed: stop timers and disable without firing. */
 	private expireJob(job: ScheduledSubagent): void {
 		this.unscheduleJob(job.id);
-		const patch = { enabled: false, nextRun: undefined };
-		this.requireStore().update(job.id, patch);
-		this.emit({ type: "updated", job: { ...job, ...patch } });
+		const updated = this.requireStore().update(job.id, { enabled: false, nextRun: undefined });
+		if (updated) this.emit({ type: "updated", job: updated });
 	}
 
 	private unscheduleJob(id: string): void {

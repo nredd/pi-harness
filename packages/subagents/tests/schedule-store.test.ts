@@ -143,7 +143,12 @@ describe("ScheduleStore", () => {
 
 		expect(store.remove(job.id)).toBe(false);
 		expect(store.update(job.id, { enabled: false })).toBeUndefined();
-		expect(() => store.add(makeJob())).toThrow(`Schedule not saved to ${file}`);
+		expect(() => store.add(makeJob())).toThrow(
+			expect.objectContaining({
+				message: `Schedule not saved to ${file}.`,
+				cause: expect.objectContaining({ code: "EISDIR" }),
+			}),
+		);
 		expect(store.list()).toEqual([job]);
 		expect(readFileSync(file, "utf-8")).toBe(saved);
 		expect(existsSync(`${file}.lock`)).toBe(false);
