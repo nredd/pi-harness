@@ -99,32 +99,38 @@ describe("ScheduleStore", () => {
 		expect(existsSync(`${file}.tmp`)).toBe(false);
 	});
 
-	it.each(["{ this is not valid JSON", "null", "{}", '[{"id":"a"}]', '{"jobs":null}', '{"jobs":5}'])(
-		"keeps an unreadable file %j, reports it and never writes over it",
-		(content) => {
-			const file = join(tmp, "s.json");
-			const notify = vi.fn();
-			const owner = Symbol();
-			resetDiagnostics();
-			attachDiagnosticContext(owner, { hasUI: true, ui: { notify } } as never);
-			onTestFinished(() => detachDiagnosticContext(owner));
-			writeFileSync(file, content);
-
-			const store = new ScheduleStore(file);
-			expect(store.list()).toEqual([]);
-			expect(notify).toHaveBeenCalledExactlyOnceWith(
-				expect.stringContaining(`Unreadable schedule file ${file}`),
-				"warning",
-			);
-			expect(() => store.add(makeJob())).toThrow(`Schedule not saved, ${file} is unreadable`);
-			store.deleteFileIfEmpty();
-			expect(readFileSync(file, "utf-8")).toBe(content);
-		},
-	);
-
-	it("does not take a path it cannot resolve for a missing file", () => {
+	it.each([
+		"{ this is not valid JSON",
+		"null",
+		"{}",
+		'[{"id":"a"}]',
+		'{"jobs":null}',
+		'{"jobs":5}',
+		'{"jobs":[{},{}]}',
+		'{"jobs":[{"id":"a"},{"id":"a"}]}',
+	])("keeps an unreadable file %j, reports it and never writes over it", (content) => {
 		const file = join(tmp, "s.json");
-		symlinkSync(file, file);
+		const notify = vi.fn();
+		const owner = Symbol();
+		resetDiagnostics();
+		attachDiagnosticContext(owner, { hasUI: true, ui: { notify } } as never);
+		onTestFinished(() => detachDiagnosticContext(owner));
+		writeFileSync(file, content);
+
+		const store = new ScheduleStore(file);
+		expect(store.list()).toEqual([]);
+		expect(notify).toHaveBeenCalledExactlyOnceWith(
+			expect.stringContaining(`Unreadable schedule file ${file}`),
+			"warning",
+		);
+		expect(() => store.add(makeJob())).toThrow(`Schedule not saved, ${file} is unreadable`);
+		store.deleteFileIfEmpty();
+		expect(readFileSync(file, "utf-8")).toBe(content);
+	});
+
+	it.each(["s.json", "missing.json"])("does not take a symlink to %s for a missing file", (target) => {
+		const file = join(tmp, "s.json");
+		symlinkSync(join(tmp, target), file);
 		const store = new ScheduleStore(file);
 		expect(() => store.add(makeJob())).toThrow(`Schedule not saved, ${file} is unreadable`);
 		expect(lstatSync(file).isSymbolicLink()).toBe(true);

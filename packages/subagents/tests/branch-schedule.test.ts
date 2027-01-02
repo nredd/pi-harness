@@ -126,6 +126,17 @@ describe("scheduler branches", () => {
 		expect(f.clock.pending).toBe(0);
 	});
 
+	it("keeps a job armed when its removal cannot be saved", () => {
+		const f = setup();
+		const job = f.scheduler.addJob(input);
+		const saved = readFileSync(f.path, "utf-8");
+		writeFileSync(f.path, "{");
+		expect(f.scheduler.removeJob(job.id)).toBe(false);
+		writeFileSync(f.path, saved);
+		f.clock.advance(1000);
+		expect(f.spawn).toHaveBeenCalledOnce();
+	});
+
 	it("skips a fire for a job another process disabled once the cache reloads", () => {
 		const f = setup();
 		const job = f.scheduler.addJob(input);

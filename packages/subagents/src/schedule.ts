@@ -331,9 +331,11 @@ export class SubagentScheduler {
 	removeJob(id: string): boolean {
 		const store = this.requireStore();
 		if (!store.get(id)) return false;
+		const ok = store.remove(id);
+		// Still listed means the removal was not saved: the job stays armed.
+		if (!ok && store.get(id)) return false;
 		this.unscheduleJob(id);
 		this.parkBudgets.delete(id);
-		const ok = store.remove(id);
 		if (ok) this.emit({ type: "removed", jobId: id });
 		return ok;
 	}

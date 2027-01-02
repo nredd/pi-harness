@@ -10,7 +10,7 @@
  * from disk, applies the change, atomic-writes via temp+rename, releases.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { emitDiagnostic } from "./diagnostics.ts";
 import { errorMessage } from "./error-message.ts";
@@ -137,10 +137,16 @@ export class ScheduleStore {
 		try {
 			const data: ScheduleStoreData = JSON.parse(readFileSync(this.filePath, "utf-8"));
 			if (!Array.isArray(data.jobs)) throw new Error("no jobs array");
-			this.jobs = new Map(data.jobs.map((j) => [j.id, j]));
+			const jobs = new Map(data.jobs.map((j) => [j.id, j]));
+			// A save writes the map back, so records without an id of their own would be dropped.
+			if (jobs.size !== data.jobs.length || ![...jobs.keys()].every((id) => typeof id === "string"))
+				throw new Error("jobs without a unique id");
+			this.jobs = jobs;
 			return true;
 		} catch (err) {
-			if ((err as NodeJS.ErrnoException).code === "ENOENT") return true;
+			// A dangling symlink reads as ENOENT too, and a save would replace it.
+			const missing = (err as NodeJS.ErrnoException).code === "ENOENT";
+			if (missing && !lstatSync(this.filePath, { throwIfNoEntry: false })) return true;
 			emitDiagnostic(
 				`Unreadable schedule file ${this.filePath}, left as it is. Repair or move it, then /reload: ${errorMessage(err)}`,
 			);
