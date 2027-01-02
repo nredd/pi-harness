@@ -37,14 +37,16 @@ interface Component {
 /**
  * Only the host UI and the runner boundary are doubles. Widget factories and overlay components are real.
  *
- * @param settings Extension settings layered over the characterization defaults.
+ * @param settings Project settings layered over the defaults, plus optional trusted `globalSettings`.
  * @param registerCleanup Where the shutdown and leak checks run; a test's own `onTestFinished` by default.
  */
 export async function bootLaunchStack(
-	settings: Record<string, unknown> = {},
+	settings: Record<string, unknown> & { globalSettings?: Record<string, unknown> } = {},
 	registerCleanup: (cleanup: () => Promise<void>) => void = onTestFinished,
 ) {
+	const { globalSettings, ...projectSettings } = settings;
 	const env = hermeticDir({
+		globalSettings,
 		settings: {
 			agentMentions: "direct",
 			widgetMode: "all",
@@ -52,7 +54,7 @@ export async function bootLaunchStack(
 			schedulingEnabled: true,
 			outputTranscript: true,
 			rememberAgents: false,
-			...settings,
+			...projectSettings,
 		},
 	});
 	const boot = bootPi({}, { deliverEvents: true });

@@ -54,6 +54,7 @@ import {
 import { type TierDisclosure, tierDisclosure } from "./model-tiers.ts";
 import { formatRecord } from "./nested-result.ts";
 import { appendModelFallbackEntry, appendModelTierEntry } from "./output-file.ts";
+import { type Override, OverridePolicy, overrideRefusal, QUOTA_OVERRIDE } from "./override-policy.ts";
 import { type PlanToolPolicy, queryPlanPolicy } from "./plan-mode-children.ts";
 import {
 	assertWithinBudgetDepth,
@@ -241,6 +242,8 @@ export function markConsumed(record: Pick<AgentRecord, "resultConsumed" | "consu
  * can say what became of the agent instead of "not found".
  */
 export interface EvictedNote extends RowlessMarker {
+	/** See `AgentRecord.overridden`. */
+	overridden?: boolean;
 	id: string;
 	/** The Agent tool call that launched this particular run, when available. */
 	toolCallId?: string;
@@ -475,7 +478,8 @@ interface SpawnArgs {
 	options: SpawnOptions;
 }
 
-interface SpawnOptions {
+/** The `Override` fields are set only from an approval. */
+interface SpawnOptions extends Partial<Override> {
 	/** The Agent tool call launching this run, set with the record so a refused launch never names it. */
 	toolCallId?: string;
 	/** Home inherited by nested callers; the manager's home is the default. */
@@ -775,6 +779,8 @@ export class AgentManager {
 
 	private readonly clock: Clock;
 	private readonly homeDir?: string;
+	/** Per activation: one orphaned by a session switch is unbound, so it refuses. */
+	readonly overrides: OverridePolicy;
 	constructor(
 		onComplete?: OnAgentComplete,
 		maxConcurrent = DEFAULT_MAX_CONCURRENT,
@@ -788,9 +794,11 @@ export class AgentManager {
 		onReaped?: OnAgentReaped,
 		onRunJournal?: (record: AgentRecord) => void,
 		onMessage?: OnAgentMessage,
+		requireOverrideApproval = false,
 	) {
 		this.clock = clock;
 		this.homeDir = homeDir;
+		this.overrides = new OverridePolicy(requireOverrideApproval, clock);
 
 		this.onComplete = onComplete;
 		this.onStart = onStart;
@@ -990,6 +998,8 @@ export class AgentManager {
 			invocation: options.invocation,
 			modelFallback: selection.fallback,
 			modelSelection: selection,
+			overridden: options.overridden,
+			baselineModel: options.baselineModel,
 			modelTier: selection.tier ? tierDisclosure(selection.tier) : undefined,
 			previousModelTier: options.previousModelTier,
 			previousModelFallback: options.previousModelFallback,
@@ -1299,7 +1309,9 @@ export class AgentManager {
 				// Admitting an unadmitted binding always resolves its `tier`.
 				record.modelTier = tierDisclosure(options.modelSelection.tier!);
 				record.modelFallback = options.modelSelection.fallback;
-				if (block) throw new Error(`${modelSelectionNote(record)} ${describeBlock(block)} The agent was not started.`);
+				const refusal = options.overridden ? `${overrideRefusal(["model or thinking"], QUOTA_OVERRIDE)} ` : "";
+				if (block)
+					throw new Error(`${modelSelectionNote(record)} ${refusal}${describeBlock(block)} The agent was not started.`);
 				if (record.abortController?.signal.aborted || options.signal?.aborted)
 					throw new Error("Agent aborted during model admission.");
 			}
@@ -1830,6 +1842,8 @@ export class AgentManager {
 		// both paths flip the status synchronously, so a second call made in the
 		// same tick is refused too. The caller decides whether to wait or steer.
 		if (record.status === "running" || record.status === "queued" || record.resultFinalizing) return undefined;
+		const refusal = this.overrides.continuationRefusal(record);
+		if (refusal !== undefined) throw new Error(refusal);
 		// Decided per run: a resume after the parent left Plan gets its full surface back.
 		// `spawn` sets `planQuery` on every record this manager holds.
 		this.decidePlanGate(record, record.planQuery!);
@@ -2362,6 +2376,7 @@ export class AgentManager {
 			sessionFile: record.sessionFile,
 			completedAt: record.completedAt,
 			...(record.modelTier ? { modelTier: record.modelTier } : {}),
+			...(record.overridden ? { overridden: true } : {}),
 			...(record.modelFallback ? { modelFallback: record.modelFallback } : {}),
 		};
 	}
@@ -2466,6 +2481,7 @@ export class AgentManager {
 			...(record.result !== undefined ? { result: capRetained(record.result, transcript) } : {}),
 			...(record.error !== undefined ? { error: capRetained(record.error, transcript) } : {}),
 			...(record.modelTier ? { modelTier: record.modelTier } : {}),
+			...(record.overridden ? { overridden: true } : {}),
 			...(record.modelFallback ? { modelFallback: record.modelFallback } : {}),
 		};
 	}

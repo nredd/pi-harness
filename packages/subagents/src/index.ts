@@ -154,6 +154,7 @@ import { openInspector } from "./inspector-client.ts";
 import {
 	cwdParam,
 	isolationParam,
+	OVERRIDE_GUIDANCE,
 	requiredToolsParam,
 	resolveAgentInvocationConfig,
 	resolveCwdParam,
@@ -212,6 +213,7 @@ import {
 	streamToOutputFile,
 	writeInitialEntry,
 } from "./output-file.ts";
+import { type Override, overrideRefusal, QUOTA_OVERRIDE } from "./override-policy.ts";
 import {
 	getPackageAgentsGate,
 	invalidatePackageCache,
@@ -1246,6 +1248,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 			handle: record.handle,
 			alias: record.alias,
 			previousId: record.previousId,
+			...(record.overridden ? { overridden: true } : {}),
 			...(record.outputFile ? { outputFile: record.outputFile } : {}),
 			...savedSessionFields(record),
 			...(record.modelFallback ? { modelFallback: record.modelFallback } : {}),
@@ -1589,6 +1592,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				messageRef: message,
 			});
 		},
+		bootSettings.requireOverrideApproval,
 	);
 
 	// Per-session dedup for `scopeWarning` toasts across top-level Agent calls, manager spawns, and scheduled fires.
@@ -1644,7 +1648,14 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const registryEntry = {
 		waitForAll: () => manager.waitForAll(),
 		hasRunning: () => manager.hasRunning(),
-		spawn: spawnTopLevel,
+		spawn: (...args: Parameters<typeof spawnTopLevel>) => {
+			// Children call this registry too: their context must not become the route or UI of a root launch.
+			if (!manager.overrides.enabled) return spawnTopLevel(...args);
+			const [, caller, type, prompt, options] = args;
+			if (!currentCtx || caller.sessionManager.getSessionId() !== currentCtx.sessionManager.getSessionId())
+				throw new Error("Registry spawn requires the active root session. Use subagents:rpc:spawn instead.");
+			return spawnTopLevel(pi, currentCtx, type, prompt, options);
+		},
 		getRecord: (id: string) => {
 			const record = manager.getRecord(id);
 			return record !== undefined && isTopLevelAgent(record) ? record : undefined;
@@ -1772,6 +1783,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	// bound session_start, so a filtered-out activation never advertises (#142).
 	pi.on("session_start", async (_event, ctx) => {
 		currentCtx = ctx;
+		manager.overrides.bind(ctx);
 		recoverCompletionPresentation(ctx);
 		isTuiMode = ctx.mode === "tui";
 		// An SDK host may bind a UI and keep the default print mode. It lives on, so a later wake reaches it.
@@ -2183,6 +2195,7 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 		rpcHandle?.unsubSteer();
 		rpcHandle = undefined;
 		currentCtx = undefined;
+		manager.overrides.bind();
 		// Only release the global slot if this activation claimed it — a child
 		// session's shutdown must not delete the root session's registry entry.
 		if (ownsManagerRegistry && (globalThis as any)[MANAGER_KEY] === registryEntry) {
@@ -2829,8 +2842,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const modelParamDescription = (): string => {
 		const tiers = tierGuidance();
 		return tiers
-			? `Optional model override. ${tiers} "provider/modelId" is also accepted. Explicit values win over agentModels and the agent definition.`
-			: 'Optional model override. Accepts a configured tier (e.g. "@cheap"), "provider/modelId", or fuzzy name (e.g. "haiku"). Explicit values win over agentModels and the agent definition.';
+			? `Optional model override. ${tiers} "provider/modelId" is also accepted. Explicit values win over agentModels and the agent definition. ${OVERRIDE_GUIDANCE}`
+			: `Optional model override. Accepts a configured tier (e.g. "@cheap"), "provider/modelId", or fuzzy name (e.g. "haiku"). Explicit values win over agentModels and the agent definition. ${OVERRIDE_GUIDANCE}`;
 	};
 
 	// Compact Agent tool description (#91, `toolDescriptionMode: "compact"`) —
@@ -2983,7 +2996,7 @@ Terse command-style prompts produce shallow, generic work.
 			),
 			thinking: Type.Optional(
 				Type.String({
-					description: `Thinking level: ${THINKING_LEVELS.join(", ")}. Overrides agent default.`,
+					description: `Thinking level: ${THINKING_LEVELS.join(", ")}. Overrides agent default. ${OVERRIDE_GUIDANCE}`,
 				}),
 			),
 			max_turns: Type.Optional(
@@ -3215,19 +3228,33 @@ Terse command-style prompts produce shallow, generic work.
 			}
 
 			// A live resume keeps its record's selection, ignoring new model inputs.
-			const selection = params.resume
-				? undefined
-				: selectModel({
-						homeDir: options.homeDir,
-						agentType: subagentType,
-						definitionModel: customConfig?.model,
-						paramModel: params.model,
-						parentModel: ctx.model,
-						registry: ctx.modelRegistry,
-						cwd: ctx.cwd,
-						agentLabel: customConfig?.displayName,
-					});
+			const route = {
+				homeDir: options.homeDir,
+				agentType: subagentType,
+				definitionModel: customConfig?.model,
+				parentModel: ctx.model,
+				registry: ctx.modelRegistry,
+				cwd: ctx.cwd,
+				agentLabel: customConfig?.displayName,
+			};
+			const selection = params.resume ? undefined : selectModel({ ...route, paramModel: params.model });
 			if (typeof selection === "string") return { ...textResult(selection), isError: true };
+			// A one-off `model` or `thinking` is approved for this call only, before admission or scheduling.
+			const explicit = manager.overrides.needed(params);
+			if (params.schedule && explicit.length)
+				return errorResult(overrideRefusal(explicit, "a scheduled launch can't be approved"));
+			let override: Override | undefined;
+			if (selection && explicit.length) {
+				try {
+					override = await manager.overrides.approve(
+						{ caller: "root", prompt: params.prompt, selection, route },
+						params,
+						signal,
+					);
+				} catch (err) {
+					return errorResult(errorMessage(err));
+				}
+			}
 			const tierBlock =
 				selection?.tierBinding && !params.schedule
 					? await admitModelSelection(selection, ctx.modelRegistry, pi.events)
@@ -3552,6 +3579,8 @@ Terse command-style prompts produce shallow, generic work.
 					planPolicy: manager.resumePlanPolicy(existing),
 				});
 				if (resumeToolRefusal !== undefined) return errorResult(`${continued}${resumeToolRefusal}`);
+				const continuationRefusal = manager.overrides.continuationRefusal(existing);
+				if (continuationRefusal !== undefined) return errorResult(`${continued}${continuationRefusal}`);
 				releaseTurnGroupSpawn(existing);
 
 				if (runInBackground) {
@@ -3685,9 +3714,11 @@ Terse command-style prompts produce shallow, generic work.
 					requiredTools === undefined &&
 					isSchedulingEnabled() &&
 					scheduler.isActive();
-				if (!plan || !canPark) {
+				// An approval covers this start only, so an override is not parked for later.
+				if (!plan || !canPark || override) {
+					const refusal = override ? `${overrideRefusal(explicit, QUOTA_OVERRIDE)} ` : "";
 					throw new Error(
-						`${selection?.tier ? `${modelNoteOf(undefined)}\n` : ""}${describeBlock(quotaBlock)} The agent was not started.`,
+						`${selection?.tier ? `${modelNoteOf(undefined)}\n` : ""}${refusal}${describeBlock(quotaBlock)} The agent was not started.`,
 					);
 				}
 				if (planningNow(pi.events)) throw new Error(`${describeBlock(quotaBlock)} ${PLAN_PARK_REFUSAL}`);
@@ -3735,6 +3766,7 @@ Terse command-style prompts produce shallow, generic work.
 				// tool call failed, whereas a returned message reads to the model as a
 				// subagent that ran and reported this (#179).
 				id = manager.spawn(pi, ctx, subagentType, params.prompt, {
+					...override,
 					modelSelection: selection,
 					description: params.description,
 					name: params.name as string | undefined,
@@ -3901,6 +3933,7 @@ Terse command-style prompts produce shallow, generic work.
 						subagentType,
 						params.prompt,
 						{
+							...override,
 							modelSelection: selection,
 							description: params.description,
 							name: params.name as string | undefined,
@@ -4736,6 +4769,7 @@ Write the file using the write tool. Only write the file, nothing else.`;
 			modelTiers: undefined,
 			modelResolution: undefined,
 			agentModels: undefined,
+			requireOverrideApproval: undefined,
 			reportUsage: isReportUsageEnabled(),
 			showCost: isShowCostEnabled(),
 			showModel: isShowModelEnabled(),

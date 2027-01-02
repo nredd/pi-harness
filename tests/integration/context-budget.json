@@ -1,15 +1,15 @@
 {
 	"root": {
 		"toolCount": 42,
-		"tools": 42757,
+		"tools": 42893,
 		"system": 11541,
-		"firstMessage": 10877,
-		"history": 20775,
+		"firstMessage": 10817,
+		"history": 20715,
 		"requests": 17
 	},
 	"worker": {
 		"toolCount": 34,
-		"tools": 28151,
+		"tools": 28287,
 		"system": 13595,
 		"firstMessage": 95,
 		"history": 939,
@@ -28,7 +28,7 @@
 			"memory": 3985,
 			"plan-mode": 3368,
 			"session-kit": 5898,
-			"subagents": 11358,
+			"subagents": 11494,
 			"subscription-router": 436,
 			"todo": 697,
 			"web-access": 4544
@@ -39,7 +39,7 @@
 			"deferred-context-engine": 505,
 			"dev-tools": 6988,
 			"plan-mode": 3368,
-			"sdk": 2577,
+			"sdk": 2713,
 			"session-kit": 4058,
 			"subscription-router": 436,
 			"todo": 697,

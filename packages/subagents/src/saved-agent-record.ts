@@ -62,6 +62,8 @@ export function savedAgentNote(data: unknown): SavedAgentNote | undefined {
 		...(transcript ? { transcript } : {}),
 		...(typeof row.result === "string" ? { result: capRetained(row.result, transcript) } : {}),
 		...(typeof row.error === "string" ? { error: capRetained(row.error, transcript) } : {}),
+		// Presence is what counts: a damaged value must not make the run continuable.
+		...(row.overridden !== undefined ? { overridden: true } : {}),
 		// The route the run ended on, so a replayed row and a later lookup disclose it as the live ones did.
 		...(isSavedFallback(row.modelFallback) ? { modelFallback: row.modelFallback } : {}),
 		...(isTierDisclosure(row.modelTier) ? { modelTier: row.modelTier } : {}),

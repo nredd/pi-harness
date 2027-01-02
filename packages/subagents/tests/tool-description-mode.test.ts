@@ -182,7 +182,7 @@ describe("toolDescriptionMode", () => {
 		expect(tool.description).not.toContain("Configured tiers:");
 		expect(tool.description).toContain('a fuzzy tool-call input (e.g. "haiku")');
 		expect(tool.parameters.properties.model.description).toBe(
-			'Optional model override. Accepts a configured tier (e.g. "@cheap"), "provider/modelId", or fuzzy name (e.g. "haiku"). Explicit values win over agentModels and the agent definition.',
+			'Optional model override. Accepts a configured tier (e.g. "@cheap"), "provider/modelId", or fuzzy name (e.g. "haiku"). Explicit values win over agentModels and the agent definition. Omit by default; may require owner confirmation for this call only.',
 		);
 	});
 

@@ -12,12 +12,18 @@ import {
 	registerFauxProvider,
 	unregisterApiProviders,
 } from "@earendil-works/pi-ai/compat";
-import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionFactory, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { text } from "@nredd/pi-test-lib/faux";
 import { fauxModelsJson } from "@nredd/pi-test-lib/faux-models";
-import { createHarness, fauxAssistantMessage, type Harness, type HarnessOptions } from "@nredd/pi-test-lib/harness";
+import {
+	createHarness,
+	createTestUiContext,
+	fauxAssistantMessage,
+	type Harness,
+	type HarnessOptions,
+} from "@nredd/pi-test-lib/harness";
 import { sandboxAgentDir } from "@nredd/pi-test-lib/sandbox";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { createSubagentsExtension } from "../../src/index.ts";
@@ -197,6 +203,8 @@ export class ScenarioSession {
 			noRouter?: boolean;
 			factories?: NonNullable<HarnessOptions["extensionFactories"]>;
 			harness?: HarnessOptions;
+			/** Trusted root UI for a headless host; absent means the host has no UI at all. */
+			ui?: Partial<ExtensionUIContext>;
 		} = {},
 	) {
 		// Parent and child both resolve physical providers from configuration, never from a runtime registration.
@@ -251,7 +259,8 @@ export class ScenarioSession {
 		} else {
 			this.h = await createHarness(config);
 			// These persistent hosts can receive background completion follow-ups.
-			await this.h.session.bindExtensions({ mode: "rpc" });
+			const uiContext = options.ui && createTestUiContext(options.ui);
+			await this.h.session.bindExtensions({ mode: "rpc", uiContext });
 		}
 		return this.h;
 	}

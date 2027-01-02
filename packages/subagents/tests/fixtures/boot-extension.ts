@@ -202,7 +202,11 @@ export interface Hermetic {
  * test. Call BEFORE instantiating the extension — settings are read at boot.
  */
 export function hermeticDir(
-	opts: { settings?: Record<string, unknown>; agentFiles?: Record<string, string> } = {},
+	opts: {
+		settings?: Record<string, unknown>;
+		globalSettings?: Record<string, unknown>;
+		agentFiles?: Record<string, string>;
+	} = {},
 ): Hermetic {
 	// process.cwd() and project discovery use physical paths, including macOS /var.
 	const cleanups: (() => void)[] = [];
@@ -213,6 +217,9 @@ export function hermeticDir(
 	const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
 
 	mkdirSync(join(dir, ".pi"), { recursive: true });
+	if (opts.globalSettings) {
+		writeFileSync(join(agentDir, "subagents.json"), JSON.stringify(opts.globalSettings));
+	}
 	if (opts.settings) {
 		writeFileSync(join(dir, ".pi", "subagents.json"), JSON.stringify(opts.settings));
 	}

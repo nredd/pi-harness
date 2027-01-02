@@ -144,6 +144,14 @@ interface ResolveOptions {
 	defaultRunInBackground?: boolean;
 }
 
+/** The one reading of an optional `model` or `thinking`: what approval checks is what a launch forwards. */
+export function passed<T>(value: T): T | undefined {
+	return (typeof value === "string" ? value.trim() : value) ? value : undefined;
+}
+
+/** Ends the description of each `model` and `thinking` parameter. */
+export const OVERRIDE_GUIDANCE = "Omit by default; may require owner confirmation for this call only.";
+
 /** Pick the tighter caller and definition caps. Keep explicit zero (unlimited)
  * distinct from an omitted value so it can still suppress the project default. */
 export function resolveTurnCap(caller?: number, definition?: number): number | undefined {
@@ -176,7 +184,7 @@ export function resolveAgentInvocationConfig(
 		// an explicit dispatch chooses the effort for this run. Pi still clamps the
 		// selected level to the resolved model, and agent-manager records that
 		// requested-versus-effective difference after the session starts.
-		thinking: (params.thinking ?? agentConfig?.thinking) as ThinkingLevel | undefined,
+		thinking: (passed(params.thinking) ?? agentConfig?.thinking) as ThinkingLevel | undefined,
 		maxTurns: resolveTurnCap(params.max_turns, agentConfig?.maxTurns),
 		inheritContext: agentConfig?.inheritContext ?? params.inherit_context ?? false,
 		runInBackground: agentConfig?.runInBackground ?? params.run_in_background ?? opts?.defaultRunInBackground ?? false,

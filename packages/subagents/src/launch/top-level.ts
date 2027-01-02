@@ -6,7 +6,7 @@ import { getAgentConfig, getConfig, resolveSpawnType } from "../agent-types.ts";
 import type { Clock } from "../clock.ts";
 import { errorMessage } from "../error-message.ts";
 import { SUBAGENT_CREATED_EVENT } from "../events.ts";
-import { resolveTurnCap } from "../invocation-config.ts";
+import { passed, resolveTurnCap } from "../invocation-config.ts";
 import {
 	appendModelFallbackEntry,
 	appendModelTierEntry,
@@ -14,6 +14,7 @@ import {
 	ensureOutputFile,
 	streamToOutputFile,
 } from "../output-file.ts";
+import { overrideRefusal } from "../override-policy.ts";
 import { normalizeRequiredTools, validateResumeTools, validateStaticChildTools } from "../required-tools.ts";
 import { type checkSavedChild, writerClaimMarkerRefusal } from "../saved-child-session.ts";
 import { heldClaimRefusal } from "../transcript-claim.ts";
@@ -172,8 +173,16 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		delete safeOptions.modelFallback;
 		delete safeOptions.modelSelection;
 		delete safeOptions.modelTier;
+		// Only an approval sets these.
+		delete safeOptions.overridden;
+		delete safeOptions.baselineModel;
 		delete safeOptions.previousModelTier;
 		delete safeOptions.previousModelFallback;
+		safeOptions.thinkingLevel = passed(safeOptions.thinkingLevel);
+		// This spawn returns its id at once, so it can't wait for the owner.
+		const fields = manager.overrides.needed({ model: safeOptions.model, thinking: safeOptions.thinkingLevel });
+		if (fields.length)
+			throw new Error(overrideRefusal(fields, "this spawn can't ask the owner; launch with the `Agent` tool"));
 		return spawnResolved(piRef, ctxRef, type, prompt, safeOptions);
 	};
 
@@ -195,6 +204,8 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		prompt: string,
 		opts: { maxTurns?: number; requiredTools?: string[]; toolCallId?: string } = {},
 	): Promise<{ ok: true; id: string } | { ok: false; failure: ReopenFailure }> {
+		const refusal = manager.overrides.continuationRefusal(entry);
+		if (refusal !== undefined) return { ok: false, failure: { reason: "spawn-failed", message: refusal } };
 		const saved = manager.getEvictedNote(entry.id);
 		let verifyResumeFile: (() => string | undefined) | undefined;
 		if (saved?.fromSavedSession) {
@@ -319,6 +330,9 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			planPolicy: manager.resumePlanPolicy(existing),
 		});
 		if (resumeToolRefusal !== undefined) throw new Error(resumeToolRefusal);
+		// Also before any state changes: `@handle` reaches here without the `Agent` tool's check.
+		const refusal = manager.overrides.continuationRefusal(existing);
+		if (refusal !== undefined) throw new Error(refusal);
 		const id = existing.id;
 		const priorSettleSeq = existing.settleSeq;
 		const resumeSeq = manager.nextSequence();

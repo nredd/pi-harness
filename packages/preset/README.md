@@ -83,6 +83,10 @@ Model precedence is: explicit dispatch parameter -> `agentModels[type]` -> `agen
 The built-in `Explore` requests `@cheap`, while the packaged `Explore` override stays unpinned in frontmatter.
 The preset binds `Explore` to `@cheap` explicitly so the wildcard cannot override it.
 
+The preset sets `subagents.requireOverrideApproval`, so passing `model` or `thinking` to a launch
+needs your approval for that one call ([override approval](../subagents/README.md#override-approval)).
+On an existing install, [reapply the preset](../../README.md#applying-the-preset) and restart Pi.
+
 ## Footer behavior and configuration
 
 - TUI only, installed on `session_start`; print, JSON and RPC modes never mount it or poll.
@@ -381,7 +385,8 @@ Standalone installations use `subagents.json`. A quota-parked tier waits for its
 `principal-investigator` (a multi-round experimental verifier of findings, not diffs) and `orchestrator` (a delegated fleet driver) are unpinned in frontmatter too; `settings/defaults.json` routes both with
 `"@routed-deep"` alongside `debugger` -> `@routed-deep`, `general-purpose` -> `@routed-default`, `review-standards` -> `@review-standards`, `review-spec` -> `@review-spec`, and `review-coherence` -> `@review-coherence`. Callers can still pass
 `Agent({ model: "@frontier" })` per call for a final acceptance round and `thinking: high` per
-dispatch. The same tier rules apply to their bindings.
+dispatch, each subject to [override approval](../subagents/README.md#override-approval). The same
+tier rules apply to their bindings.
 
 `tests/resources.test.ts` parses `agents/`, `skills/` and `prompts/` (frontmatter, fenced YAML/JSON, `key: value`
 and call arguments, flow lists and maps, `--model` flags and pi's `/model` command, tables with a
@@ -409,7 +414,7 @@ Two or more issues in one repo ship as an integration batch by default, with or 
 The preset is the single source for the shipping skills, contract and agents; the former dotfiles
 copies are retired and their policy-only rules live here (#1560). `code-review` step 4 defines the
 required review slots (`WORKER-CORRECTION` vs `PARENT-ADMISSION`) and lightweight substance checks.
-`PARENT-ADMISSION` requires both axes and the parent critic, plus `review-coherence` via `@frontier` in `Parent design critic` when objective coherence/design triggers fire (new module/script/CLI/CI/action/config/public interface, `>5` changed files, `>250` net added lines, or cross-cutting persistence/concurrency/auth/orchestration/wire-format changes). Permitted workers with `review-coherence` in `allowed_subagents` may also run `review-coherence` when those triggers fire. A worker critic never fills a parent slot. `review-coherence` flags misplaced package ownership and cross-boundary duplication as `[blocking]` (for example, package-specific setup, CLI, config, or state logic added as a root script under `scripts/` instead of extending its owning package seam), requiring removal of the misplaced mechanism rather than local constant synchronization, path/env alignment, or drift-check tests. In `settings/defaults.json`, `review-standards`, `review-spec`, and `review-coherence` route to `@review-standards`, `@review-spec`, and `@review-coherence` by default (unpinned in frontmatter). Corrective deltas can
+`PARENT-ADMISSION` requires both axes and the parent critic, plus `review-coherence` in `Parent design critic` when objective coherence/design triggers fire (new module/script/CLI/CI/action/config/public interface, `>5` changed files, `>250` net added lines, or cross-cutting persistence/concurrency/auth/orchestration/wire-format changes). Permitted workers with `review-coherence` in `allowed_subagents` may also run `review-coherence` when those triggers fire. A worker critic never fills a parent slot. `review-coherence` flags misplaced package ownership and cross-boundary duplication as `[blocking]` (for example, package-specific setup, CLI, config, or state logic added as a root script under `scripts/` instead of extending its owning package seam), requiring removal of the misplaced mechanism rather than local constant synchronization, path/env alignment, or drift-check tests. In `settings/defaults.json`, `review-standards`, `review-spec`, and `review-coherence` route to `@review-standards`, `@review-spec`, and `@review-coherence` by default (unpinned in frontmatter). Corrective deltas can
 authorize fixes and compose with a prior accepted `whole` round on ancestor history to satisfy admission when follow-ups are minimal or mechanical; substantive changes or rewritten history require a fresh `whole` round.
 `get-it-merged` treats a required merge queue as deferred admission, dispatches parent critics
 independently of axis status, and verifies them before adjudication; critic reuse requires

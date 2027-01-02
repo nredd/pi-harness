@@ -187,7 +187,7 @@ test("agents carry no model or logical-role references (strict roles are not imp
 /** A shipped skill to plant cases into, so each case is checked against real surrounding text. */
 test("skills and agents name tiers, never models", () => {
 	for (const file of [...walk("agents"), ...walk("skills")]) assert.deepEqual(modelLeaks(readText(file)), [], file);
-	assert.deepEqual(modelValues(readText("skills/code-review/SKILL.md")), ["@frontier"]);
+	assert.deepEqual(modelValues(readText("skills/code-review/SKILL.md")), []);
 });
 
 test("agent extension selectors use short names, never the scoped form", () => {
@@ -1238,6 +1238,35 @@ test("the shipping contract holds the integration batch rule, with every protect
 		assert.deepEqual(missingBatchProtections(mutate(contract, clause, "")), [name], clause);
 });
 
+/** The clauses that keep a one-off override to the dispatch the owner named. */
+const LAUNCH_OVERRIDE_CLAUSES = [
+	"Omit `model` and `thinking` on every sub-agent launch by default",
+	"replacements, retries, siblings, nested reviewers and later rounds",
+	"An owner's choice covers the one dispatch it names",
+	"compaction summary or old receipt never carries it on",
+	"never write up an inferred choice as an owner rule",
+	"only the owner's answer to the dialog for the pending call approves it",
+	"resubmit without both fields",
+	"leave its review slot open",
+	"No retry loop, weaker substitute or skipped slot",
+];
+
+test("launch overrides stay with one dispatch; callers point to the rule; negative controls", () => {
+	const lacking = (contract: string): string[] => {
+		const rule = contractRule(contract, "Launch overrides");
+		return LAUNCH_OVERRIDE_CLAUSES.filter((clause) => !rule.includes(clause));
+	};
+	const contract = readText("skills/shipping-contract/SKILL.md");
+	assert.deepEqual(lacking(contract), []);
+	for (const clause of LAUNCH_OVERRIDE_CLAUSES)
+		assert.deepEqual(lacking(mutate(contract, clause, "")), [clause], clause);
+	for (const rel of ["skills/code-review/SKILL.md", "skills/orchestrator/SKILL.md"])
+		assert.ok(readText(rel).includes("`Launch overrides` rule in the `shipping-contract` skill"), rel);
+	const orchestrator = readText("skills/orchestrator/SKILL.md");
+	assert.ok(orchestrator.includes("Initial dispatches, replacements and worker briefs follow"));
+	assert.doesNotMatch(orchestrator, /`thinking`|owner rule|not authorization, and a worker brief/);
+});
+
 test("batch callers point to the integration batch rule and restate none of it", () => {
 	const contract = readText("skills/shipping-contract/SKILL.md");
 	assert.ok(contractRule(contract, "Implementer").includes("or one lane of an `Integration batch`"));
@@ -1297,16 +1326,14 @@ const missingReviewerClauses = (review: string): string[] => {
 			"A delegated worker hands such a slot to its parent, which dispatches it on the worker's `HEAD`",
 		),
 		"design critic model without a tier name": step4.includes(
-			"The `Parent design critic` gets the strongest model your harness lets you choose, else its default",
+			"The `Parent design critic` gets the strongest model your harness lets you choose, else its default, except as the `Pi:` line below says",
 		),
 		"model recorded": step4.includes("Record the model your harness reports, else `not reported`"),
 		"Pi keeps its named agents and routes": pi.some(
 			(line) =>
 				line.includes(
-					"with that name as `subagent_type`, `run_in_background: true` (blocking calls in Plan mode) and no `model` override",
-				) &&
-				line.includes("`agentModels` picks the reviewer") &&
-				line.includes('Only the `Parent design critic` slot passes `model: "@frontier"`'),
+					"with that name as `subagent_type`, `run_in_background: true` (blocking calls in Plan mode) and no `model` or `thinking` override",
+				) && line.includes("also for the `Parent design critic`, so `agentModels` picks every reviewer"),
 		),
 		"role texts are found through a link":
 			step4.includes("`cd -P <this skill's folder>/../../agents`") &&
@@ -1339,7 +1366,7 @@ test("code-review says once who may review, with every protection; negative cont
 		],
 		["the strongest model your harness lets you choose", "`@frontier`", ["design critic model without a tier name"]],
 		[", else `not reported`", "", ["model recorded"]],
-		["and no `model` override", "", ["Pi keeps its named agents and routes"]],
+		["and no `model` or `thinking` override", "", ["Pi keeps its named agents and routes"]],
 		["cd -P ", "cd ", ["role texts are found through a link"]],
 		["A name or a brief alone makes it option 4.", "", ["read-only is enforced, not claimed"]],
 	];
@@ -1874,6 +1901,7 @@ test("checkout defaults leave providers, models, credentials and machine policy 
 	assert.ok(packages.includes("subscription-router"));
 	assert.ok(packages.indexOf("subscription-router") < packages.indexOf("subagents"));
 	assert.deepEqual(subagents.packageAgents, ["pi-preset"]);
+	assert.equal(subagents.requireOverrideApproval, true);
 	assert.ok(!("trustedDirectories" in planMode));
 	assert.ok(!("safeSubcommands" in planMode));
 	assert.doesNotMatch(
@@ -2026,7 +2054,7 @@ const MODEL_CARVE_OUT =
 /** Names of the #269 review, train and release clauses the shipping skills no longer carry. */
 const missingReviewPolicy = ({ review, ship, merge, contract }: ShippingSkills): string[] =>
 	missing({
-		"reviewers spawn without a model override": review.includes("and no `model` override,"),
+		"reviewers spawn without a model override": review.includes("and no `model` or `thinking` override,"),
 		"no user-named model carve-out": ![review, ship, merge].some((text) => MODEL_CARVE_OUT.test(text)),
 		"non-PR fixed point is the base": review.includes(
 			"For a non-PR review, use the resolved fixed point as `<reviewed-base>`",
@@ -2084,8 +2112,8 @@ test("shipping skills keep the #269 review, train and release clauses; negative 
 	const cases: [keyof ShippingSkills, string, string, string[]][] = [
 		[
 			"review",
-			"and no `model` override,",
-			"and no `model` unless the user named one,",
+			"and no `model` or `thinking` override,",
+			"and no `model` or `thinking` unless the user named one,",
 			["reviewers spawn without a model override", "no user-named model carve-out"],
 		],
 		[
@@ -2153,8 +2181,8 @@ test("shipping skills keep the #269 review, train and release clauses; negative 
 		["merge", "Parent only: passive waiting", "Use shell sleep loops", ["parent-only CI waits"]],
 		[
 			"review",
-			"Only the `Parent design critic` slot",
-			"Except when the user picks one, pass that model. Only the `Parent design critic` slot",
+			"also for the `Parent design critic`",
+			"except when the user picks one, also for the `Parent design critic`",
 			["no user-named model carve-out"],
 		],
 		["ship", "Never work in the user's checkout.", "Use the `EnterWorktree` tool.", ["no EnterWorktree tool"]],

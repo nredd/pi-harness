@@ -140,6 +140,10 @@ describe("resolveAgentInvocationConfig", () => {
 });
 
 describe("resolveAgentInvocationConfig — thinking precedence", () => {
+	it.each(["", " "])("keeps the agent default over a blank %j", (thinking) => {
+		expect(resolveAgentInvocationConfig(makeConfig({ thinking: "low" }), { thinking }).thinking).toBe("low");
+	});
+
 	it("lets an explicit thinking parameter override an agent default", () => {
 		const resolved = resolveAgentInvocationConfig(makeConfig({ model: "provider/config-model", thinking: "low" }), {
 			model: "provider/param-model",

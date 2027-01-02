@@ -89,6 +89,8 @@ export interface ModelSelection {
 	/** A prepared binding is resolved with admission before starting the child. */
 	tierBinding?: TierBinding;
 	tierAdmitted?: boolean;
+	/** Startup-only: fail when the tier turns out unavailable, never run the parent model instead. */
+	noFallback?: boolean;
 	/** Startup-only parent floor if credentials/profile disappear between preflight and admission. */
 	tierParent?: Model<Api>;
 	/** Startup-only enabledModels allowlist carried from preflight into tier admission. */
@@ -331,6 +333,8 @@ export async function admitModelSelection(
 	if (selection.tier.kind === "exhausted") return selection.tier.block;
 	// The binding is handed to `resolveTier`, so it is never `unmapped` here.
 	if (selection.tier.kind === "unavailable") {
+		if (selection.noFallback)
+			throw new Error(`Model tier @${selection.tier.tier} is unavailable, and this run may not fall back from it.`);
 		if (getModelResolution().onUnavailable === "error")
 			throw new Error(`Model tier @${selection.tier.tier} is unavailable.`);
 		selection.model = selection.tierParent;

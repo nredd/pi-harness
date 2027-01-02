@@ -360,3 +360,15 @@ describe("saved child validation", () => {
 		expect(checkSavedChild(options)).toEqual({ file: realpathSync(file) });
 	});
 });
+
+describe("saved override rows", () => {
+	const row = { id: "a", type: "general-purpose", description: "d", status: "completed" };
+
+	it.each([true, false, "damaged", null])("reads %j as overridden", (overridden) => {
+		expect(savedAgentNote({ ...row, overridden })?.overridden).toBe(true);
+	});
+
+	it("leaves a default run unmarked", () => {
+		expect(savedAgentNote(row)).not.toHaveProperty("overridden");
+	});
+});

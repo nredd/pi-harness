@@ -143,6 +143,8 @@ export interface AgentTombstone {
 	description: string;
 	/** Always set — a record with no session file is never tombstoned. */
 	sessionFile: string;
+	/** See `AgentRecord.overridden`. */
+	overridden?: boolean;
 	/** The evicted run's tier and fallback, handed back when `@handle` reopens it. */
 	modelTier?: TierDisclosure;
 	modelFallback?: ModelFallback;
@@ -327,6 +329,10 @@ export interface AgentRecord {
 	 * comes from that selection.
 	 */
 	modelSelection?: ModelSelection;
+	/** Launched with an approved `model` or `thinking`, so it can't be continued while approval is on. */
+	overridden?: boolean;
+	/** Under a one-off `model`: what unconfigured descendants inherit; `null` refuses instead. */
+	baselineModel?: ModelSelection["model"] | null;
 	/** Actual run's tier provenance, preserved through eviction and replay. */
 	modelTier?: TierDisclosure;
 	/** Prior evicted run's outcome, never the continuation's selection or disclosure. */
