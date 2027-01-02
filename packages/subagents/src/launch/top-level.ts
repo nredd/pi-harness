@@ -178,7 +178,6 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		delete safeOptions.baselineModel;
 		delete safeOptions.previousModelTier;
 		delete safeOptions.previousModelFallback;
-		safeOptions.model = passed(safeOptions.model);
 		safeOptions.thinkingLevel = passed(safeOptions.thinkingLevel);
 		// This spawn returns its id at once, so it can't wait for the owner.
 		const fields = manager.overrides.needed({ model: safeOptions.model, thinking: safeOptions.thinkingLevel });
