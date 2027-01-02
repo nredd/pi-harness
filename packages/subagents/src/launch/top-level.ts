@@ -178,11 +178,11 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		delete safeOptions.baselineModel;
 		delete safeOptions.previousModelTier;
 		delete safeOptions.previousModelFallback;
+		// As in `resolveAgentInvocationConfig`: a blank level is not passed.
+		if (typeof safeOptions.thinkingLevel === "string" && !safeOptions.thinkingLevel.trim())
+			delete safeOptions.thinkingLevel;
 		// This spawn returns its id at once, so it can't wait for the owner.
-		const fields = manager.overrides.needed({
-			model: safeOptions.model && String(safeOptions.model),
-			thinking: safeOptions.thinkingLevel && String(safeOptions.thinkingLevel),
-		});
+		const fields = manager.overrides.needed({ model: safeOptions.model, thinking: safeOptions.thinkingLevel });
 		if (fields.length)
 			throw new Error(overrideRefusal(fields, "this spawn can't ask the owner; launch with the `Agent` tool"));
 		return spawnResolved(piRef, ctxRef, type, prompt, safeOptions);

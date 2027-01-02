@@ -54,7 +54,7 @@ import {
 import { type TierDisclosure, tierDisclosure } from "./model-tiers.ts";
 import { formatRecord } from "./nested-result.ts";
 import { appendModelFallbackEntry, appendModelTierEntry } from "./output-file.ts";
-import { OverridePolicy } from "./override-policy.ts";
+import { type Override, OverridePolicy, overrideRefusal, QUOTA_OVERRIDE } from "./override-policy.ts";
 import { type PlanToolPolicy, queryPlanPolicy } from "./plan-mode-children.ts";
 import {
 	assertWithinBudgetDepth,
@@ -478,10 +478,8 @@ interface SpawnArgs {
 	options: SpawnOptions;
 }
 
-interface SpawnOptions {
-	/** Set only from an approval; see `AgentRecord`. */
-	overridden?: boolean;
-	baselineModel?: AgentRecord["baselineModel"];
+/** The `Override` fields are set only from an approval. */
+interface SpawnOptions extends Partial<Override> {
 	/** The Agent tool call launching this run, set with the record so a refused launch never names it. */
 	toolCallId?: string;
 	/** Home inherited by nested callers; the manager's home is the default. */
@@ -1311,7 +1309,9 @@ export class AgentManager {
 				// Admitting an unadmitted binding always resolves its `tier`.
 				record.modelTier = tierDisclosure(options.modelSelection.tier!);
 				record.modelFallback = options.modelSelection.fallback;
-				if (block) throw new Error(`${modelSelectionNote(record)} ${describeBlock(block)} The agent was not started.`);
+				const refusal = options.overridden ? `${overrideRefusal(["model or thinking"], QUOTA_OVERRIDE)} ` : "";
+				if (block)
+					throw new Error(`${modelSelectionNote(record)} ${refusal}${describeBlock(block)} The agent was not started.`);
 				if (record.abortController?.signal.aborted || options.signal?.aborted)
 					throw new Error("Agent aborted during model admission.");
 			}

@@ -2,13 +2,17 @@
  * The one-off `model`/`thinking` gate (#2120) at each launch and continuation path.
  * `scenarios/override-approval-e2e.test.ts` covers the real root -> worker -> reviewer chain.
  */
+import { utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setAgentModels } from "../src/model-resolver.ts";
 import { setModelTiers } from "../src/model-tiers.ts";
 import { createNestedSubagentTools } from "../src/nested-tools.ts";
 import { OverridePolicy } from "../src/override-policy.ts";
+import { bootPi } from "./fixtures/boot-extension.ts";
 import { bootLaunchStack, expectHeld, heldTool, warmLaunchStack } from "./fixtures/launch-stack.ts";
+import { OWNED_TRANSCRIPT } from "./fixtures/writer-claim.ts";
 
 beforeAll(() => warmLaunchStack());
 
@@ -16,8 +20,8 @@ const WORKER = "general-purpose";
 const models = ["session", "x", "one-off"].map((id) => ({ provider: "test", id, name: id }));
 
 /** A launch stack that requires approval, over a synthetic registry whose availability a test can change. */
-async function gated(enabled = true) {
-	const stack = await bootLaunchStack({ globalSettings: { requireOverrideApproval: enabled } });
+async function gated(enabled = true, rememberAgents = false) {
+	const stack = await bootLaunchStack({ rememberAgents, globalSettings: { requireOverrideApproval: enabled } });
 	// Imported here: the launch stack's runner double must register before anything loads the runner.
 	const { resumeAgent, runAgent } = await import("../src/agent-runner.ts");
 	const available = [...models];
@@ -28,10 +32,11 @@ async function gated(enabled = true) {
 	};
 	Object.assign(stack.context, { modelRegistry: registry, model: models[0] });
 	// The router answers every admission; `quota.blocked` reports a known reset instead.
-	const quota = { blocked: false };
+	const quota = { blocked: false, asked: 0 };
 	onTestFinished(
 		stack.pi.events.on("router:rpc:admit", (data: unknown) => {
 			const { requestId } = data as { requestId: string };
+			quota.asked++;
 			const reply = quota.blocked ? { ok: false, resetAt: stack.clock.now() + 60_000 } : { ok: true };
 			stack.pi.events.emit(`router:rpc:admit:reply:${requestId}`, { success: true, data: reply });
 		}),
@@ -68,9 +73,9 @@ async function gated(enabled = true) {
 				{ ...stack.context, model },
 			) as Promise<{ isError?: boolean; content: { text: string }[] }>;
 	/** A nested launch that reaches the runner, run to completion. */
-	const child = async (parentAgentId: string) => {
+	const child = async (parentAgentId: string, params: object = {}) => {
 		const gate = stack.holdAt(heldTool);
-		const launch = nested(parentAgentId, {});
+		const launch = nested(parentAgentId, params);
 		await expectHeld(gate);
 		gate.release();
 		await launch;
@@ -79,7 +84,7 @@ async function gated(enabled = true) {
 	return { ...stack, child, available, quota, starts, approve, finished, nested, runAgent };
 }
 
-const continuation = /override refused: an overridden run can't be continued\. Start a new agent/;
+const continuation = /model or thinking override refused: an overridden run can't be continued\. Start a new agent/;
 
 describe("a finished overridden run", () => {
 	it("is not resumed, steered or mentioned back to life, and nothing is touched", async () => {
@@ -118,6 +123,38 @@ describe("a finished overridden run", () => {
 		expect(stack.starts()).toBe(1);
 	});
 
+	it("is not reopened by a new manager restored from the saved record", async () => {
+		const stack = await gated(true, true);
+		stack.approve();
+		const record = await stack.finished({ thinking: "max" });
+		await stack.lifecycle.get("session_shutdown")!({ type: "session_shutdown", reason: "quit" }, stack.context);
+		// Make the runner double's transcript one a restart accepts, so only the override stops the reopen.
+		const cwd = stack.context.cwd;
+		const parentFile = join(cwd, "parent.jsonl");
+		writeFileSync(parentFile, "");
+		const header = JSON.stringify({ type: "session", parentSession: parentFile, cwd });
+		writeFileSync(record.sessionFile!, OWNED_TRANSCRIPT.replace('{"type":"session"}', header));
+		utimesSync(record.sessionFile!, new Date(0), new Date(0));
+		const rows = vi.mocked(stack.pi.appendEntry).mock.calls.map(([customType, data]: unknown[]) => ({
+			type: "custom",
+			customType,
+			data: { ...(data as object), sessionCwd: cwd, sessionDir: cwd },
+		}));
+		const { createSubagentsExtension } = await import("../src/index.ts");
+		const next = bootPi({}, { deliverEvents: true });
+		createSubagentsExtension({ clock: stack.clock })(next.pi);
+		const sessionManager = { ...stack.context.sessionManager, getBranch: () => rows, getSessionFile: () => parentFile };
+		const context = { ...stack.context, sessionManager };
+		await next.lifecycle.get("session_start")!({ type: "session_start", reason: "startup" }, context);
+		onTestFinished(() => next.lifecycle.get("session_shutdown")!({ reason: "quit" }, context));
+		const params = { resume: record.id, prompt: "next", description: "d", subagent_type: WORKER };
+		const result = await next.tools
+			.get("Agent")
+			.execute("restart", { ...params, run_in_background: true }, undefined, undefined, context);
+		expect(result.content[0].text).toMatch(continuation);
+		expect(stack.starts()).toBe(1);
+	});
+
 	it.each([false, true])("is continued as usual when approval is off (evicted: %s)", async (evicted) => {
 		const stack = await gated(false);
 		const record = await stack.finished();
@@ -145,6 +182,41 @@ describe("a finished overridden run", () => {
 	});
 });
 
+describe("what asks", () => {
+	it("is each call on its own: two approved calls both start", async () => {
+		const stack = await gated();
+		stack.approve();
+		await stack.finished({ thinking: "max" });
+		await stack.finished({ thinking: "max" });
+		expect(stack.select).toHaveBeenCalledTimes(2);
+		expect(stack.starts()).toBe(2);
+	});
+
+	it.each(["", " "])("is not a blank `thinking` %j, which no launch path forwards", async (thinking) => {
+		const stack = await gated();
+		const registry = (globalThis as any)[Symbol.for("pi-subagents:manager")];
+		const root = await stack.finished({ thinking });
+		await stack.child(root.id, { thinking });
+		for (const launch of [
+			() => registry.spawn(stack.pi, stack.context, WORKER, "x", { thinkingLevel: thinking }),
+			() =>
+				stack.busHandlers.get("subagents:rpc:spawn")!({
+					requestId: "blank",
+					type: WORKER,
+					prompt: "x",
+					options: { thinkingLevel: thinking },
+				}),
+		]) {
+			const gate = stack.holdAt(heldTool);
+			await launch();
+			await expectHeld(gate);
+			gate.release();
+		}
+		expect(vi.mocked(stack.runAgent).mock.calls.map((call) => call[3].thinkingLevel)).toEqual(Array(4).fill(undefined));
+		expect(stack.select).not.toHaveBeenCalled();
+	});
+});
+
 describe("paths that can't carry an approval", () => {
 	it("refuses a scheduled override before writing a job", async () => {
 		const stack = await gated();
@@ -152,13 +224,17 @@ describe("paths that can't carry an approval", () => {
 		expect(result.content[0].text).toMatch(/model and thinking override refused: a scheduled launch/);
 		expect(stack.scheduler.list()).toEqual([]);
 		expect(stack.select).not.toHaveBeenCalled();
+		expect(stack.quota.asked).toBe(0);
+		expect(stack.starts()).toBe(0);
 	});
 
 	it("fails a quota-blocked override instead of parking it", async () => {
 		const stack = await gated();
 		stack.approve();
 		stack.quota.blocked = true;
-		await expect(stack.agent({ run_in_background: true, model: "test/x" })).rejects.toThrow(/was not started/);
+		await expect(stack.agent({ run_in_background: true, model: "test/x" })).rejects.toThrow(
+			/Agent model override refused: it can't be queued for a quota reset\. Start a new agent.*was not started/s,
+		);
 		expect(stack.scheduler.list()).toEqual([]);
 		expect(stack.starts()).toBe(0);
 	});
@@ -184,6 +260,7 @@ describe("paths that can't carry an approval", () => {
 		const child = { ...stack.context, sessionManager: { getSessionId: () => "a-child" } };
 		expect(() => registry.spawn(stack.pi, child, WORKER, "x", {})).toThrow(/active root session/);
 		expect(stack.starts()).toBe(0);
+		expect(stack.quota.asked).toBe(0);
 
 		// An ordinary spawn still starts, and a caller can't forge what an approval records.
 		const gate = stack.holdAt(heldTool);
@@ -207,6 +284,17 @@ describe("paths that can't carry an approval", () => {
 });
 
 describe("approved tiers", () => {
+	it("names the override when a nested one meets an exhausted quota", async () => {
+		const stack = await gated();
+		stack.approve();
+		setModelTiers({ pair: ["test/x"] }, {});
+		onTestFinished(() => setModelTiers(undefined, undefined));
+		const parent = await stack.finished();
+		stack.quota.blocked = true;
+		const result = await stack.nested(parent.id, { model: "@pair" });
+		expect(result.content[0]!.text).toMatch(/model or thinking override refused: it can't be queued.*was not started/s);
+	});
+
 	it.each([
 		["root", { model: "@pair" }],
 		["root with `thinking` alone", { thinking: "low" }],
@@ -237,27 +325,17 @@ describe("approved tiers", () => {
 });
 
 describe("what descendants of a one-off `model` inherit", () => {
-	it("is the model the launch had without it, never the one-off", async () => {
+	it("is the model the launch had without it, through two nested levels", async () => {
 		const stack = await gated();
 		stack.approve();
 		const parent = await stack.finished({ model: "test/one-off" });
 		expect(parent.baselineModel).toBe(models[0]);
-		expect(await stack.child(parent.id)).toBe(models[0]);
+		expect(await stack.child(parent.id, { model: "test/x" })).toBe(models[1]);
+		const childId = vi.mocked(stack.runAgent).mock.calls.at(-1)![3].agentId!;
+		expect(await stack.child(childId)).toBe(models[0]);
 	});
 
-	it("is nothing when that route doesn't resolve: only a child with its own model starts", async () => {
-		const stack = await gated();
-		stack.approve();
-		const parent = await stack.finished({ model: "test/one-off" });
-		parent.baselineModel = null;
-		const refused = await stack.nested(parent.id, {});
-		expect(refused.content[0]!.text).toMatch(/model override refused: no safe parent fallback/);
-		setAgentModels({ [WORKER]: "test/x" });
-		onTestFinished(() => setAgentModels(undefined));
-		expect(await stack.child(parent.id)).toBe(models[1]);
-	});
-
-	it("records nothing safe when the configured route is an error", async () => {
+	it("is nothing when that route is an error: only a child with its own model starts", async () => {
 		const stack = await gated();
 		stack.approve();
 		setModelTiers({}, { onUnmapped: "error" });
@@ -266,7 +344,13 @@ describe("what descendants of a one-off `model` inherit", () => {
 			setModelTiers(undefined, undefined);
 			setAgentModels(undefined);
 		});
-		expect((await stack.finished({ model: "test/one-off" })).baselineModel).toBeNull();
+		const parent = await stack.finished({ model: "test/one-off" });
+		setAgentModels(undefined);
+		const refused = await stack.nested(parent.id, {});
+		expect(refused.content[0]!.text).toMatch(/model override refused: no safe parent fallback/);
+		setAgentModels({ [WORKER]: "test/x" });
+		expect(await stack.child(parent.id)).toBe(models[1]);
+		expect(stack.starts()).toBe(2);
 	});
 });
 

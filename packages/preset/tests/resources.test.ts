@@ -1326,7 +1326,7 @@ const missingReviewerClauses = (review: string): string[] => {
 			"A delegated worker hands such a slot to its parent, which dispatches it on the worker's `HEAD`",
 		),
 		"design critic model without a tier name": step4.includes(
-			"The `Parent design critic` gets the strongest model your harness lets you choose, else its default",
+			"The `Parent design critic` gets the strongest model your harness lets you choose, else its default, except as the `Pi:` line below says",
 		),
 		"model recorded": step4.includes("Record the model your harness reports, else `not reported`"),
 		"Pi keeps its named agents and routes": pi.some(

@@ -5,13 +5,16 @@ import type { Clock } from "./clock.ts";
 import { type ModelSelection, type ModelSelectionRequest, selectModel } from "./model-selection.ts";
 import type { AgentRecord } from "./types.ts";
 
+/** The remedy for a quota block on an approved launch, which is never queued. */
+export const QUOTA_OVERRIDE = "it can't be queued for a quota reset";
+
 /** The one refusal every path returns, naming the fields and the remedy. */
 export function overrideRefusal(fields: string[], reason: string): string {
 	return `Agent ${[fields.join(" and "), "override"].filter(Boolean).join(" ")} refused: ${reason}. Start a new agent, without model or thinking if normal routing is allowed. Otherwise keep the slot PENDING.`;
 }
 
 /** What the record of an approved launch carries. */
-interface Override {
+export interface Override {
 	/** Such a run can't be continued once finished. */
 	overridden: true;
 	/** With a one-off `model`: what unconfigured descendants inherit instead, or `null` for nothing safe. */
@@ -38,9 +41,11 @@ export class OverridePolicy {
 	}
 
 	/** The fields that need approval: those explicitly passed. Blank is unset; `thinking: "off"` is a request. */
-	needed({ model, thinking }: { model?: string; thinking?: string }): string[] {
+	needed({ model, thinking }: { model?: unknown; thinking?: unknown }): string[] {
 		if (!this.enabled) return [];
-		return Object.entries({ model, thinking }).flatMap(([field, value]) => (value?.trim() ? [field] : []));
+		return Object.entries({ model, thinking }).flatMap(([field, value]) =>
+			(typeof value === "string" ? value.trim() : value) ? [field] : [],
+		);
 	}
 
 	/**
@@ -113,6 +118,8 @@ export class OverridePolicy {
 
 	/** An approval is spent with its run, so the finished conversation can't be continued. */
 	continuationRefusal(run: { overridden?: boolean }): string | undefined {
-		return this.enabled && run.overridden ? overrideRefusal([], "an overridden run can't be continued") : undefined;
+		return this.enabled && run.overridden
+			? overrideRefusal(["model or thinking"], "an overridden run can't be continued")
+			: undefined;
 	}
 }

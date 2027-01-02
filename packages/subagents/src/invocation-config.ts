@@ -176,7 +176,8 @@ export function resolveAgentInvocationConfig(
 		// an explicit dispatch chooses the effort for this run. Pi still clamps the
 		// selected level to the resolved model, and agent-manager records that
 		// requested-versus-effective difference after the session starts.
-		thinking: (params.thinking ?? agentConfig?.thinking) as ThinkingLevel | undefined,
+		// A blank is not a dispatch choice: it must not replace the definition's level.
+		thinking: (params.thinking?.trim() ? params.thinking : agentConfig?.thinking) as ThinkingLevel | undefined,
 		maxTurns: resolveTurnCap(params.max_turns, agentConfig?.maxTurns),
 		inheritContext: agentConfig?.inheritContext ?? params.inherit_context ?? false,
 		runInBackground: agentConfig?.runInBackground ?? params.run_in_background ?? opts?.defaultRunInBackground ?? false,

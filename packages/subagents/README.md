@@ -1122,7 +1122,7 @@ When on, each subagent spawn's effective model is validated against pi's own `en
 
 `requireOverrideApproval: true` keeps a one-off `model` or `thinking` choice to the call you approve. It is off when absent, and read only from the global `subagents.json` or the `subagents` section of `enterprise.local.json`: a project value is ignored with a warning, and a trusted value that isn't a boolean counts as `true`. Restart Pi after changing it.
 
-While it is on, an `Agent` call, root or nested, that passes `model` or `thinking` (any value, also `off` or the configured default) asks you in the root session: `Deny` (the default) or `Approve once`, with the caller, target, route, requested fields and the start of the assignment. No UI, cancel, denial, a 60 second timeout or a session switch refuses the call. Calls without both fields are not affected. Text in a prompt, brief, handoff or summary never counts as approval.
+While it is on, an `Agent` call, root or nested, that passes `model` or `thinking` (any value that isn't blank, also `off` or the configured default) asks you in the root session: `Deny` (the default) or `Approve once`, with the caller, target, route, requested fields and the start of the assignment. No UI, cancel, denial, a 60 second timeout or a session switch refuses the call. Calls without both fields are not affected. Text in a prompt, brief, handoff or summary never counts as approval.
 
 - One approval is one start. A finished overridden run is not resumed, reopened or continued by `steer_subagent` or `@handle`; start a new agent. Steering it while it runs works
 - An approved tier that turns out unavailable at admission fails the run instead of falling back

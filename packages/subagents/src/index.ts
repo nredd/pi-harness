@@ -212,7 +212,7 @@ import {
 	streamToOutputFile,
 	writeInitialEntry,
 } from "./output-file.ts";
-import { overrideRefusal } from "./override-policy.ts";
+import { type Override, overrideRefusal, QUOTA_OVERRIDE } from "./override-policy.ts";
 import {
 	getPackageAgentsGate,
 	invalidatePackageCache,
@@ -2841,8 +2841,8 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 	const modelParamDescription = (): string => {
 		const tiers = tierGuidance();
 		return tiers
-			? `Optional model override. ${tiers} "provider/modelId" is also accepted. Explicit values win over agentModels and the agent definition.`
-			: 'Optional model override. Accepts a configured tier (e.g. "@cheap"), "provider/modelId", or fuzzy name (e.g. "haiku"). Explicit values win over agentModels and the agent definition.';
+			? `Optional model override. ${tiers} "provider/modelId" is also accepted. Explicit values win over agentModels and the agent definition. Omit by default; may require owner confirmation for this call only.`
+			: 'Optional model override. Accepts a configured tier (e.g. "@cheap"), "provider/modelId", or fuzzy name (e.g. "haiku"). Explicit values win over agentModels and the agent definition. Omit by default; may require owner confirmation for this call only.';
 	};
 
 	// Compact Agent tool description (#91, `toolDescriptionMode: "compact"`) —
@@ -2995,7 +2995,7 @@ Terse command-style prompts produce shallow, generic work.
 			),
 			thinking: Type.Optional(
 				Type.String({
-					description: `Thinking level: ${THINKING_LEVELS.join(", ")}. Overrides agent default.`,
+					description: `Thinking level: ${THINKING_LEVELS.join(", ")}. Overrides agent default. Omit by default; may require owner confirmation for this call only.`,
 				}),
 			),
 			max_turns: Type.Optional(
@@ -3242,7 +3242,7 @@ Terse command-style prompts produce shallow, generic work.
 			const explicit = manager.overrides.needed(params);
 			if (params.schedule && explicit.length)
 				return errorResult(overrideRefusal(explicit, "a scheduled launch can't be approved"));
-			let override: Awaited<ReturnType<typeof manager.overrides.approve>> | undefined;
+			let override: Override | undefined;
 			if (selection && explicit.length) {
 				try {
 					override = await manager.overrides.approve(
@@ -3715,8 +3715,9 @@ Terse command-style prompts produce shallow, generic work.
 					scheduler.isActive();
 				// An approval covers this start only, so an override is not parked for later.
 				if (!plan || !canPark || override) {
+					const refusal = override ? `${overrideRefusal(explicit, QUOTA_OVERRIDE)} ` : "";
 					throw new Error(
-						`${selection?.tier ? `${modelNoteOf(undefined)}\n` : ""}${describeBlock(quotaBlock)} The agent was not started.`,
+						`${selection?.tier ? `${modelNoteOf(undefined)}\n` : ""}${refusal}${describeBlock(quotaBlock)} The agent was not started.`,
 					);
 				}
 				if (planningNow(pi.events)) throw new Error(`${describeBlock(quotaBlock)} ${PLAN_PARK_REFUSAL}`);

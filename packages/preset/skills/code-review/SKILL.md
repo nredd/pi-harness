@@ -62,7 +62,7 @@ Options 1 to 3 count only if the harness itself blocks writes, also through a sh
 
 None of them: the slot stays `PENDING`. A delegated worker hands such a slot to its parent, which dispatches it on the worker's `HEAD`. A quota-parked or failed reviewer keeps it `PENDING` too: wait or retry, never move down the list, silently substitute a model or tier, or invent a receipt. An agent that your allowed-subagent list leaves out is the parent's to dispatch. Record the model your harness reports, else `not reported`.
 
-The `Parent design critic` gets the strongest model your harness lets you choose, else its default. Choose no model or thinking level for any other slot.
+The `Parent design critic` gets the strongest model your harness lets you choose, else its default, except as the `Pi:` line below says. Choose no model or thinking level for any other slot.
 
 Pi: call `Agent` with that name as `subagent_type`, `run_in_background: true` (blocking calls in Plan mode) and no `model` or `thinking` override, also for the `Parent design critic`, so `agentModels` picks every reviewer (`Launch overrides` rule in the `shipping-contract` skill).
 

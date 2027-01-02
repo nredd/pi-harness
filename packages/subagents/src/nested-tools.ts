@@ -35,7 +35,7 @@ import {
 	streamToOutputFile,
 	writeInitialEntry,
 } from "./output-file.ts";
-import { type OverridePolicy, overrideRefusal } from "./override-policy.ts";
+import { type Override, type OverridePolicy, overrideRefusal } from "./override-policy.ts";
 import type { PlanToolPolicy } from "./plan-mode-children.ts";
 import type { ParentPrompt } from "./prompts.ts";
 import { normalizeRequiredTools, validateResumeTools, validateStaticChildTools } from "./required-tools.ts";
@@ -94,9 +94,7 @@ export const NESTED_WORKFLOW_NO_AGENT_ERROR =
 	"which a subagent is not. Nested subagents are disabled for this session, so there is no Agent tool either. " +
 	"Do the work directly.";
 
-interface NestedSpawnOptions {
-	overridden?: boolean;
-	baselineModel?: AgentRecord["baselineModel"];
+interface NestedSpawnOptions extends Partial<Override> {
 	homeDir?: string;
 	description: string;
 	model?: Model<any>;
@@ -279,10 +277,14 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			model: Type.Optional(
 				Type.String({
 					description:
-						"Optional configured @tier or provider/model override; explicit values win over agentModels and the definition.",
+						"Optional configured @tier or provider/model override; explicit values win over agentModels and the definition. Omit by default; may require owner confirmation for this call only.",
 				}),
 			),
-			thinking: Type.Optional(Type.String({ description: "Optional thinking level." })),
+			thinking: Type.Optional(
+				Type.String({
+					description: "Optional thinking level. Omit by default; may require owner confirmation for this call only.",
+				}),
+			),
 			max_turns: Type.Optional(Type.Number({ minimum: 1 })),
 			run_in_background: Type.Optional(
 				Type.Boolean({
