@@ -761,13 +761,9 @@ test("review-coherence ships read-only git tools, round binding, refute-before-r
 	assert.ok(body.includes("`[blocking]`"));
 	assert.ok(body.includes("`[advisory]`"));
 	for (const clause of [
-		"map each substantial new responsibility",
-		"assess how the review-base-to-HEAD delta affects the accepted design",
-		"Inspect changed tests and fixtures",
-		"Recover truncated diffs by path",
-		"trace changed call paths",
-		"`Whole change:` and `Local design:`",
-		"distinct regression",
+		"No praise, no summary, no restating the diff.",
+		"`Whole change:` and `Local design:` conclusions with evidence, including tests and fixtures",
+		"any material gaps",
 	]) {
 		assert.ok(body.includes(clause), `review-coherence missing clause: ${clause}`);
 	}
