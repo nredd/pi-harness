@@ -5,7 +5,7 @@
  * load/save, unreadable files, stale-lock recovery.
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -99,7 +99,7 @@ describe("ScheduleStore", () => {
 		expect(existsSync(`${file}.tmp`)).toBe(false);
 	});
 
-	it.each(["{ this is not valid JSON", "null", '{"jobs":5}'])(
+	it.each(["{ this is not valid JSON", "null", "{}", '[{"id":"a"}]', '{"jobs":null}', '{"jobs":5}'])(
 		"keeps an unreadable file %j, reports it and never writes over it",
 		(content) => {
 			const file = join(tmp, "s.json");
@@ -121,6 +121,14 @@ describe("ScheduleStore", () => {
 			expect(readFileSync(file, "utf-8")).toBe(content);
 		},
 	);
+
+	it("does not take a path it cannot resolve for a missing file", () => {
+		const file = join(tmp, "s.json");
+		symlinkSync(file, file);
+		const store = new ScheduleStore(file);
+		expect(() => store.add(makeJob())).toThrow(`Schedule not saved, ${file} is unreadable`);
+		expect(lstatSync(file).isSymbolicLink()).toBe(true);
+	});
 
 	it("changes nothing once the file turns unreadable, and keeps the jobs it had loaded", () => {
 		const file = join(tmp, "s.json");

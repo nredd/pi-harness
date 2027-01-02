@@ -714,6 +714,18 @@ describe("schedule menu rendering", () => {
 		expect(m.ctx.ui.notify).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/Could not cancel "job"/), "warning");
 	});
 
+	it("calls a job that is already gone cancelled", async () => {
+		const jobs = [job({})];
+		const m = menu(jobs, {}, 0);
+		m.confirm.mockResolvedValue(true);
+		m.removeJob.mockImplementation(() => {
+			jobs.length = 0;
+			return false;
+		});
+		await m.run();
+		expect(m.ctx.ui.notify).toHaveBeenCalledExactlyOnceWith('Cancelled "job".', "info");
+	});
+
 	it("truncates a long prompt and shows a missing next run in the cancel details", async () => {
 		const long = job({ name: "long", prompt: "p".repeat(250) });
 		const m = menu([long], { long: undefined }, 0);

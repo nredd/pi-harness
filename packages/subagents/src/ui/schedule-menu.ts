@@ -97,6 +97,8 @@ export async function showSchedulesMenu(ctx: ExtensionCommandContext, scheduler:
 	});
 	if (!ok) return;
 
-	if (scheduler.removeJob(job.id)) ctx.ui.notify(`Cancelled "${job.name}".`, "info");
+	// A false return with the job gone means someone else cancelled it first.
+	if (scheduler.removeJob(job.id) || !scheduler.list().some((other) => other.id === job.id))
+		ctx.ui.notify(`Cancelled "${job.name}".`, "info");
 	else ctx.ui.notify(`Could not cancel "${job.name}" in the schedule file.`, "warning");
 }

@@ -134,13 +134,16 @@ export class ScheduleStore {
 
 	/** Load from disk into the cache. An unreadable file is reported, keeps the cache and returns false. */
 	private load(): boolean {
-		if (!existsSync(this.filePath)) return true;
 		try {
 			const data: ScheduleStoreData = JSON.parse(readFileSync(this.filePath, "utf-8"));
-			this.jobs = new Map((data.jobs ?? []).map((j) => [j.id, j]));
+			if (!Array.isArray(data.jobs)) throw new Error("no jobs array");
+			this.jobs = new Map(data.jobs.map((j) => [j.id, j]));
 			return true;
 		} catch (err) {
-			emitDiagnostic(`Unreadable schedule file ${this.filePath}, left as it is: ${errorMessage(err)}`);
+			if ((err as NodeJS.ErrnoException).code === "ENOENT") return true;
+			emitDiagnostic(
+				`Unreadable schedule file ${this.filePath}, left as it is. Repair or move it, then /reload: ${errorMessage(err)}`,
+			);
 			return false;
 		}
 	}
@@ -153,7 +156,10 @@ export class ScheduleStore {
 		renameSync(tmp, this.filePath);
 	}
 
-	/** Acquire lock → reload → mutate → save → release. Undefined, with nothing written, if the file is unreadable. */
+	/**
+	 * Acquire lock → reload → mutate → save → release. Undefined, with nothing written, if the file
+	 * is unreadable: every mutation, claims included, then answers as for a job it does not hold.
+	 */
 	private withLock<T>(fn: () => T): T | undefined {
 		this.ensureDir();
 		acquireLock(this.lockPath);
