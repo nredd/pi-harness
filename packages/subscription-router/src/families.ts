@@ -35,7 +35,11 @@ const rules: Record<AutomaticTier, Record<string, Rule>> = {
 	review: { claude: { family: "sonnet" }, gpt: { family: "sol" }, gemini: neon },
 	"review-standards": { claude: { family: "sonnet" }, gpt: { family: "sol" }, gemini: neon },
 	"review-spec": { claude: { family: "sonnet" }, gpt: { family: "sol" }, gemini: neon },
-	"review-coherence": { claude: { family: "opus" }, gpt: { family: "sol" }, gemini: neon },
+	"review-coherence": {
+		claude: { family: "opus", thinking: "high" },
+		gpt: { family: "sol", thinking: "xhigh" },
+		gemini: neon,
+	},
 };
 
 /** Fill only missing tier names and give each the diversity-balanced quota policy. */

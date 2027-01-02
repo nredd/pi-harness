@@ -34,7 +34,7 @@
 	"subagents": {
 		"maxConcurrent": 30,
 		"maxConcurrentForeground": 0,
-		"maxActiveSubagents": 34,
+		"maxActiveSubagents": 36,
 		"nestedSubagentReserve": 2,
 		"defaultMaxTurns": 0,
 		"graceTurns": 5,
@@ -52,7 +52,7 @@
 		"widgetMode": "off",
 		"outputTranscript": true,
 		"worktreeIsolation": true,
-		"maxSubagentDepth": 3,
+		"maxSubagentDepth": 4,
 		"fallbackSubagent": "none",
 		"reportUsage": true,
 		"showCost": true,

@@ -55,8 +55,8 @@ it("derives eight version-independent subscription tiers in provider order", () 
 		"review-spec": ["google-ai-ultra/gemini-4-neon:xhigh", "anthropic/claude-sonnet-5-5", "openai-codex/gpt-6.2-sol"],
 		"review-coherence": [
 			"google-ai-ultra/gemini-4-neon:xhigh",
-			"anthropic/claude-opus-5-5",
-			"openai-codex/gpt-6.2-sol",
+			"anthropic/claude-opus-5-5:high",
+			"openai-codex/gpt-6.2-sol:xhigh",
 		],
 	});
 	const profiles = automaticProfiles([]);
